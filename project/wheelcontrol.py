@@ -46,7 +46,7 @@ PUBLISHCYCLE = int(SERVORATE / PUBLISHRATE)
 
 COUNTS_PER_REV = 16     # magnetic disk (not wheel)
 GEAR_RATIO     = 49.0   # gear ratio of the motor -- small disk : wheel
-T_FBK          = 1.0    # time constant for position feedback (seconds)
+T_FBK          = 0.5    # time constant for position feedback (seconds)
 T_FILTER       = 0.05   # time constant for velocity low-pass filter (seconds)
 V_MAX_PWM      = 250    # max PWM value
 A_MAX          = 10     # max acceleration (rad/s^2)
@@ -161,8 +161,6 @@ class WheelControlNode(Node):
             self.prev_pos[mtr] = self.pos[mtr]
             count = self.encoder.left() if mtr == LEFT else self.encoder.right()
             self.pos[mtr] = count * (2 * pi / (4 * COUNTS_PER_REV * GEAR_RATIO))
-            self.pos_des[mtr] = min(max(self.pos_des[mtr], self.pos[mtr] - ERROR_MAX),
-                                    self.pos[mtr] + ERROR_MAX)
         
     def compute_and_set_vel(self, dt):
         for mtr in (LEFT, RIGHT):
@@ -178,17 +176,19 @@ class WheelControlNode(Node):
         for mtr in (LEFT, RIGHT):
             # Timeout: stop if no recent command.
             age = (self.lastnow - self.cmdtime[mtr]).nanoseconds * 1e-9
-            if age > 0.5:
+            if age > 0.25:
                 self.vel_des[mtr] = 0.0
                 continue
             # Target velocity with position feedback.
-            v_fbk = (self.pos_des[mtr] - self.pos[mtr]) / T_FBK
+            error = self.pos_des[mtr] - self.pos[mtr]
+            v_fbk = error / T_FBK
+            # print(f'error: {self.pos_des[mtr] - self.pos[mtr]:.3f} rad, clipped: {error:.3f} rad, v_fbk: {v_fbk:.3f} rad/s')
             v_des = self.cmdvel[mtr] + v_fbk
             self.vel_des[mtr] = v_des
             # Clamp acceleration to A_MAX.
-            # dv = v_des - self.vel_des[mtr]
-            # max_dv = A_MAX * dt
-            # self.vel_des[mtr] += sat(dv, max_dv)
+            dv = v_des - self.vel_des[mtr]
+            max_dv = A_MAX * dt
+            self.vel_des[mtr] += sat(dv, max_dv)
     
     def set_pwm_des(self):
         for mtr in (LEFT, RIGHT):
