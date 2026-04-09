@@ -45,14 +45,21 @@ PUBLISHRATE  =  50.0
 PUBLISHCYCLE = int(SERVORATE / PUBLISHRATE)
 
 COUNTS_PER_REV = 16     # magnetic disk (not wheel)
-GEAR_RATIO     = 49.0   # gear ratio of the motor -- small disk : wheel
-T_FBK          = 0.5    # time constant for position feedback (seconds)
+L_GEAR_RATIO   = 49.0   # gear ratio of the motor -- small disk : wheel
+R_GEAR_RATIO   = 48.3
+T_FBK          = 0.2    # time constant for position feedback (seconds)
 T_FILTER       = 0.05   # time constant for velocity low-pass filter (seconds)
-V_MAX_PWM      = 250    # max PWM value
+V_MAX          = 3.2    # max velocity (rad/s)
+PWM_MAX        = 250    # max PWM value
 A_MAX          = 10     # max acceleration (rad/s^2)
-PWM_PER_RADS   = 50.0   # linear gain: PWM per rad/s (tune as needed)
-PWM_OFFSET     = 20.0   # deadband offset for inflate (tune as needed)
+PWM_PER_RADS   = 50     # linear gain: PWM per rad/s (1/slope = 1/.02 = 50)
+PWM_OFFSET     = 70     # deadband offset for inflate
 ERROR_MAX      = 3.14   # max position error for feedback (radians)
+
+FILTER_VEL = True  # whether to low-pass filter velocity measurements
+APPLY_FEEDBACK = True  # whether to apply position feedback to velocity command
+CLAMP_ACCEL = True  # whether to clamp acceleration to A_MAX
+SHIFT_OFFSET = True # whether to shift the velocity command by the offset (instead of raw PWM)
 
 #
 #   Utilities
@@ -83,9 +90,10 @@ class WheelControlNode(Node):
 
         # Initialize any other state variables.
         self.pos =      [0.0, 0.0]
-        self.prev_pos = [0.0, 0.0]
+        self.pos_prev = [0.0, 0.0]
         self.pos_des =  [0.0, 0.0]
         self.vel =      [0.0, 0.0]
+        self.vel_prev = [0.0, 0.0]
         self.vel_des =  [0.0, 0.0]
         self.pwm_des =  [0.0, 0.0]
 
@@ -110,6 +118,7 @@ class WheelControlNode(Node):
         self.lastnow = self.get_clock().now()
         self.timer   = self.create_timer(1/SERVORATE, self.cb_timer)
         rate         = 1e9 / self.timer.timer_period_ns
+        self.dt      = None
 
         # Report and return.
         self.get_logger().info("Wheel control running at %fHz" % rate)
@@ -145,77 +154,117 @@ class WheelControlNode(Node):
             self.cmdtime[mtr] = now
             
         # self.get_logger().info("Received command: %s" % str(msg))
+        
+    # Helpers
+    def _calc_mtr_pos(self, mtr: int) -> float:
+        count = self.encoder.left() if mtr == LEFT else self.encoder.right()
+        gear_ratio = L_GEAR_RATIO if mtr == LEFT else R_GEAR_RATIO
+        return count * (2 * pi / (4 * COUNTS_PER_REV * gear_ratio))
 
-    def integrate_and_set_pos_des(self, dt):
+    def _calc_mtr_vel(self, mtr: int) -> float:
+        pos = self.pos[mtr]
+        pos_prev = self.pos_prev[mtr]
+        vel = (pos - pos_prev) / self.dt
+        if FILTER_VEL:
+            vel_prev = self.vel_prev[mtr]
+            vel += self.dt / T_FILTER * (vel - vel_prev)  # low-pass filter velocity
+        return vel
+
+    def update_pos(self):
+        for mtr in (LEFT, RIGHT):
+            self.pos_prev[mtr] = self.pos[mtr]
+            self.pos[mtr] = self._calc_mtr_pos(mtr)
+
+    def update_vel(self):
+        for mtr in (LEFT, RIGHT):
+            self.vel_prev[mtr] = self.vel[mtr]
+            self.vel[mtr] = self._calc_mtr_vel(mtr)
+                
+    def set_pos_des(self):
         """
         Integrate the command velocity by the servo timestep to get desired position.
         """
         for mtr in (LEFT, RIGHT):
-            self.pos_des[mtr] += self.cmdvel[mtr] * dt
-            
-    def compute_and_set_pos(self, dt):
-        """
-        Gets the current position from the encoders, computes velocity, and stores both.
-        """
-        for mtr in (LEFT, RIGHT):
-            self.prev_pos[mtr] = self.pos[mtr]
-            count = self.encoder.left() if mtr == LEFT else self.encoder.right()
-            self.pos[mtr] = count * (2 * pi / (4 * COUNTS_PER_REV * GEAR_RATIO))
-        
-    def compute_and_set_vel(self, dt):
-        for mtr in (LEFT, RIGHT):
-            new_vel = (self.pos[mtr] - self.prev_pos[mtr]) / dt
-            self.vel[mtr] += dt / T_FILTER * (new_vel - self.vel[mtr])  # low-pass filter velocity
+            self.pos_des[mtr] += self.cmdvel[mtr] * self.dt
     
-    def compute_and_set_vel_des(self, dt):
+    def set_vel_des(self):
         """
         Get the command velocity, compute the error between desired and command position,
         and apply feedback to the command velocity to get the desired velocity.
         Clamp acceleration to A_MAX.
         """
         for mtr in (LEFT, RIGHT):
-            # Timeout: stop if no recent command.
+            # Timeout: stop if no recent command
             age = (self.lastnow - self.cmdtime[mtr]).nanoseconds * 1e-9
             if age > 0.25:
                 self.vel_des[mtr] = 0.0
                 continue
-            # Target velocity with position feedback.
-            error = self.pos_des[mtr] - self.pos[mtr]
-            v_fbk = error / T_FBK
-            # print(f'error: {self.pos_des[mtr] - self.pos[mtr]:.3f} rad, clipped: {error:.3f} rad, v_fbk: {v_fbk:.3f} rad/s')
+            
+            # Calculate feedback velocity from position error, and add to command velocity
+            if APPLY_FEEDBACK:
+                error = self.pos_des[mtr] - self.pos[mtr]
+                v_fbk = error / T_FBK 
+            else: 
+                v_fbk = 0
             v_des = self.cmdvel[mtr] + v_fbk
-            self.vel_des[mtr] = v_des
-            # Clamp acceleration to A_MAX.
-            dv = v_des - self.vel_des[mtr]
-            max_dv = A_MAX * dt
-            self.vel_des[mtr] += sat(dv, max_dv)
+                
+            # print(
+            #     f'error: {self.pos_des[mtr] - self.pos[mtr]:.3f} rad',
+            #     'clipped: {error:.3f} rad, v_fbk: {v_fbk:.3f} rad/s'
+            # )
+
+            if CLAMP_ACCEL:
+                # Clamp acceleration to A_MAX.
+                dv = v_des - self.vel_des[mtr]
+                max_dv = A_MAX * self.dt
+                v_des += sat(dv, max_dv)
+
+            self.vel_des[mtr] = sat(v_des, V_MAX)
     
     def set_pwm_des(self):
+        # Compute raw PWM for both motors.
+        raw = [0.0, 0.0]
         for mtr in (LEFT, RIGHT):
-            pwm = self.vel_des[mtr] * PWM_PER_RADS
-            self.pwm_des[mtr] = sat(inflate(pwm, PWM_OFFSET), V_MAX_PWM)
+            # raw[mtr] = inflate(self.vel_des[mtr] * PWM_PER_RADS, PWM_OFFSET)
+            raw[mtr] = self.vel_des[mtr] * PWM_PER_RADS
+
+        # If either motor exceeds PWM_MAX, slow the other to preserve the difference.
+        if SHIFT_OFFSET:
+            abs_pwm = [abs(raw[LEFT]), abs(raw[RIGHT])]
+            if abs_pwm[LEFT] > PWM_MAX or abs_pwm[RIGHT] > PWM_MAX:
+                if abs_pwm[LEFT] >= abs_pwm[RIGHT]:
+                    overflow = abs_pwm[LEFT] - PWM_MAX
+                    raw[LEFT] = PWM_MAX * (1 if raw[LEFT] > 0 else -1)
+                    raw[RIGHT] -= overflow * (1 if raw[RIGHT] > 0 else -1)
+                else:
+                    overflow = abs_pwm[RIGHT] - PWM_MAX
+                    raw[RIGHT] = PWM_MAX * (1 if raw[RIGHT] > 0 else -1)
+                    raw[LEFT] -= overflow * (1 if raw[LEFT] > 0 else -1)
+
+        for mtr in (LEFT, RIGHT):
+            self.pwm_des[mtr] = sat(raw[mtr], PWM_MAX)
+            self.vel_des[mtr] = self.pwm_des[mtr] / PWM_PER_RADS
 
     # Timer callback
     def cb_timer(self):
         # Grab the current time and measure dt.
         now = self.get_clock().now()
-        dt  = (now - self.lastnow).nanoseconds * 1e-9
+        self.dt  = (now - self.lastnow).nanoseconds * 1e-9
         self.lastnow = now
-        assert dt > 0.0, f"Timer did not advance time (dt = {dt}s)!"
+        assert self.dt > 0.0, f"Timer did not advance time (dt = {self.dt}s)!"
 
-        # # Get current position and velocity via encoders
-        self.compute_and_set_pos(dt)
+        # Set current position and velocity via encoders
+        self.update_pos()
+        self.update_vel()
 
-        # Integrate desired velocity to get the desired position
-        self.integrate_and_set_pos_des(dt)
+        # Set pos_des by integrating vel_cmd
+        self.set_pos_des()
 
-        # Get error from desired position and apply to velocity
-        self.compute_and_set_vel_des(dt)
+        # Set vel_des based on age, fbk (to fix pos err), and accel/vel limits
+        self.set_vel_des()
         
-        # Set desired PWM from desired velocity
+        # Set pwm_des based on vel_des and PWM limits
         self.set_pwm_des()
-
-        
 
         # Send the PWM.
         try:

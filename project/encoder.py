@@ -159,13 +159,17 @@ class Encoder:
 
 """
 (a) How many counts per motor shaft rotation (rotation of the magnet disk)?
+- 16
 
 (b) How many north poles are thus on the magnet disk?
+- 8
 
 (c) How many counts per wheel shaft rotation (motor output)?
+- 780
 
 (d) What is the gear reduction in each motor (hint: it is very likely NOT 48 as labeled)?
-
+- Left = 780 / 16 ~= 49
+- Right = 773 / 16 ~= 48.3
 """
 
 def main(args=None):

@@ -21,6 +21,7 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
     ] + otherfiles,
+    package_data={package_name: ['dashboard/templates/*.html']},
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='robot',
@@ -36,6 +37,9 @@ setup(
         'console_scripts': [
             'encoder      = project.encoder:main',
             'wheelcontrol = project.wheelcontrol:main',
+            'vel_vs_pwm   = project.scripts.vel_vs_pwm:main',
+            'dashboard = project.dashboard.server:main',
+            'plotwheeldata = project.scripts.plotwheeldata:main',
         ],
     },
 )
