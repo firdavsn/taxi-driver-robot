@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import threading
 import traceback
+import csv # Added for CSV export
 
 import smbus
 import numpy as np
@@ -381,6 +382,27 @@ def main():
     for k in sorted(spin_data.keys(), key=lambda k: k[0]):
         vL, vR = spin_data[k]
         print(f"  PWM L={k[0]:+4d} R={k[1]:+4d}: velL={vL:+.3f} rad/s, velR={vR:+.3f} rad/s")
+
+    # --- CSV EXPORT BLOCK ---
+    csv_path = os.path.join(DATA_DIR, 'vel_vs_pwm_data.csv')
+    try:
+        with open(csv_path, mode='w', newline='') as csv_file:
+            csv_writer = csv.writer(csv_file)
+            # Write header
+            csv_writer.writerow(['Mode', 'Left_Motor_PWM', 'Left_Motor_Vel', 'Right_Motor_PWM', 'Right_Motor_Vel'])
+            
+            # Write forward data
+            for k in sorted(forward_data.keys(), key=lambda k: k[0]):
+                csv_writer.writerow(['forward', k[0], forward_data[k][0], k[1], forward_data[k][1]])
+                
+            # Write spin data
+            for k in sorted(spin_data.keys(), key=lambda k: k[0]):
+                csv_writer.writerow(['spin', k[0], spin_data[k][0], k[1], spin_data[k][1]])
+                
+        print(f"\nCSV data successfully saved to {csv_path}")
+    except Exception as e:
+        print(f"\nError saving CSV data: {e}")
+    # ------------------------
 
     plot_results(forward_data, spin_data)
 

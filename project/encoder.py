@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# encoder_skeleton.py
+"""
+encoder.py
+
+The Encoder class reads from the quadrature encoders on the motors, 
+counting the ticks and storing in count variables. These can be 
+read by the other code to convert to motor positions.
+"""
+
 import pigpio
 import time
 import traceback
