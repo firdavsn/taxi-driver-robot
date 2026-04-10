@@ -173,6 +173,18 @@ class WheelControlNode(Node):
         for mtr in (LEFT, RIGHT):
             self.vel_prev[mtr] = self.vel[mtr]
             self.vel[mtr] = self._calc_mtr_vel(mtr)
+            
+    def update_pos_des(self):
+        """
+        Integrate the desired velocity by the loop timestep to update desired position using
+        a first order Euler method.
+        """
+        for mtr in (LEFT, RIGHT):
+            p = self.pos[mtr]
+            p_des = self.pos_des[mtr]
+            p_des += self.vel_des[mtr] * self.dt
+            p_des = min(max(p_des, p - ERROR_MAX), p + ERROR_MAX)
+            self.pos_des[mtr] = p_des
     
     def update_vel_des(self):
         """
@@ -201,24 +213,28 @@ class WheelControlNode(Node):
             dv = v_des - self.vel_des[mtr]
             max_dv = A_MAX * self.dt
             dv = sat(dv, max_dv)
-
+            
             # 3. Update the desired velocity.
             self.vel_des[mtr] = self.vel_des[mtr] + dv
-
-    def update_pos_des(self):
+            
+    def compute_feedback_vel(self):
         """
-        Integrate the desired velocity by the loop timestep to update desired position using
-        a first order Euler method.
+        Compute the feedback velocity based on the position error and the feedback time constant.
         """
-        for mtr in (LEFT, RIGHT):
-            self.pos_des[mtr] += self.vel_des[mtr] * self.dt
+        v_fbk = [0.0, 0.0]
+        if APPLY_FEEDBACK:
+            for mtr in (LEFT, RIGHT):
+                error = self.pos_des[mtr] - self.pos[mtr]
+                error = sat(error, ERROR_MAX)  # limit the error to prevent extreme feedback
+                v_fbk[mtr] = error / T_FBK
+        return v_fbk
     
-    def update_pwm_des(self):
-        # Compute raw PWM for both motors.
+    def update_pwm_des(self, vel):
+        # Compute raw PWM for both motors based on velocity argument.
         raw = [0.0, 0.0]
         for mtr in (LEFT, RIGHT):
             pwm_per_rads = PWM_PER_RADS_LEFT if mtr == LEFT else PWM_PER_RADS_RIGHT
-            pwm = self.vel_des[mtr] * pwm_per_rads
+            pwm = vel[mtr] * pwm_per_rads
             pwm_offset = PWM_OFFSET_LEFT if mtr == LEFT else PWM_OFFSET_RIGHT
             raw[mtr] = inflate(pwm, pwm_offset)
 
@@ -238,7 +254,6 @@ class WheelControlNode(Node):
 
         for mtr in (LEFT, RIGHT):
             self.pwm_des[mtr] = sat(raw[mtr], PWM_MAX)
-            # self.vel_des[mtr] = self.pwm_des[mtr] / PWM_PER_RADS
 
     # Timer callback
     def cb_timer(self):
@@ -253,17 +268,20 @@ class WheelControlNode(Node):
         self.update_vel()
 
         # Update desired position and velocity based on command, time, and limits
-        self.update_vel_des()
         self.update_pos_des()
+        self.update_vel_des()
+
+        # Apply feedback
+        v_fbk = self.compute_feedback_vel()
         
         # Update pwm_des based on vel_des and PWM limits/slope
-        self.update_pwm_des()
+        self.update_pwm_des(self.vel_des + v_fbk)
 
         # Send the PWM.
         try:
             self.driver.pwm(self.pwm_des[LEFT], self.pwm_des[RIGHT])
         except:
-            self.get_logger().warn("Unable to commmand PWM!")
+            self.get_logger().warn(f"Unable to command PWM of {self.pwm_des[LEFT]}, {self.pwm_des[RIGHT]} to the driver.")
 
         # Publish the actual and desired wheel states.  The number
         # position/velocity/efforts elements should either match the

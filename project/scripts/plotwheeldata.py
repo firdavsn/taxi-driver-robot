@@ -68,16 +68,32 @@ def plotwheel(commandmsgs, desiredmsgs, statemsgs, t0, bagname, jointname, t_sta
         print(f"Skipping plot for '{jointname}': No data in time range.")
         return
 
-    # Derived velocity (dp/dt) from measured position
-    if len(ta) > 1:
-        derived_vel = np.gradient(pa, ta)
-    else:
-        derived_vel = np.zeros_like(pa)
-
-    # Average measured velocity (ignoring near-zero values)
+    # Compute velocity statistics over active (non-zero) regions
     vel_threshold = 0.01
-    valid_velocities = va[np.abs(va) > vel_threshold]
-    avg_vel = np.mean(valid_velocities) if len(valid_velocities) > 0 else np.nan
+    active_mask = np.abs(va) > vel_threshold
+
+    # Noise: deviation of actual velocity from its moving average
+    window = min(17, max(3, len(va) // 10))  # adaptive window, odd
+    if window % 2 == 0:
+        window += 1
+    kernel = np.ones(window) / window
+    if len(va) >= window:
+        va_smooth = np.convolve(va, kernel, mode='same')
+        noise = va - va_smooth
+        noise_active = noise[active_mask]
+        noise_mean = np.mean(np.abs(noise_active)) if len(noise_active) > 0 else np.nan
+        noise_std = np.std(noise_active) if len(noise_active) > 0 else np.nan
+    else:
+        noise_mean, noise_std = np.nan, np.nan
+
+    # Average error between desired and actual velocity
+    if len(td) > 0 and len(ta) > 0:
+        vd_interp = np.interp(ta, td, vd)
+        err = np.abs(vd_interp - va)
+        err_active = err[active_mask]
+        avg_err = np.mean(err_active) if len(err_active) > 0 else np.nan
+    else:
+        avg_err = np.nan
 
     fig, axs = plt.subplots(nrows=3, sharex=True, figsize=(10, 8))
 
@@ -95,15 +111,16 @@ def plotwheel(commandmsgs, desiredmsgs, statemsgs, t0, bagname, jointname, t_sta
 
     # Velocity
     plot_set(axs[1], tc, vc, 'Command', 'b', '--', 'o')
-    plot_set(axs[1], td, vd, 'Desired', 'r', ':', 'o')
-    plot_set(axs[1], ta, va, 'Actual (Measured)',  'g', '-', 'x')
 
-    if len(ta) > 1:
-        plot_set(axs[1], ta, derived_vel, 'Actual (Derived dp/dt)', 'm', '-.', '.')
+    des_label = 'Desired'
+    if not np.isnan(avg_err):
+        des_label += f'  |  avg err: {avg_err:.3f} rad/s'
+    plot_set(axs[1], td, vd, des_label, 'r', ':', 'o')
 
-    if not np.isnan(avg_vel):
-        axs[1].axhline(y=avg_vel, color='orange', linestyle='-', linewidth=2,
-                       label=f'Avg Vel (|v|>{vel_threshold}): {avg_vel:.3f}')
+    act_label = 'Actual (Measured)'
+    if not np.isnan(noise_mean):
+        act_label += f'  |  noise: \u03bc={noise_mean:.3f}, \u03c3={noise_std:.3f}'
+    plot_set(axs[1], ta, va, act_label, 'g', '-', 'x')
 
     axs[1].set_ylabel('Velocity (rad/sec)')
     axs[1].legend(loc='upper right', fontsize='small')
