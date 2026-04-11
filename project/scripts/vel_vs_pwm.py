@@ -48,7 +48,7 @@ SPIN_BAG     = os.path.join(DATA_DIR, 'spin')
 # Encoder/motor constants (from wheelcontrol.py)
 COUNTS_PER_REV = 16
 L_GEAR_RATIO   = 49.0
-R_GEAR_RATIO   = 48.3
+R_GEAR_RATIO   = 49.0
 
 
 # PWM Test Node - reads encoders, publishes state, drives motors
@@ -84,8 +84,8 @@ class PWMTestNode(Node):
         # Get encoder positions
         countL = self.encoder.left()
         countR = self.encoder.right()
-        posL = countL * (2.0 * pi / (4.0 * COUNTS_PER_REV * L_GEAR_RATIO))
-        posR = countR * (2.0 * pi / (4.0 * COUNTS_PER_REV * R_GEAR_RATIO))
+        posL = countL * (2.0 * pi / (COUNTS_PER_REV * L_GEAR_RATIO))
+        posR = countR * (2.0 * pi / (COUNTS_PER_REV * R_GEAR_RATIO))
 
         # Compute velocity (dp/dt)
         if self.prev_time is not None:

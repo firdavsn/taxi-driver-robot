@@ -62,10 +62,10 @@ class Encoder:
         print("Encoders reading.")
         
         self.start_time = time.time()
-        self.save_file_path = f'/home/robot/robotws/data/encoder/{int(time.time())}.csv'
-        os.makedirs(os.path.dirname(self.save_file_path), exist_ok=True)
-        with open(self.save_file_path, 'w') as f:
-            f.write("caller,timestamp,LA,LB,RA,RB,lcount,rcount\n")
+        # self.save_file_path = f'/home/robot/robotws/data/encoder/{int(time.time())}.csv'
+        # os.makedirs(os.path.dirname(self.save_file_path), exist_ok=True)
+        # with open(self.save_file_path, 'w') as f:
+        #     f.write("caller,timestamp,LA,LB,RA,RB,lcount,rcount\n")
         
 
     # Cleanup.
@@ -88,6 +88,7 @@ class Encoder:
         return (self.rcount)
 
     def save(self, caller=str):
+        return
         with open(self.save_file_path, 'a') as f:
             t = self.start_time - time.time()
             f.write(f'{caller}, {t}, {self.LA}, {self.LB}, {self.RA}, {self.RB}, {self.lcount}, {self.rcount}\n')

@@ -52,7 +52,7 @@ assert MOTORS == len(MOTORNUM)
 
 COUNTS_PER_REV = 16     # magnetic disk (not wheel)
 L_GEAR_RATIO   = 49.0   # gear ratio of the motor -- small disk : wheel
-R_GEAR_RATIO   = 48.3
+R_GEAR_RATIO   = 49.0
 
 
 
@@ -84,13 +84,13 @@ class WheelControlNode(Node):
         self.cmdtime = [self.get_clock().now(), self.get_clock().now()]
 
         # Initialize any other state variables.
-        self.pos =      [0.0, 0.0]
-        self.pos_prev = [0.0, 0.0]
-        self.pos_des =  [0.0, 0.0]
-        self.vel =      [0.0, 0.0]
-        self.vel_prev = [0.0, 0.0]
-        self.vel_des =  [0.0, 0.0]
-        self.pwm_des =  [0.0, 0.0]
+        self.pos =      np.array([0.0, 0.0])
+        self.pos_prev = np.array([0.0, 0.0])
+        self.pos_des =  np.array([0.0, 0.0])
+        self.vel =      np.array([0.0, 0.0])
+        self.vel_prev = np.array([0.0, 0.0])
+        self.vel_des =  np.array([0.0, 0.0])
+        self.pwm_des =  np.array([0.0, 0.0])
 
         self.pubcount = 0               # Publishing counter
 
@@ -153,7 +153,7 @@ class WheelControlNode(Node):
     def _calc_mtr_pos(self, mtr: int) -> float:
         count = self.encoder.left() if mtr == LEFT else self.encoder.right()
         gear_ratio = L_GEAR_RATIO if mtr == LEFT else R_GEAR_RATIO
-        return count * (2 * pi / (4 * COUNTS_PER_REV * gear_ratio))
+        return count * (2 * pi / (COUNTS_PER_REV * gear_ratio))
 
     def _calc_mtr_vel(self, mtr: int) -> float:
         pos = self.pos[mtr]
@@ -195,8 +195,7 @@ class WheelControlNode(Node):
             # Timeout: stop if no recent command
             age = (self.lastnow - self.cmdtime[mtr]).nanoseconds * 1e-9
             if age > 1 / EXPECTED_COMMAND_RATE:
-                self.vel_des[mtr] = 0.0
-                continue
+                self.cmdvel[mtr] = 0.0
             
             # Calculate feedback velocity from position error, and add to command velocity
             # if APPLY_FEEDBACK:
@@ -254,6 +253,7 @@ class WheelControlNode(Node):
 
         for mtr in (LEFT, RIGHT):
             self.pwm_des[mtr] = sat(raw[mtr], PWM_MAX)
+            
 
     # Timer callback
     def cb_timer(self):
@@ -273,9 +273,10 @@ class WheelControlNode(Node):
 
         # Apply feedback
         v_fbk = self.compute_feedback_vel()
+        v_final = [self.vel_des[LEFT] + v_fbk[LEFT], self.vel_des[RIGHT] + v_fbk[RIGHT]]
         
         # Update pwm_des based on vel_des and PWM limits/slope
-        self.update_pwm_des(self.vel_des + v_fbk)
+        self.update_pwm_des(v_final)
 
         # Send the PWM.
         try:

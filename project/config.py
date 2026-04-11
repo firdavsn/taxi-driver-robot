@@ -13,12 +13,12 @@ The sections are as follows:
 #################################################################################
 
 # Time Constants
-T_FBK          = 0.05    # time constant for position feedback (seconds)
+T_FBK          = 0.1    # time constant for position feedback (seconds)
 T_FILTER       = 0.2   # time constant for velocity low-pass filter (seconds)
 
 # Parameters for Converting from Desired Velocity to PWM
-PWM_PER_RADS_LEFT   = 1/0.02055     # slope to convert from rad/s to left wheel PWM (PWM per rad/s)
-PWM_PER_RADS_RIGHT  = 1/0.0231     # slope to convert from rad/s to right wheel PWM (PWM per rad/s)
+PWM_PER_RADS_LEFT   = 1/(0.02055*4)     # slope to convert from rad/s to left wheel PWM (PWM per rad/s)
+PWM_PER_RADS_RIGHT  = 1/(0.0231*4)     # slope to convert from rad/s to right wheel PWM (PWM per rad/s)
 PWM_OFFSET_LEFT     = 74.675     # avg deadband where PWM is too low to move the left wheel (PWM)
 PWM_OFFSET_RIGHT    = 67.575     # avg deadband where PWM is too low to move the right wheel (PWM)
 
