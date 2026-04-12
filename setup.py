@@ -35,8 +35,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'encoder      = project.encoder:main',
-            'wheelcontrol = project.wheelcontrol:main',
+            'encoder      = project.drivesystem.encoder:main',
+            'wheelcontrol = project.drivesystem.wheelcontrol:main',
             'vel_vs_pwm   = project.scripts.vel_vs_pwm:main',
             'dashboard = project.dashboard.server:main',
             'plotwheeldata = project.scripts.plotwheeldata:main',

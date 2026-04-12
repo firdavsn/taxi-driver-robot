@@ -31,8 +31,8 @@ from rosbag2_py import SequentialReader, StorageOptions, ConverterOptions
 from rclpy.serialization import deserialize_message
 
 from math import pi
-from project.encoder import Encoder
-from project.driver  import Driver
+from project.drivesystem.encoder import Encoder
+from project.drivesystem.driver  import Driver
 
 
 PWM_LEVELS   = [0, 30, 50, 60, 70, 100, 150, 200]   # negatives auto-generated

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-#
-#   driver.py
-#
-#   Create a Driver object to process the motor driver: Prepare and
-#   send commands to the motor.
-#
+"""
+driver.py
+
+Provides the Driver class for controlling the I2C motor driver board (addr 0x5D).
+
+Create a Driver object to process the motor driver: Prepare and
+send commands to the motor.
+"""
 import smbus
 import sys
 import time
@@ -25,82 +27,90 @@ MTR_DIR_RIGHT = 1
 #
 #   Driver Object
 #
-#   This implements the left and right motor driver.  The motor
-#   numbers (zero or one) are on the driver board (not GPIO pins).
-#   NOTE the numbers and directions may be different for each bot!
-#
 class Driver:
-    # I2C Definitions and Communication
-    I2C_ADDR = 0x5D             # I2C Device Number
+    """
+    Left/right motor driver over I2C.
 
-    ID = 0xA9                   # ID, unique to the driver chip
+    Motor numbers (0 or 1) refer to channels on the driver board, not GPIO pins.
+    """
 
-    REG_ID     = 0x01           # Register storing ID
-    REG_MOTORA = 0x20           # Register to set motor A
-    REG_MOTORB = 0x21           # Register to set motor B
-    REG_ENABLE = 0x70           # Register to enable/disable
+    # I2C address and chip identity
+    I2C_ADDR = 0x5D
+    ID       = 0xA9
 
-    REG_MOTORX = {0:REG_MOTORA, 1:REG_MOTORB}
+    # Register addresses
+    REG_ID     = 0x01   # Read-only chip ID
+    REG_MOTORA = 0x20   # Motor A command byte
+    REG_MOTORB = 0x21   # Motor B command byte
+    REG_ENABLE = 0x70   # 1 = enabled, 0 = disabled
 
-    # Read/Write an I2C bus register.
+    REG_MOTORX = {0: REG_MOTORA, 1: REG_MOTORB}
+
     def readReg(self, reg):
         return self.i2cbus.read_byte_data(self.I2C_ADDR, reg)
+
     def writeReg(self, reg, byte):
         self.i2cbus.write_byte_data(self.I2C_ADDR, reg, byte)
 
-
-    # Initialize.
     def __init__(self, i2cbus,
-                 motornumL  = MTR_NUM_LEFT,  directionL = MTR_DIR_LEFT, 
+                 motornumL  = MTR_NUM_LEFT,  directionL = MTR_DIR_LEFT,
                  motornumR  = MTR_NUM_RIGHT, directionR = MTR_DIR_RIGHT):
-        # Save the I2C bus object.
-        self.i2cbus = i2cbus
+        """
+        Connect to the motor driver and enable both motors.
 
-        # Pick/save the parameters.
+        Verifies the chip ID over I2C, zeros both motor commands, then
+        enables the driver. Raises an exception if the chip is not found.
+        """
+        self.i2cbus = i2cbus
         self.mtrL = motornumL
         self.dirL = directionL
         self.mtrR = motornumR
         self.dirR = directionR
-    
-        # Confirm a connection to the motor driver.
+
         if (self.readReg(self.REG_ID) != self.ID):
             raise Exception("Motor Driver not connected!")
         print("Motor driver connected.")
 
-        # Enable the motors (after setting commands to zero).
         self.set_drive(0, 0, 0)
         self.set_drive(1, 0, 0)
         self.enable()
         print("Motors enabled.")
 
-    # Cleanup.
     def shutdown(self):
-        # Simply disable the motors.
+        """Zero both motors and disable the driver."""
         print("Disabling the motors...")
         self.set_drive(0, 0, 0)
         self.set_drive(1, 0, 0)
         self.disable()
 
-    # Enable/Disable.
     def enable(self):
         self.writeReg(self.REG_ENABLE, 1)
+
     def disable(self):
         self.writeReg(self.REG_ENABLE, 0)
 
-    # Set the motors - simply use the same API as the SparkFun library.
     def set_drive(self, channel, reverse, value):
-        # Process the value: Reverse if necessary (actually inverted),
-        # scale to -127..127 (rounding to zero), and offset by 128.
+        """
+        Write a single motor command register (SparkFun-compatible API).
+
+        value is negated when reverse=False (the logic is inverted), then
+        scaled to -127..127 (integer, rounds toward zero) and offset by 128
+        so the wire byte is in [1, 255] with 128 = stopped.
+        """
         if not reverse:
             value = -value
         value = 128 + min(max(int(value/2), -127), 127)
-
-        # Send to the driver.
         self.writeReg(self.REG_MOTORX[channel], value)
 
-    # Set the motor pwm levels:
     def pwm(self, pwmL, pwmR):
-        # Avoid the internal mapping bug -> limit -254 to 253!
+        """
+        Set left and right motor PWM levels.
+
+        Accepts floats; clamps to [-254, 253] before writing to avoid a
+        hardware edge case at ±255 (where the internal mapping wraps).
+
+        Main public interface to command motor speeds.
+        """
         pwmL = min(max(int(pwmL), -254), 253)
         pwmR = min(max(int(pwmR), -254), 253)
         self.set_drive(self.mtrL, self.dirL, pwmL)

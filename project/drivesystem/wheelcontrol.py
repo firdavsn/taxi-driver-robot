@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
-#
-#   wheelcontrol.py
-#
-#
-#   Node:       /wheelcontrol
-#   Publish:    /wheel_state            sensor_msgs/JointState
-#               /wheel_desired          sensor_msgs/JointState
-#   Subscribe:  /wheel_command          sensor_msgs/JointState
-#
-#   Other Inputs:   Encoder Channels (GPIO)
-#   Other Outputs:  Motor Driver Commands (via I2C)
-#
-#  This node implements the wheel control loop.  It subscribes to
-#  velocity commands, applies feedback from the encoders, and sends
-#  commands to the motor driver.  It also publishes the actual and
-#  desired wheel states for monitoring.
-#
+"""
+wheelcontrol.py
+
+ROS2 wheel control node for robot.
+
+Node:       /wheelcontrol
+Subscribe:  /wheel_command   sensor_msgs/JointState   velocity targets from system (rad/s)
+Publish:    /wheel_state     sensor_msgs/JointState   actual pos/vel from encoders
+            /wheel_desired   sensor_msgs/JointState   internal desired pos/vel + PWM effort
+Hardware:   Encoder GPIO (via pigpio), Motor driver I2C (via smbus)
+
+The control loop runs at SERVORATE (200 Hz) and each cycle:
+  1. Reads encoder tick counts -> wheel positions (rad)
+  2. Differentiates position -> wheel velocities (rad/s), optionally filtered
+  3. Integrates desired velocity -> desired position (Euler), clamped to ERROR_MAX
+  4. Limits the command velocity (V_MAX, A_MAX) with a timeout for stale commands
+  5. Computes position-error feedback velocity (T_FBK)
+  6. Maps final velocity to PWM via calibrated per-motor slope and deadzone offset
+  7. Sends PWM to the motor driver
+  8. Publishes actual and desired states at PUBLISHRATE (50 Hz)
+"""
 import rclpy
 import smbus
 import traceback
@@ -23,8 +27,8 @@ import traceback
 from math import pi
 import numpy as np
 
-from project.encoder import Encoder
-from project.driver  import Driver
+from project.drivesystem.encoder import Encoder
+from project.drivesystem.driver  import Driver
 
 from rclpy.node         import Node
 from sensor_msgs.msg    import JointState
@@ -60,11 +64,17 @@ R_GEAR_RATIO   = 49.0
 #   Utilities
 #
 def sat(x, limit):
-    # Saturate the value to +/- the limit.
+    """Clamp x to [-limit, +limit]."""
     return min(max(x, -limit), limit)
 
 def inflate(x, offset):
-    # Add the offset in each direction, leaving just a tiny deadband.
+    """
+    Add a deadzone offset in the direction of x.
+
+    For |x| > 1.0, adds the offset so the output clears the motor's minimum
+    drive threshold. Values with |x| <= 1.0 are passed through unchanged
+    (treated as effectively zero / within deadband).
+    """
     if   (x >  1.0): return (x + offset)
     elif (x < -1.0): return (x - offset)
     else:            return (x)
@@ -74,9 +84,8 @@ def inflate(x, offset):
 #   Wheel Control Node Class
 #
 class WheelControlNode(Node):
-    # Initialization.
     def __init__(self, name):
-        # Initialize the node, naming it as specified
+        """Initialize the node, hardware interfaces, publishers, subscriber, and timer."""
         super().__init__(name)
 
         # Incoming commands.
@@ -118,9 +127,8 @@ class WheelControlNode(Node):
         # Report and return.
         self.get_logger().info("Wheel control running at %fHz" % rate)
 
-    # Shutdown
     def shutdown(self):
-        # Destroy the timer.
+        """Stop the control timer and cleanly shut down the driver and encoders."""
         self.timer.destroy()
 
         # Clean up the low level.
@@ -130,9 +138,13 @@ class WheelControlNode(Node):
         # Finally, shut down the node.
         self.destroy_node()
 
-    # Command subscription callback
     def cb_cmdmsg(self, msg):
-        # Check the message structure.
+        """
+        Receive a /wheel_command JointState message and store the velocity targets.
+
+        Called asynchronously by ROS. Records the arrival time so the control
+        loop can zero the command if it goes stale (timeout = 1/EXPECTED_COMMAND_RATE).
+        """
         assert len(msg.name) == len(msg.velocity), \
             "Wheel command msg name/velocity must have same length"
 
@@ -149,27 +161,35 @@ class WheelControlNode(Node):
             
         # self.get_logger().info("Received command: %s" % str(msg))
         
-    # Helpers
     def _calc_mtr_pos(self, mtr: int) -> float:
+        """Convert raw encoder tick count to wheel angle in radians."""
         count = self.encoder.left() if mtr == LEFT else self.encoder.right()
         gear_ratio = L_GEAR_RATIO if mtr == LEFT else R_GEAR_RATIO
         return count * (2 * pi / (COUNTS_PER_REV * gear_ratio))
 
     def _calc_mtr_vel(self, mtr: int) -> float:
+        """
+        Estimate wheel velocity (rad/s) from the position derivative.
+
+        If FILTER_VEL is enabled, applies a first-order low-pass filter with
+        time constant T_FILTER to reduce noise.
+        """
         pos = self.pos[mtr]
         pos_prev = self.pos_prev[mtr]
         vel = (pos - pos_prev) / self.dt
         if FILTER_VEL:
             vel_prev = self.vel_prev[mtr]
-            vel = vel_prev + self.dt / T_FILTER * (vel - vel_prev)  # low-pass filter velocity
+            vel = vel_prev + self.dt / T_FILTER * (vel - vel_prev)
         return vel
 
     def update_pos(self):
+        """Read encoder counts and update actual wheel positions (rad)."""
         for mtr in (LEFT, RIGHT):
             self.pos_prev[mtr] = self.pos[mtr]
             self.pos[mtr] = self._calc_mtr_pos(mtr)
 
     def update_vel(self):
+        """Compute actual wheel velocities (rad/s) from position derivative."""
         for mtr in (LEFT, RIGHT):
             self.vel_prev[mtr] = self.vel[mtr]
             self.vel[mtr] = self._calc_mtr_vel(mtr)
@@ -196,14 +216,6 @@ class WheelControlNode(Node):
             age = (self.lastnow - self.cmdtime[mtr]).nanoseconds * 1e-9
             if age > 1 / EXPECTED_COMMAND_RATE:
                 self.cmdvel[mtr] = 0.0
-            
-            # Calculate feedback velocity from position error, and add to command velocity
-            # if APPLY_FEEDBACK:
-            #     error = self.pos_des[mtr] - self.pos[mtr]
-            #     v_fbk = error / T_FBK 
-            # else: 
-            #     v_fbk = 0
-            # v_des = self.cmdvel[mtr] + v_fbk
 
             # 1. Clamp the command velocity to the max velocity.
             v_des = sat(self.cmdvel[mtr], V_MAX)
@@ -229,7 +241,19 @@ class WheelControlNode(Node):
         return v_fbk
     
     def update_pwm_des(self, vel):
-        # Compute raw PWM for both motors based on velocity argument.
+        """
+        Convert final velocity (rad/s) to PWM commands for each motor.
+
+        Applies per-motor calibrated slope (PWM_PER_RADS) and deadzone offset
+        (PWM_OFFSET) via inflate(). 
+        
+        If FLIP_OVERFLOW is enabled and either
+        motor would exceed PWM_MAX, the overflow is transferred to the other
+        motor to preserve the relative difference. 
+        
+        Final values are clamped
+        to ±PWM_MAX and stored in self.pwm_des.
+        """
         raw = [0.0, 0.0]
         for mtr in (LEFT, RIGHT):
             pwm_per_rads = PWM_PER_RADS_LEFT if mtr == LEFT else PWM_PER_RADS_RIGHT
@@ -255,8 +279,13 @@ class WheelControlNode(Node):
             self.pwm_des[mtr] = sat(raw[mtr], PWM_MAX)
             
 
-    # Timer callback
     def cb_timer(self):
+        """
+        Main 200 Hz control loop callback.
+
+        Each cycle: reads encoders -> estimates state -> computes desired state
+        -> applies feedback -> maps to PWM -> drives motors -> publishes at 50 Hz.
+        """
         # Grab the current time and measure dt.
         now = self.get_clock().now()
         self.dt  = (now - self.lastnow).nanoseconds * 1e-9

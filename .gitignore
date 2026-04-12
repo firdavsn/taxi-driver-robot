@@ -30,3 +30,5 @@ venv/
 env/
 ENV/
 
+# Claude
+.claude/
