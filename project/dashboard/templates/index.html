@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Robot Dashboard</title>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #F5F0E8; font-family: 'Segoe UI', sans-serif; color: #333; }
+
+  .controls {
+    display: flex; align-items: center; gap: 16px;
+    padding: 12px 20px; background: #EDE8DC; border-bottom: 1px solid #D4CDBD;
+  }
+  .controls h1 { font-size: 18px; font-weight: 600; margin-right: auto; }
+  .controls label { font-size: 14px; }
+  .controls input[type="number"] {
+    width: 60px; padding: 4px 6px; border: 1px solid #C4BDA8; border-radius: 4px;
+    background: #fff; font-size: 14px;
+  }
+  .controls select {
+    padding: 4px 8px; border: 1px solid #C4BDA8; border-radius: 4px;
+    background: #fff; font-size: 14px;
+  }
+  .status {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: #ccc; display: inline-block; margin-left: 4px;
+  }
+  .status.connected { background: #4CAF50; }
+  .status.disconnected { background: #E53935; }
+
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr 1fr;
+    gap: 8px;
+    padding: 10px;
+    height: calc(100vh - 50px);
+  }
+  .plot-cell {
+    background: #fff;
+    border: 1px solid #D4CDBD;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+</style>
+</head>
+<body>
+
+<div class="controls">
+  <h1>Robot Dashboard</h1>
+  <label>Mode:</label>
+  <select id="mode">
+    <option value="accumulated">Accumulated</option>
+    <option value="rolling" selected>Rolling Window</option>
+  </select>
+  <label>Window (s):</label>
+  <input type="number" id="window-sec" value="10" min="1" max="300">
+  <label>Status:</label>
+  <span id="ws-status" class="status disconnected"></span>
+</div>
+
+<div class="grid">
+  <div class="plot-cell" id="plot-pos-left"></div>
+  <div class="plot-cell" id="plot-pos-right"></div>
+  <div class="plot-cell" id="plot-vel-left"></div>
+  <div class="plot-cell" id="plot-vel-right"></div>
+  <div class="plot-cell" id="plot-eff-left"></div>
+  <div class="plot-cell" id="plot-eff-right"></div>
+</div>
+
+<script>
+const COLORS = {
+  command: '#2196F3',
+  desired: '#FF9800',
+  state:   '#4CAF50',
+};
+
+const FIELDS = ['pos', 'vel', 'eff'];
+const SIDES  = ['left', 'right'];
+const TOPICS = ['wheel_command', 'wheel_desired', 'wheel_state'];
+const LABELS = { wheel_command: 'Command', wheel_desired: 'Desired', wheel_state: 'State' };
+const Y_LABELS = { pos: 'Position (rad)', vel: 'Velocity (rad/s)', eff: 'Effort (PWM)' };
+const FIELD_MAP = { pos: 'pos', vel: 'vel', eff: 'effort' };
+
+// Data storage: data[field][side][topic] = { x: [], y: [] }
+const data = {};
+let t0 = null;
+
+FIELDS.forEach(f => {
+  data[f] = {};
+  SIDES.forEach(s => {
+    data[f][s] = {};
+    TOPICS.forEach(t => {
+      data[f][s][t] = { x: [], y: [] };
+    });
+  });
+});
+
+// Initialize plots
+const plotIds = {};
+FIELDS.forEach(f => {
+  SIDES.forEach(s => {
+    const id = `plot-${f}-${s}`;
+    plotIds[`${f}-${s}`] = id;
+
+    const traces = TOPICS.map(t => ({
+      x: [], y: [],
+      name: LABELS[t],
+      type: 'scattergl',
+      mode: 'lines',
+      line: { color: COLORS[t.replace('wheel_', '')], width: 1.5 },
+    }));
+
+    const sideLabel = s === 'left' ? 'Left Wheel' : 'Right Wheel';
+    const layout = {
+      title: { text: `${Y_LABELS[f]} - ${sideLabel}`, font: { size: 13 } },
+      xaxis: { title: 'Time (s)', gridcolor: '#E8E0D0' },
+      yaxis: { title: Y_LABELS[f], gridcolor: '#E8E0D0' },
+      plot_bgcolor: '#FFFDF8',
+      paper_bgcolor: '#fff',
+      margin: { t: 35, b: (f === 'pos' ? 40 : 70), l: 65, r: 15 },
+      legend: { orientation: 'h', y: -0.25, font: { size: 10 } },
+      showlegend: f === 'pos',
+    };
+
+    Plotly.newPlot(id, traces, layout, { responsive: true, displayModeBar: false });
+  });
+});
+
+// Process incoming data
+function processData(msg) {
+  TOPICS.forEach(topic => {
+    const points = msg[topic];
+    if (!points || points.length === 0) return;
+
+    points.forEach(pt => {
+      if (t0 === null) t0 = pt.time;
+      const t = pt.time - t0;
+
+      SIDES.forEach((side, idx) => {
+        FIELDS.forEach(field => {
+          const key = FIELD_MAP[field];
+          const arr = pt[key];
+          const val = (arr && arr.length > idx) ? arr[idx] : null;
+          if (val !== null) {
+            data[field][side][topic].x.push(t);
+            data[field][side][topic].y.push(val);
+          }
+        });
+      });
+    });
+  });
+}
+
+// Update plots
+function updatePlots() {
+  const mode = document.getElementById('mode').value;
+  const windowSec = parseFloat(document.getElementById('window-sec').value) || 10;
+
+  FIELDS.forEach(f => {
+    SIDES.forEach(s => {
+      const id = plotIds[`${f}-${s}`];
+      const traces = TOPICS.map(t => data[f][s][t]);
+
+      const update = {
+        x: traces.map(d => d.x),
+        y: traces.map(d => d.y),
+      };
+
+      Plotly.restyle(id, update);
+
+      if (mode === 'rolling') {
+        // Find the latest time across all traces
+        let maxT = 0;
+        traces.forEach(d => {
+          if (d.x.length > 0) maxT = Math.max(maxT, d.x[d.x.length - 1]);
+        });
+        if (maxT > 0) {
+          Plotly.relayout(id, { 'xaxis.range': [maxT - windowSec, maxT] });
+        }
+      } else {
+        Plotly.relayout(id, { 'xaxis.autorange': true });
+      }
+    });
+  });
+}
+
+// WebSocket connection
+let ws = null;
+let updateTimer = null;
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+  ws.onopen = () => {
+    document.getElementById('ws-status').className = 'status connected';
+    if (!updateTimer) {
+      updateTimer = setInterval(updatePlots, 200);
+    }
+  };
+
+  ws.onmessage = (event) => {
+    const msg = JSON.parse(event.data);
+    processData(msg);
+  };
+
+  ws.onclose = () => {
+    document.getElementById('ws-status').className = 'status disconnected';
+    setTimeout(connect, 2000);
+  };
+
+  ws.onerror = () => { ws.close(); };
+}
+
+connect();
+</script>
+</body>
+</html>
