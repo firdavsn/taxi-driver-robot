@@ -114,8 +114,8 @@ class WheelControlNode(Node):
         self.gyro    = Gyro(i2cbus)
         
         # Object variables.
-        self.omega = None
-        self.phi = None
+        self.phi = 0.0
+        self.omega = 0.0
 
         # Create the publishers for the actual and (internal) desired velocities.
         self.pubdes = self.create_publisher(JointState, 'wheel_desired', 10)
@@ -302,8 +302,6 @@ class WheelControlNode(Node):
         # Update current position and velocity estimates via encoders
         self.update_pos()
         self.update_vel()
-
-        
 
         # Update desired position and velocity based on command, time, and limits
         self.update_pos_des()
