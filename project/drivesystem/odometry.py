@@ -28,10 +28,8 @@ from nav_msgs.msg            import Odometry
 from sensor_msgs.msg         import JointState
 
 
-# TODO: replace palceholders
-R = 0.033    # wheel radius [m]
-d = 0.0675   # halfwidth btwn wheels [m]
-
+R = 0.0325    # wheel radius [m]
+d = (0.254 - 0.026) / 2   # halfwidth btwn wheels [m]
 
 class OdometryNode(Node):
     """Odometry node: /cmd_vel + /wheel_state -> /wheel_command + /odom + TF."""
