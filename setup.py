@@ -38,6 +38,7 @@ setup(
         'console_scripts': [
             'encoder      = project.drivesystem.encoder:main',
             'wheelcontrol = project.drivesystem.wheelcontrol:main',
+            'wheelcontrolplus = project.drivesystem.wheelcontrolplus:main',
             'odometry     = project.drivesystem.odometry:main',
             'vel_vs_pwm   = project.scripts.vel_vs_pwm:main',
             'dashboard = project.dashboard.server:main',

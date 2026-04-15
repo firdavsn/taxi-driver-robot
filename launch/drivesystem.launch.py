@@ -28,9 +28,9 @@ def generate_launch_description():
         robot_description = file.read()
 
     node_wheelcontrol = Node(
-        name       = 'wheelcontrol',
+        name       = 'wheelcontrolplus',
         package    = 'project',
-        executable = 'wheelcontrol',
+        executable = 'wheelcontrolplus',
         output     = 'screen',
         on_exit    = Shutdown())
 

@@ -180,9 +180,9 @@ class OdometryNode(Node):
             lpsi_dot  = msg.velocity[msg.name.index('leftwheel')]
             rpsi      = msg.position[msg.name.index('rightwheel')]
             rpsi_dot  = msg.velocity[msg.name.index('rightwheel')]
-            # Once wheelcontrolplus is live:
-            # phi     = msg.position[msg.name.index('gyro')]
-            # phi_dot = msg.velocity[msg.name.index('gyro')]
+            # NOTE: will be used later in sensor fusion
+            phi     = msg.position[msg.name.index('gyro')]
+            phi_dot = msg.velocity[msg.name.index('gyro')]
         except:
             self.get_logger().error("Ill-formed /wheel_state message!")
             return
