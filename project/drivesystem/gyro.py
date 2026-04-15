@@ -10,11 +10,8 @@ import smbus
 import time
 
 
-# FIXME: You will  want to adjust this for your IMU.
-GYRO_SCALE_ADJUSTMENT = 1.0     # Multiplicative scale adjustment
-
-# FIXME: Set to an acceptable value
-GYRO_CAL_STD_THRESHOLD = 0.01   # STD threshold for cal to pass
+GYRO_SCALE_ADJUSTMENT = 3600/3537     # Multiplicative scale adjustment
+GYRO_CAL_STD_THRESHOLD = 0.005   # STD threshold for cal to pass
 
 GYRO_CAL_SAMPLES = 400          # num cal samples
 GYRO_CAL_DT      = 0.005        # sample dt [s] (200 Hz)
