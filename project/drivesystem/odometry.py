@@ -29,7 +29,7 @@ from sensor_msgs.msg         import JointState
 
 
 R = 0.0325    # wheel radius [m]
-d = (0.254 - 0.026) / 2   # halfwidth btwn wheels [m]
+d = (0.257 - 0.037) / 2   # halfwidth btwn wheels [m]; 11cm
 
 class OdometryNode(Node):
     """Odometry node: /cmd_vel + /wheel_state -> /wheel_command + /odom + TF."""
@@ -197,6 +197,9 @@ class OdometryNode(Node):
         drpsi = rpsi - self.rpsi_prev
         dp, dtheta = self.wheel_deltas_to_body(dlpsi, drpsi)
         self.integrate_pose(dp, dtheta)
+        
+        # Set heading to gyro heading
+        self.theta = phi
 
         # Body vel from instantaneous wheel vel.
         vxact, wzact = self.fwd_kin(lpsi_dot, rpsi_dot)
