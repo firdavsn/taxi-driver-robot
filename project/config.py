@@ -29,7 +29,8 @@ V_MAX_LEFT          = (PWM_MAX_V-PWM_OFFSET_LEFT)/PWM_PER_RADS_LEFT   # max velo
 V_MAX_RIGHT         = (PWM_MAX_V-PWM_OFFSET_RIGHT)/PWM_PER_RADS_RIGHT   # max velocity for right wheel (rad/s)
 V_MAX               = min(V_MAX_LEFT, V_MAX_RIGHT)   # max velocity for either wheel (rad/s)
 A_MAX               = V_MAX     # max acceleration (going from 0 to v_max in 1 second) (rad/s^2)
-ERROR_MAX      = 1   # max position error for feedback (radians)
+ERROR_MAX           = 1   # max position error for feedback (radians)
+MOTOR_ALWAYS_ON     = True
 
 # Control Settings
 FILTER_VEL = True  # whether to low-pass filter velocity measurements
