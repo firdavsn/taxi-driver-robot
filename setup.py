@@ -10,6 +10,7 @@ package_name = 'project'
 otherfiles = [
     ('share/' + package_name + '/launch', glob('launch/*.launch.py')),
     ('share/' + package_name + '/urdf',   glob('urdf/*')),
+    ('share/' + package_name + '/rviz',   glob('rviz/*')),
 ]
 
 setup(
@@ -37,6 +38,7 @@ setup(
         'console_scripts': [
             'encoder      = project.drivesystem.encoder:main',
             'wheelcontrol = project.drivesystem.wheelcontrol:main',
+            'odometry     = project.drivesystem.odometry:main',
             'vel_vs_pwm   = project.scripts.vel_vs_pwm:main',
             'dashboard = project.dashboard.server:main',
             'plotwheeldata = project.scripts.plotwheeldata:main',
