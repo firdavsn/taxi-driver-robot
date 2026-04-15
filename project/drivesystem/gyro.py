@@ -1,37 +1,28 @@
 #!/usr/bin/env python3
-#
-#   gyro_notquite.py
-#
-#   THIS IS A SKELETON ONLY.  PLEASE COPY/RENAME AND THEN EDIT!
-#   IN PARTICULAR SEARCH FOR 'FIXME'!
-#
-#   Create a Gyro object to read the gyroscope from the IMU.  This
-#   uses the I2C bus and has to be used in the same node as driver.py.
-#
+"""
+gyro.py
+
+Gyro object to read the gyroscope from the IMU. Uses the I2C bus, so must
+share a node w/ driver.py.
+"""
 import math
 import smbus
 import time
 
 
-#
-#   Constants
-#
 # FIXME: You will  want to adjust this for your IMU.
 GYRO_SCALE_ADJUSTMENT = 1.0     # Multiplicative scale adjustment
 
 # FIXME: Set to an acceptable value
 GYRO_CAL_STD_THRESHOLD = 0.01   # STD threshold for cal to pass
 
-GYRO_CAL_SAMPLES = 400          # Number of samples taken
-GYRO_CAL_DT      = 0.005        # Sample at 200Hz
+GYRO_CAL_SAMPLES = 400          # num cal samples
+GYRO_CAL_DT      = 0.005        # sample dt [s] (200 Hz)
 
 
-#
-#   Gyro Object
-#
-#   This implements the gyro readings.
-#
 class Gyro:
+    """IMU gyroscope interface over I2C (MPU-6050-style register map)."""
+
     # I2C Definitions and Communication
     I2C_ADDR = 0x68             # I2C Device Number
 
@@ -43,9 +34,12 @@ class Gyro:
     REG_PWRMGMT1 = 0x6B         # Register to set power management
     REG_ADDR     = 0x75         # Register reporting I2C address
 
-    # Read/Write an I2C bus register.  This is only used in the
-    # initialization.  So if it fails, retry (after a small delay).
-    def readReg(self, reg):
+    def readReg(self, reg: int) -> int:
+        """Read one I2C reg; retry on failure (init-time use only).
+
+        Args:    reg — register address.
+        Returns: byte value at reg.
+        """
         while True:
             try:
                 result = self.i2cbus.read_byte_data(self.I2C_ADDR, reg)
@@ -54,7 +48,11 @@ class Gyro:
                 print("Gyro ReadReg(0x%02x) failed.  Retrying..." % reg)
                 time.sleep(0.05)
 
-    def writeReg(self, reg, byte):
+    def writeReg(self, reg: int, byte: int) -> None:
+        """Write one I2C reg; retry on failure (init-time use only).
+
+        Args: reg — register address; byte — value to write.
+        """
         while True:
             try:
                 self.i2cbus.write_byte_data(self.I2C_ADDR, reg, byte)
@@ -64,75 +62,90 @@ class Gyro:
                       (reg, byte))
                 time.sleep(0.05)
 
-    # Burst read/write multiple I2C bus registers.  Do not catch errors.
-    def readRegList(self, reg, N):
+    def readRegList(self, reg: int, N: int) -> list[int]:
+        """Burst-read N I2C regs starting at reg; no retry.
+
+        Args:    reg — start addr; N — num bytes.
+        Returns: list of N bytes.
+        """
         return self.i2cbus.read_i2c_block_data(self.I2C_ADDR, reg, N)
-    def writeRegList(self, reg, bytelist):
+
+    def writeRegList(self, reg: int, bytelist: list[int]) -> None:
+        """Burst-write bytelist to I2C regs starting at reg; no retry.
+
+        Args: reg — start addr; bytelist — bytes to write.
+        """
         self.i2cbus.write_i2c_block_data(self.I2C_ADDR, reg, bytelist)
 
 
-    # Initialize.
-    def __init__(self, i2cbus, range = math.radians(500.0),
-                 scale = GYRO_SCALE_ADJUSTMENT):
-        # Save the I2C bus object.
+    def __init__(self, i2cbus: smbus.SMBus, range: float = math.radians(500.0),
+                 scale: float = GYRO_SCALE_ADJUSTMENT) -> None:
+        """Init I2C, configure IMU, set range, calibrate offset.
+
+        Args: i2cbus — open smbus.SMBus; range — full-scale [rad/s];
+              scale — multiplicative scale adjustment.
+        """
         self.i2cbus = i2cbus
-    
-        # Confirm a connection to the IMU and gyro.
+
+        # Confirm IMU + gyro are reachable.
         if (self.readReg(self.REG_ADDR) != self.I2C_ADDR):
             raise Exception("IMU not connected!")
 
-        # Set the clock source to match Gyro Z (more precise).
+        # Clock src = gyro Z (more precise).
         self.writeReg(self.REG_PWRMGMT1, 0x03)
 
-        # Set the gyroscope low-pass filter to 42Hz so we have to
-        # sample at >=42Hz to avoid aliasing.
+        # LPF @ 42 Hz -> sample >= 42 Hz to avoid aliasing.
         self.writeReg(self.REG_CONFIG, 0x03)
 
-        # Wait 50ms to let the setup and filter change settle.
+        # Settle setup + filter change.
         time.sleep(0.05)
 
-        # Set the gyro full-range (default 500 deg/sec). Feel free to change.
+        # Gyro full-range (default 500 deg/s).
         self.setrange(range)
 
-        # Set the hard-coded scale adjustment and offset by calibration.
+        # Hard-coded scale + calibrated offset.
         self.scale  = scale
         self.offset = self.calibrate()
 
-        # Assume the current reading is thus zero.
+        # Seed reading as zero.
         self.reading = (0.0, False)
 
-        # Report.
         print("Gyro enabled.")
 
-    # Cleanup.
-    def shutdown(self):
-        # Nothing to do.
+    def shutdown(self) -> None:
+        """Cleanup (no-op)."""
         pass
 
 
-    # Set the Gyro full range (in rad/sec).
-    def setrange(self, range):
-        # Select the range (has to be 250, 500, 1000, or 2000 deg/sec).
+    def setrange(self, range: float) -> None:
+        """Set gyro full range [rad/s]; snapped to 250/500/1000/2000 deg/s.
+
+        Args: range — requested full-scale [rad/s].
+        """
+        # Select range (must be 250, 500, 1000, or 2000 deg/s).
         rangenum = int(math.ceil(math.log2(range / math.radians(250.0))))
         rangenum = min(max(rangenum, 0), 3)
 
-        # Determine and set the actual range.
+        # Actual range + write.
         self.range = math.radians(250.0) * (2 ** rangenum)
         self.writeReg(self.REG_GYROCFG, rangenum << 3)
 
-        # Let the change take effect before the next sample is read.
+        # Let change settle before next sample.
         time.sleep(0.01)
 
-        # Report.
         print("Setting gyro full range to %.3f rad/sec (%.0f deg/sec)"
               % (self.range, math.degrees(self.range)))
 
-    # Calibrate the Gyro Offset (assuming the IMU is not moving!).
-    def calibrate(self, N = GYRO_CAL_SAMPLES):
-        # Report.
+    def calibrate(self, N: int = GYRO_CAL_SAMPLES) -> float:
+        """Measure gyro offset over N stationary samples; fail if std > threshold.
+
+        Args:    N — num samples.
+        Returns: mean offset [rad/s].
+        Raises:  Exception if sample std > GYRO_CAL_STD_THRESHOLD (implies motion).
+        """
         print("Measuring the gyro offset - please put down/don't move")
 
-        # Grab the samples.
+        # Grab samples.
         cnt  = 0
         sum  = 0.0
         sum2 = 0.0
@@ -146,78 +159,72 @@ class Gyro:
             except:
                 print("Bad Gyro read during calibration.  Skipping.")
 
-            # Wait just a moment for the next sample.
+            # Next-sample delay.
             time.sleep(GYRO_CAL_DT)
         avg = sum/cnt
         std = math.sqrt((sum2 - cnt*avg**2)/(cnt-1))
 
-        # Report and check whether the std is above an acceptable
-        # limit which would imply movement.
+        # Check std vs accept limit; excess implies motion.
         stdlim = GYRO_CAL_STD_THRESHOLD
         print("Gyro offset %.3f rad/sec (std %.3f <= %.3f limit)"
               % (avg, std, stdlim))
         if (std > stdlim):
             raise Exception("IMU was held or moving during gyro calibration")
 
-        # Return the offset, being the average reading.
+        # Offset = mean reading.
         return avg
 
 
-    def readraw(self):
+    def readraw(self) -> tuple[float, bool]:
+        """Raw gyro Z reading (offset NOT removed).
+
+        Returns: (omegaraw [rad/s], saturated).
+        """
         # Grab the high (first) and low byte (second) in one read.
         bytes = self.readRegList(self.REG_GYROZ, 2)
 
         # Convert into a signed 16bit number.
-        FIXME: Given bytes[0] and bytes[1], create a single
-               16bit SIGNED integer value:
-        value = ....
-        How do you make sure the sign is good?
+        value = (bytes[0] << 8) | bytes[1]
+        if (value & 0x8000): value -= 0x10000
 
         # Check for saturation.
         saturated = ((value > 32700) or (value < -32700))
 
         # Convert into rad/sec.
-        FIXME: Given
-                 (i)   the integer value (value)
-                 (ii)  the known full range (self.range),
-                 (iii) the multiplicative scale adjustment (self.scale)
-               please determine the raw angular velocity in rad/sec
-               (the offset is subtracted below).
-        omegaraw = ...
-    
+        omegaraw = (value / 0x8000) * self.range * self.scale
+
         # Return the speed and saturation flag.
         return (omegaraw, saturated)
 
 
-    def read(self):
+    def read(self) -> tuple[float, bool]:
+        """Offset-corrected gyro Z reading; returns last valid on read failure.
+
+        Returns: (omega [rad/s], saturated).
+        """
         # Place the code in a try statement, in case the read fails.
         try:
             # Take the reading.
             (omega, saturated) = self.readraw()
 
-            # Subtract the offset and save the reading.
+            # Subtract offset + save.
             self.reading = (omega - self.offset, saturated)
 
         except:
             # Do not update the reading.
             print("Bad Gyro read.  Returning last valid measurement.")
 
-        # Return the reading (speed and saturation flag).
+        # (speed, sat flag)
         return self.reading
 
 
-#
-#   Main
-#
-def main(args=None):
-    # Grab the I2C bus.
+def main(args: list[str] | None = None) -> None:
+    """Standalone test: open I2C, init Gyro, print readings @ 10 Hz."""
     i2cbus = smbus.SMBus(1)
-    
-    # Initialize the motor gyro.
+
     # gyro = Gyro(i2cbus, range=math.radians(200.0))
     gyro = Gyro(i2cbus)
 
-    # Try reading.
     try:
         while True:
             (omega, sat) = gyro.read()
@@ -226,8 +233,8 @@ def main(args=None):
     except:
         print("Breaking the loop...")
 
-    # Cleanup (does nothing).
     gyro.shutdown()
+
 
 if __name__ == "__main__":
     main()
