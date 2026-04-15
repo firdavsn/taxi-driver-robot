@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 #
-#   odometry_skeleton.py
-#
-#   THIS IS A SKELETON ONLY.  PLEASE COPY/RENAME AND THEN EDIT!
+#   odometry.py
 #
 #   Odometry node.  This
 #   (a) converts both a body velocity command to wheel velocity commands.
