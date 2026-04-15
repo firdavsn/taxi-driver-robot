@@ -1,181 +1,229 @@
 #!/usr/bin/env python3
-#
-#   odometry.py
-#
-#   Odometry node.  This
-#   (a) converts both a body velocity command to wheel velocity commands.
-#   (b) estimates the body velocity and pose from the wheel motions
-#       and the gyroscope.
-#
-#   Node:       /odometry
-#   Subscribe:      /cmd_vel            geometry_msgs/Twist
-#                   /wheel_state        sensor_msgs/JointState
-#   Publish:        /wheel_command      sensor_msgs/JointState
-#                   /odom               nav_msgs/Odometry
-#   TF Broadcast:   odom -> base        geometry_msgs/TransformStamped
-#
+"""
+odometry.py
+
+Odometry ROS2 node.
+(a) Body vel cmd -> wheel vel cmd (inv kin).
+(b) Wheel state -> body pose/vel (fwd kin + arc integration).
+
+Node:         /odometry
+Subscribe:    /cmd_vel         geometry_msgs/Twist
+              /wheel_state     sensor_msgs/JointState
+Publish:      /wheel_command   sensor_msgs/JointState
+              /odom            nav_msgs/Odometry
+TF Broadcast: odom -> base     geometry_msgs/TransformStamped
+"""
 import rclpy
 import traceback
 
 from math import pi, sin, cos
+import numpy as np
 
-from rclpy.node         import Node
-from tf2_ros            import TransformBroadcaster
-from geometry_msgs.msg  import Point, Quaternion, Twist
-from geometry_msgs.msg  import TransformStamped, Vector3
-from nav_msgs.msg       import Odometry
-from sensor_msgs.msg    import JointState
-
-
-#
-#   Constants
-#
-# TODO: replace these palceholders
-R = 0.033    # Wheel radius (meters)
-d = 0.0675   # Halfwidth between wheels (meters)
+from rclpy.node              import Node
+from tf2_ros                 import TransformBroadcaster
+from builtin_interfaces.msg  import Time
+from geometry_msgs.msg       import Point, Quaternion, Twist
+from geometry_msgs.msg       import TransformStamped, Vector3
+from nav_msgs.msg            import Odometry
+from sensor_msgs.msg         import JointState
 
 
-#
-#   Odometry Node Class
-#
+# TODO: replace palceholders
+R = 0.033    # wheel radius [m]
+d = 0.0675   # halfwidth btwn wheels [m]
+
+
 class OdometryNode(Node):
-    # Initialization.
-    def __init__(self, name):
-        # Initialize the node, naming it as specified
+    """Odometry node: /cmd_vel + /wheel_state -> /wheel_command + /odom + TF."""
+
+    def __init__(self, name: str) -> None:
+        """Init pubs/subs, TF broadcaster, and pose state."""
         super().__init__(name)
 
-        # Set the initial pose to zero.
+        # Pose in odom frame.
         self.x = 0.0
         self.y = 0.0
         self.theta = 0.0
 
-        # Create the publishers for the wheel commands and the
-        # odometry information.
+        # Prev wheel angles for delta; seeded on 1st /wheel_state msg.
+        self.lpsi_prev = 0.0
+        self.rpsi_prev = 0.0
+        self.first_wheelmsg = True
+
+        # Publishers.
         self.pubwcmd = self.create_publisher(JointState, 'wheel_command', 3)
         self.pubodom = self.create_publisher(Odometry, 'odom', 10)
 
-        # Initialize the transform broadcaster
+        # TF broadcaster.
         self.tfbroadcaster = TransformBroadcaster(self)
 
-        # Create the subscribers to listen to wheel state and twist
-        # comamnds.
+        # Subscribers.
         self.subwact = self.create_subscription(
             JointState, 'wheel_state', self.cb_wheelmsg, 10)
         self.subvcmd = self.create_subscription(
             Twist, 'cmd_vel', self.cb_vcmdmsg, 10)
 
-        # Report and return.
         self.get_logger().info("Odometry running")
 
-    # Shutdown
-    def shutdown(self):
-        # Nothing to do except shut down the node.
+    def shutdown(self) -> None:
+        """Shut down the node."""
         self.destroy_node()
 
+    def inv_kin(self, vx: float, wz: float) -> tuple[float, float]:
+        """Inv kin: body vel -> wheel vels.
 
-    # Inverse kinematics: body (vx, wz) -> (left, right) wheel angular velocities.
-    def inv_kin(self, vx, wz):
+        Args:    vx, wz — body fwd/spin vel [m/s, rad/s].
+        Returns: (lpsi_dot, rpsi_dot) — wheel rates [rad/s].
+        """
         lpsi_dot = (vx - wz * d) / R
         rpsi_dot = (vx + wz * d) / R
         return lpsi_dot, rpsi_dot
 
-    # Forward kinematics: (left, right) wheel angular rates -> body (vx, wz).
-    def fwd_kin(self, lpsi_dot, rpsi_dot):
-        pass
-        #TODO
+    def fwd_kin(self, lpsi_dot: float, rpsi_dot: float) -> tuple[float, float]:
+        """Fwd kin: wheel vels -> body vel.
 
-    # Velocity Command Message Callback
-    def cb_vcmdmsg(self, msg):
-        # Grab the forward and spin (velocity) commands.
+        [ vx ]   [  R/2     R/2   ] [ lpsi_dot ]
+        [    ] = [                ] [          ]
+        [ wz ]   [ -R/(2d)  R/(2d)] [ rpsi_dot ]
+
+        Args:    lpsi_dot, rpsi_dot — wheel rates [rad/s].
+        Returns: (vx, wz) — body fwd/spin vel [m/s, rad/s].
+        """
+        vx = R/2 * (lpsi_dot + rpsi_dot)
+        wz = R/(2*d) * (rpsi_dot - lpsi_dot)
+        return vx, wz
+
+    def wheel_deltas_to_body(self, dlpsi: float, drpsi: float) -> tuple[float, float]:
+        """Wheel angle deltas -> body deltas (same Jacobian on positions).
+
+        [ dp     ]   [  R/2     R/2   ] [ dlpsi ]
+        [        ] = [                ] [       ]
+        [ dtheta ]   [ -R/(2d)  R/(2d)] [ drpsi ]
+
+        Args:    dlpsi, drpsi — wheel angle deltas [rad].
+        Returns: (dp, dtheta) — fwd dist [m], heading change [rad].
+        """
+        dp     = R/2 * (dlpsi + drpsi)
+        dtheta = R/(2*d) * (drpsi - dlpsi)
+        return dp, dtheta
+
+    def integrate_pose(self, dp: float, dtheta: float) -> None:
+        """Integrate (dp, dtheta) into (x, y, theta) via full-arc (case #4).
+
+        dx     = dp * cos(theta + dtheta/2) * sinc(dtheta/2)
+        dy     = dp * sin(theta + dtheta/2) * sinc(dtheta/2)
+        dtheta = dtheta
+
+        np.sinc is normalized: np.sinc(x) = sin(pi*x) / (pi*x). The unnormalized
+        sinc(alpha) = sin(alpha) / alpha is therefore np.sinc(alpha / pi).
+
+        Args: dp [m]; dtheta [rad].
+        """
+        half = dtheta / 2
+        sinc_half = np.sinc(half / pi)
+        theta_mid = self.theta + half
+        self.x     += dp * cos(theta_mid) * sinc_half
+        self.y     += dp * sin(theta_mid) * sinc_half
+        self.theta += dtheta
+
+    def publish_odom(self, timestamp: Time, vxact: float, wzact: float) -> None:
+        """Publish /odom (pose + twist) w/ given stamp.
+
+        Args: timestamp — hdr stamp; vxact, wzact — body fwd/spin vel [m/s, rad/s].
+        """
+        msg = Odometry()
+        msg.header.stamp            = timestamp
+        msg.header.frame_id         = 'odom'
+        msg.child_frame_id          = 'base'
+        msg.pose.pose.position.x    = self.x
+        msg.pose.pose.position.y    = self.y
+        msg.pose.pose.orientation.z = sin(0.5 * self.theta)
+        msg.pose.pose.orientation.w = cos(0.5 * self.theta)
+        msg.twist.twist.linear.x    = vxact
+        msg.twist.twist.angular.z   = wzact
+        self.pubodom.publish(msg)
+
+    def broadcast_tf(self, timestamp: Time) -> None:
+        """Broadcast odom->base TF via TF2 (routed to /tf internally).
+
+        Args: timestamp — hdr stamp.
+        """
+        trans = TransformStamped()
+        trans.header.stamp            = timestamp
+        trans.header.frame_id         = 'odom'
+        trans.child_frame_id          = 'base'
+        trans.transform.translation.x = self.x
+        trans.transform.translation.y = self.y
+        trans.transform.rotation.z    = sin(0.5 * self.theta)
+        trans.transform.rotation.w    = cos(0.5 * self.theta)
+        self.tfbroadcaster.sendTransform(trans)
+
+    def cb_vcmdmsg(self, msg: Twist) -> None:
+        """/cmd_vel cb: Twist -> /wheel_command JointState via inv_kin."""
         vxcmd = msg.linear.x
         wzcmd = msg.angular.z
 
-        # Convert body-frame velocity command into wheel-velocity commands.
         lpsi_dot_cmd, rpsi_dot_cmd = self.inv_kin(vxcmd, wzcmd)
 
-        # Create the wheel command msg and publish.  Note the incoming
-        # message does not have a time stamp, so generate one here.
+        # Incoming Twist has no stamp; generate one here.
         msg = JointState()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.name     = ['leftwheel', 'rightwheel']
         msg.velocity = [lpsi_dot_cmd, rpsi_dot_cmd]
         self.pubwcmd.publish(msg)
 
-
-    # Wheel State Message Callback
-    def cb_wheelmsg(self, msg):
-        # Grab the timestamp, wheel and gyro position/velocities.
+    def cb_wheelmsg(self, msg: JointState) -> None:
+        """/wheel_state cb: update pose/vel, publish /odom + TF."""
         try:
             timestamp = msg.header.stamp
             lpsi      = msg.position[msg.name.index('leftwheel')]
             lpsi_dot  = msg.velocity[msg.name.index('leftwheel')]
             rpsi      = msg.position[msg.name.index('rightwheel')]
             rpsi_dot  = msg.velocity[msg.name.index('rightwheel')]
-            # Once you have updated to wheelcontrolplus:
-            # phi       = msg.position[msg.name.index('gyro')]
-            # phi_dot   = msg.velocity[msg.name.index('gyro')]
+            # Once wheelcontrolplus is live:
+            # phi     = msg.position[msg.name.index('gyro')]
+            # phi_dot = msg.velocity[msg.name.index('gyro')]
         except:
             self.get_logger().error("Ill-formed /wheel_state message!")
             return
 
-        FIXME: Convert to get a forward distance and heading change.
+        # 1st msg: seed prev, skip integration.
+        if self.first_wheelmsg:
+            self.lpsi_prev = lpsi
+            self.rpsi_prev = rpsi
+            self.first_wheelmsg = False
+            return
 
-        FIXME: Update the robot pose.
+        # Wheel deltas -> body deltas -> pose integration.
+        dlpsi = lpsi - self.lpsi_prev
+        drpsi = rpsi - self.rpsi_prev
+        dp, dtheta = self.wheel_deltas_to_body(dlpsi, drpsi)
+        self.integrate_pose(dp, dtheta)
 
-        self.x     = SOMETHING
-        self.y     = SOMETHING
-        self.theta = SOMETHING
+        # Body vel from instantaneous wheel vel.
+        vxact, wzact = self.fwd_kin(lpsi_dot, rpsi_dot)
 
-        FIXME: Also compute the actual forward and spin velocities.
+        # Publish /odom + TF (reuse incoming stamp).
+        self.publish_odom(timestamp, vxact, wzact)
+        self.broadcast_tf(timestamp)
 
-        vxact = SOMETHING
-        wzact = SOMETHING
-
-        # Create the odometry msg and publish (reuse the time stamp).
-        msg = Odometry()
-        msg.header.stamp            = timestamp
-        msg.header.frame_id         = 'odom'
-        msg.child_frame_id          = 'base'
-        msg.pose.pose.position.x    = SOMETHING
-        msg.pose.pose.position.y    = SOMETHING
-        msg.pose.pose.orientation.z = SOMETHING
-        msg.pose.pose.orientation.w = SOMETHING
-        msg.twist.twist.linear.x    = vxact
-        msg.twist.twist.angular.z   = wzact
-        self.pubodom.publish(msg)
-
-        # Create the transform and broadcast (reuse the time stamp).
-        trans = TransformStamped()
-        trans.header.stamp            = timestamp
-        trans.header.frame_id         = 'odom'
-        trans.child_frame_id          = 'base'
-        trans.transform.translation.x = SOMETHING
-        trans.transform.translation.y = SOMETHING
-        trans.transform.rotation.z    = SOMETHING
-        trans.transform.rotation.w    = SOMETHING
-        self.tfbroadcaster.sendTransform(trans)
+        # Stash prev for next delta.
+        self.lpsi_prev = lpsi
+        self.rpsi_prev = rpsi
 
 
-#
-#   Main Code
-#
-def main(args=None):
-    # Initialize ROS.
+def main(args: list[str] | None = None) -> None:
+    """Init ROS, spin OdometryNode, clean up."""
     rclpy.init(args=args)
-
-    # Instantiate the DEMO node.
     node = OdometryNode('odometry')
-
-    # Spin the node until interrupted.
     try:
         rclpy.spin(node)
     except BaseException as ex:
         print("Ending due to exception: %s" % repr(ex))
         traceback.print_exc()
-
-    # Shutdown the node and ROS.
     node.shutdown()
     rclpy.shutdown()
+
 
 if __name__ == "__main__":
     main()
