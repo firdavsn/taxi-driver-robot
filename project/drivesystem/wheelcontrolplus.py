@@ -132,7 +132,10 @@ class WheelControlNode(Node):
         self.dt      = None
 
         # Report and return.
-        self.get_logger().info("Wheel control running at %fHz" % rate)
+        self.logger = self.get_logger()
+        
+        self.logger.info("Wheel control running at %fHz" % rate)
+        
 
     def shutdown(self):
         """Stop the control timer and cleanly shut down the driver and encoders."""
@@ -166,7 +169,7 @@ class WheelControlNode(Node):
             self.cmdvel[mtr]  = msg.velocity[i]
             self.cmdtime[mtr] = now
             
-        # self.get_logger().info("Received command: %s" % str(msg))
+        # self.logger.info(f"Received command velcoity: {str(self.cmdvel)}")
         
     def _calc_mtr_pos(self, mtr: int) -> float:
         """Convert raw encoder tick count to wheel angle in radians."""
@@ -285,6 +288,7 @@ class WheelControlNode(Node):
         for mtr in (LEFT, RIGHT):
             self.pwm_des[mtr] = sat(raw[mtr], PWM_MAX)
             
+        # self.logger.info(f"Input vel into PWM mapping: {vel}, raw PWM before saturation: {str(raw)}, final PWM after saturation: {str(self.pwm_des)}")
 
     def cb_timer(self):
         """
@@ -323,7 +327,7 @@ class WheelControlNode(Node):
                 if abs(pwmR) < 5: pwmR = 5
             self.driver.pwm(pwmL, pwmR)
         except:
-            self.get_logger().warn(f"Unable to command PWM of {self.pwm_des[LEFT]}, {self.pwm_des[RIGHT]} to the driver.")
+            self.logger.warn(f"Unable to command PWM of {self.pwm_des[LEFT]}, {self.pwm_des[RIGHT]} to the driver.")
 
         # Incorporate gyro readings.
         (self.omega, _) = self.gyro.read()

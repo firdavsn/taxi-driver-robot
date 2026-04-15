@@ -43,6 +43,7 @@ setup(
             'vel_vs_pwm   = project.scripts.vel_vs_pwm:main',
             'dashboard = project.dashboard.server:main',
             'plotwheeldata = project.scripts.plotwheeldata:main',
+            'driver = project.drivesystem.driver:main',
         ],
     },
 )

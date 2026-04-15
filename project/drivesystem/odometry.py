@@ -164,6 +164,9 @@ class OdometryNode(Node):
         wzcmd = msg.angular.z
 
         lpsi_dot_cmd, rpsi_dot_cmd = self.inv_kin(vxcmd, wzcmd)
+        
+        # self.get_logger().info(f"Received /cmd_vel: vx={vxcmd:.3f} m/s, wz={wzcmd:.3f} rad/s")
+        # self.get_logger().info(f"Publishing /wheel_command: lpsi_dot={lpsi_dot_cmd:.3f} rad/s, rpsi_dot={rpsi_dot_cmd:.3f} rad/s")
 
         # Incoming Twist has no stamp; generate one here.
         msg = JointState()
