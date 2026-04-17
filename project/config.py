@@ -13,7 +13,7 @@ The sections are as follows:
 # ---- Wheel Control Parameters ----------------------------------------
 
 # Time constants for position feedback and velocity filtering (seconds)
-T_FBK          = 0.1
+T_FBK          = 0.2
 T_FILTER       = 0.2 
 
 # Slopes and deadband offsets for converting from desired velocity to PWM

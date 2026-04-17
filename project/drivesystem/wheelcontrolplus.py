@@ -384,6 +384,7 @@ class WheelControlNode(Node):
         # When truly stationary, residual = offset error -> nudge offset to cancel it
         if STATIONARY_GYRO_OFFSET_RECAL and self.stationary:
             self.gyro.offset += GYRO_OFFSET_ALPHA * self.omega
+            self.logger.info(f"gyro.offset: {self.gyro.offset}")
 
         # Publish /stationary.
         stat = Bool()

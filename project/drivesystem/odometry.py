@@ -253,9 +253,7 @@ class OdometryNode(Node):
         self.phi_prev  = phi
         
         # Print encoder-based vs gyro-based headings
-        theta_enc = self.theta
-        theta_gyro = phi
-        self.get_logger().info(f"Encoder theta: {theta_enc:.3f} rad\nGyro theta: {theta_gyro:.3f} rad\nDifference: {theta_enc - theta_gyro:.3f} rad\n\n")
+        # self.get_logger().info(f"Encoder theta: {self.theta:.3f} rad\nGyro theta: {phi:.3f} rad\nDifference: {self.theta - phi:.3f} rad\n\n")
 
 
 def main(args: list[str] | None = None) -> None:
