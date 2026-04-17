@@ -241,7 +241,10 @@ class OdometryNode(Node):
         self.integrate_pose(dp, dtheta)
 
         # Body vel from instantaneous wheel vel.
-        vxact, wzact = self.fwd_kin(lpsi_dot, rpsi_dot)
+        vxact, _ = self.fwd_kin(lpsi_dot, rpsi_dot)
+        
+        # trust gyro for both angular position (phi) and angular vel (phi_dot)
+        wzact = phi_dot
 
         # Publish /odom + TF (reuse incoming stamp).
         self.publish_odom(timestamp, vxact, wzact)
