@@ -13,7 +13,7 @@ The sections are as follows:
 # ---- Wheel Control Parameters ----------------------------------------
 
 # Time constants for position feedback and velocity filtering (seconds)
-T_FBK          = 0.2
+T_FBK          = 0.1
 T_FILTER       = 0.2 
 
 # Slopes and deadband offsets for converting from desired velocity to PWM
@@ -36,6 +36,7 @@ MOTOR_ALWAYS_ON     = True
 FILTER_VEL = True  # low-pass filter velocity 
 APPLY_FEEDBACK = True  # apply position feedback
 FLIP_OVERFLOW = False # manage overflows in commands by shifting the overflow to the other wheel
+DYNAMIC_FEEDBACK = True  # if True, use Tdyn = 1/velocity + T_FBK for feedback time constant
 
 # Desired loop rates
 SERVORATE    = 200.0 # wheel control loop  (Hz)
@@ -52,11 +53,11 @@ USE_GYRO_FOR_HEADING = True # True => only gyro heading; False => Ooly encoders
 ZERO_MOTION_GYRO_GATING      = True
 
 # EMA-reestimate gyro offset while stationary (in wheelcontrolplus)
-STATIONARY_GYRO_OFFSET_RECAL = True
+STATIONARY_GYRO_OFFSET_RECAL = False
 
 # Stationary detection
 STATIONARY_VEL_THRESH        = 0.05   # per-wheel |vel| threshold (rad/s)
-STATIONARY_HOLD_SEC          = 0.2    # dwell before "stationary" detected (s)
+STATIONARY_HOLD_SEC          = 0.5    # dwell before "stationary" detected (s)
 
 # EMA alpha for gyro offset update @ SERVORATE (200 Hz); ~5s time const
 GYRO_OFFSET_ALPHA            = 0.001

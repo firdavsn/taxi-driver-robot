@@ -37,7 +37,7 @@ from std_msgs.msg       import Bool
 from project.config import (
     T_FBK, T_FILTER, V_MAX, PWM_MAX, A_MAX, ERROR_MAX,
     PWM_PER_RADS_LEFT, PWM_PER_RADS_RIGHT, PWM_OFFSET_LEFT, PWM_OFFSET_RIGHT,
-    FILTER_VEL, APPLY_FEEDBACK, FLIP_OVERFLOW,
+    FILTER_VEL, APPLY_FEEDBACK, FLIP_OVERFLOW, DYNAMIC_FEEDBACK,
     SERVORATE, PUBLISHRATE, PUBLISHCYCLE, EXPECTED_COMMAND_RATE, MOTOR_ALWAYS_ON,
     STATIONARY_GYRO_OFFSET_RECAL, STATIONARY_VEL_THRESH, STATIONARY_HOLD_SEC,
     GYRO_OFFSET_ALPHA,
@@ -257,13 +257,29 @@ class WheelControlNode(Node):
     def compute_feedback_vel(self):
         """
         Compute the feedback velocity based on the position error and the feedback time constant.
+        
+        If DYNAMIC_FEEDBACK is enabled, the time constant is adapted as:
+            Tdyn = 1/|velocity| + T_FBK
+        This makes the feedback stronger at higher speeds and weaker at low speeds.
         """
         v_fbk = [0.0, 0.0]
         if APPLY_FEEDBACK:
             for mtr in (LEFT, RIGHT):
                 error = self.pos_des[mtr] - self.pos[mtr]
                 error = sat(error, ERROR_MAX)  # limit the error to prevent extreme feedback
-                v_fbk[mtr] = error / T_FBK
+                
+                # Use dynamic feedback time constant if enabled
+                if DYNAMIC_FEEDBACK:
+                    vel = self.vel[mtr]
+                    # Avoid division by zero: use T_FBK if velocity is too small
+                    if abs(vel) > 1e-6:
+                        t_fbk = 1.0 / abs(100 * vel + 1) + T_FBK
+                    else:
+                        t_fbk = T_FBK
+                else:
+                    t_fbk = T_FBK
+                
+                v_fbk[mtr] = error / t_fbk
         return v_fbk
     
     def update_pwm_des(self, vel):
