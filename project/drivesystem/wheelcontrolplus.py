@@ -20,6 +20,7 @@ The control loop runs at SERVORATE (200 Hz) and each cycle:
   7. Sends PWM to the motor driver
   8. Publishes actual and desired states at PUBLISHRATE (50 Hz)
 """
+import math
 import rclpy
 import smbus
 import traceback
@@ -35,7 +36,7 @@ from sensor_msgs.msg    import JointState
 from std_msgs.msg       import Bool
 
 from project.config import (
-    T_FBK, T_FILTER, V_MAX, PWM_MAX, A_MAX, ERROR_MAX,
+    T_FBK_MIN, T_FBK_MAX, T_FBK_K, T_FILTER, V_MAX, PWM_MAX, A_MAX, ERROR_MAX,
     PWM_PER_RADS_LEFT, PWM_PER_RADS_RIGHT, PWM_OFFSET_LEFT, PWM_OFFSET_RIGHT,
     FILTER_VEL, APPLY_FEEDBACK, FLIP_OVERFLOW, DYNAMIC_FEEDBACK,
     SERVORATE, PUBLISHRATE, PUBLISHCYCLE, EXPECTED_COMMAND_RATE, MOTOR_ALWAYS_ON,
@@ -259,7 +260,7 @@ class WheelControlNode(Node):
         Compute the feedback velocity based on the position error and the feedback time constant.
         
         If DYNAMIC_FEEDBACK is enabled, the time constant is adapted as:
-            Tdyn = 1/|velocity| + T_FBK
+            Tdyn = (T_FBK_MAX - T_FBK_MIN)e^(-k|v|) + T_FBK_MIN
         This makes the feedback stronger at higher speeds and weaker at low speeds.
         """
         v_fbk = [0.0, 0.0]
@@ -270,14 +271,14 @@ class WheelControlNode(Node):
                 
                 # Use dynamic feedback time constant if enabled
                 if DYNAMIC_FEEDBACK:
-                    vel = self.vel[mtr]
+                    speed = abs(self.vel[mtr])
                     # Avoid division by zero: use T_FBK if velocity is too small
-                    if abs(vel) > 1e-6:
-                        t_fbk = 1.0 / abs(100 * vel + 1) + T_FBK
+                    if speed > 1e-6:
+                        t_fbk = (T_FBK_MAX - T_FBK_MIN) * math.exp(-T_FBK_K * speed) + T_FBK_MIN
                     else:
-                        t_fbk = T_FBK
+                        t_fbk = T_FBK_MIN
                 else:
-                    t_fbk = T_FBK
+                    t_fbk = T_FBK_MIN
                 
                 v_fbk[mtr] = error / t_fbk
         return v_fbk

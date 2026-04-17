@@ -13,8 +13,11 @@ The sections are as follows:
 # ---- Wheel Control Parameters ----------------------------------------
 
 # Time constants for position feedback and velocity filtering (seconds)
-T_FBK          = 0.1
-T_FILTER       = 0.2 
+# T_FBK          = 0.1
+T_FBK_MIN      = 0.1 # if DYNAMIC_FEEDBACK = False, T_FBK = T_FBK_MIN
+T_FBK_MAX      = 0.7
+T_FBK_K        = 10 # constant k in T_FBK = (T_FBK_MAX - T_FBK_MIN)e^(-k|v|) + T_FBK_MIN
+T_FILTER       = 0.2
 
 # Slopes and deadband offsets for converting from desired velocity to PWM
 PWM_PER_RADS_LEFT   = 1/(0.02055*4)
