@@ -379,9 +379,10 @@ class WheelControlNode(Node):
             )
         self.stationary_prev = self.stationary
 
-        # EMA-reestimate gyro offset while stationary because too expensive to call actual calibrate function
         # self.omega is already offset-subtracted in gyro.read()
-        # When truly stationary, residual = offset error -> nudge offset to cancel it
+        # When truly stationary, residual = offset error (EMA over runs)
+        # offset_new = offset_old + α * (omegaraw - offset_old)
+        #            = (1 - α) * offset_old + α * omegaraw
         if STATIONARY_GYRO_OFFSET_RECAL and self.stationary:
             self.gyro.offset += GYRO_OFFSET_ALPHA * self.omega
             self.logger.info(f"gyro.offset: {self.gyro.offset}")
