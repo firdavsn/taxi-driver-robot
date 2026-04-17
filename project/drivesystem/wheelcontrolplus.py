@@ -121,8 +121,10 @@ class WheelControlNode(Node):
         self.omega = 0.0
 
         # Stationary detection state (dwell-gated).
-        self.stationary_since = None 
-        self.stationary       = False
+        self.stationary_since  = None
+        self.stationary        = False
+        self.stationary_prev   = False   # for logging
+        self.offset_at_entry   = 0.0     # gyro.offset when stationary latched
 
         # Create the publishers for the actual and (internal) desired velocities.
         self.pubdes  = self.create_publisher(JointState, 'wheel_desired', 10)
@@ -143,6 +145,12 @@ class WheelControlNode(Node):
         self.logger = self.get_logger()
         
         self.logger.info("Wheel control running at %fHz" % rate)
+        self.logger.info(
+            f"Fusion cfg: STATIONARY_VEL_THRESH={STATIONARY_VEL_THRESH} rad/s, "
+            f"HOLD={STATIONARY_HOLD_SEC}s, OFFSET_RECAL={STATIONARY_GYRO_OFFSET_RECAL}, "
+            f"ALPHA={GYRO_OFFSET_ALPHA}"
+        )
+        self.logger.info(f"Initial gyro offset: {self.gyro.offset:.5f} rad/s")
         
 
     def shutdown(self):
@@ -352,6 +360,24 @@ class WheelControlNode(Node):
         else:
             self.stationary_since = None
             self.stationary = False
+
+        # Edge-triggered logs on stationary transitions.
+        if self.stationary and not self.stationary_prev:
+            self.offset_at_entry = self.gyro.offset
+            if STATIONARY_GYRO_OFFSET_RECAL:
+                self.logger.info(
+                    f"[stationary] recal ON "
+                    f"(offset={self.gyro.offset:.5f} rad/s)"
+                )
+            else:
+                self.logger.info("[stationary], recal OFF")
+        elif not self.stationary and self.stationary_prev:
+            drift = self.gyro.offset - self.offset_at_entry
+            self.logger.info(
+                f"[moving] released; offset drift during stop: "
+                f"{drift:+.5f} rad/s (offset now {self.gyro.offset:.5f})"
+            )
+        self.stationary_prev = self.stationary
 
         # EMA-reestimate gyro offset while stationary because too expensive to call actual calibrate function
         # self.omega is already offset-subtracted in gyro.read()

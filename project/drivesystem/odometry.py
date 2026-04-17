@@ -53,7 +53,8 @@ class OdometryNode(Node):
         self.first_wheelmsg = True
 
         # Detected stationary flag from /stationary topic.
-        self.stationary = False
+        self.stationary      = False
+        self.stationary_prev = False   # for logging
 
         # Publishers.
         self.pubwcmd = self.create_publisher(JointState, 'wheel_command', 3)
@@ -71,6 +72,10 @@ class OdometryNode(Node):
             Bool, 'stationary', self.cb_stationary, 10)
 
         self.get_logger().info("Odometry running")
+        src = ("gyro (gated by /stationary)" if USE_GYRO_FOR_HEADING and ZERO_MOTION_GYRO_GATING
+               else "gyro (always)" if USE_GYRO_FOR_HEADING
+               else "encoders only")
+        self.get_logger().info(f"Heading source: {src}")
 
     def shutdown(self) -> None:
         """Shut down the node."""
@@ -182,6 +187,19 @@ class OdometryNode(Node):
     def cb_stationary(self, msg: Bool) -> None:
         """Detect /stationary flag from wheelcontrol."""
         self.stationary = msg.data
+        if self.stationary != self.stationary_prev:
+            if self.stationary:
+                gated = USE_GYRO_FOR_HEADING and ZERO_MOTION_GYRO_GATING
+                note = "dtheta=0 (gyro gated)" if gated else "gyro still active"
+                self.get_logger().info(
+                    f"[stationary] theta={self.theta:.4f} rad — {note}"
+                )
+            else:
+                self.get_logger().info(
+                    f"[moving] theta={self.theta:.4f} rad — heading from "
+                    f"{'gyro' if USE_GYRO_FOR_HEADING else 'encoders'}"
+                )
+            self.stationary_prev = self.stationary
 
     def cb_wheelmsg(self, msg: JointState) -> None:
         """/wheel_state cb: update pose/vel, publish /odom + TF."""
