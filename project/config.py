@@ -9,44 +9,54 @@ The sections are as follows:
 2. Odometry: Configuration settings for the odometry fusion
 """
 
-#################################################################################
-########################### Wheel Control Parameters ############################
-#################################################################################
 
-# Time Constants
-T_FBK          = 0.1    # time constant for position feedback (seconds)
-T_FILTER       = 0.2   # time constant for velocity low-pass filter (seconds)
+# ---- Wheel Control Parameters ----------------------------------------
 
-# Parameters for Converting from Desired Velocity to PWM
-PWM_PER_RADS_LEFT   = 1/(0.02055*4)     # slope to convert from rad/s to left wheel PWM (PWM per rad/s)
-PWM_PER_RADS_RIGHT  = 1/(0.0231*4)     # slope to convert from rad/s to right wheel PWM (PWM per rad/s)
-PWM_OFFSET_LEFT     = 74.675     # avg deadband where PWM is too low to move the left wheel (PWM)
-PWM_OFFSET_RIGHT    = 67.575     # avg deadband where PWM is too low to move the right wheel (PWM)
+# Time constants for position feedback and velocity filtering (seconds)
+T_FBK          = 0.1
+T_FILTER       = 0.2 
 
-# Limits Imposed in Desired Velocity
-PWM_MAX             = 250    # max PWM value
-PWM_MAX_V           = 225    # max PWM value for velocity commands (lower than PWM_MAX to leave room for feedback corrections)
-V_MAX_LEFT          = (PWM_MAX_V-PWM_OFFSET_LEFT)/PWM_PER_RADS_LEFT   # max velocity for left wheel (rad/s)
-V_MAX_RIGHT         = (PWM_MAX_V-PWM_OFFSET_RIGHT)/PWM_PER_RADS_RIGHT   # max velocity for right wheel (rad/s)
-V_MAX               = min(V_MAX_LEFT, V_MAX_RIGHT)   # max velocity for either wheel (rad/s)
-A_MAX               = V_MAX     # max acceleration (going from 0 to v_max in 1 second) (rad/s^2)
-ERROR_MAX           = 1   # max position error for feedback (radians)
+# Slopes and deadband offsets for converting from desired velocity to PWM
+PWM_PER_RADS_LEFT   = 1/(0.02055*4)
+PWM_PER_RADS_RIGHT  = 1/(0.0231*4)
+PWM_OFFSET_LEFT     = 74.675
+PWM_OFFSET_RIGHT    = 67.575
+
+# Limits imposed in desired velocity
+PWM_MAX             = 250
+PWM_MAX_V           = 225 # for velocity commands
+V_MAX_LEFT          = (PWM_MAX_V-PWM_OFFSET_LEFT)/PWM_PER_RADS_LEFT # rad/s
+V_MAX_RIGHT         = (PWM_MAX_V-PWM_OFFSET_RIGHT)/PWM_PER_RADS_RIGHT # rad/s
+V_MAX               = min(V_MAX_LEFT, V_MAX_RIGHT) # rad/s
+A_MAX               = V_MAX # going from 0 to v_max in 1 second (rad/s^2)
+ERROR_MAX           = 1 # max position error for feedback (rad)
 MOTOR_ALWAYS_ON     = True
 
-# Control Settings
-FILTER_VEL = True  # whether to low-pass filter velocity measurements
-APPLY_FEEDBACK = True  # whether to apply position feedback to velocity command
-FLIP_OVERFLOW = False # whether to manage overflows in commands by shifting the overflow to the other wheel
+# Control settings
+FILTER_VEL = True  # low-pass filter velocity 
+APPLY_FEEDBACK = True  # apply position feedback
+FLIP_OVERFLOW = False # manage overflows in commands by shifting the overflow to the other wheel
 
 # Desired loop rates
-SERVORATE    = 200.0 # The rate at which the wheel control loop runs (Hz)
-PUBLISHRATE  =  50.0 # The rate at which the wheel control node publishes its state (Hz)
-PUBLISHCYCLE = int(SERVORATE / PUBLISHRATE) # Number of control cycles between publishes
-EXPECTED_COMMAND_RATE = 4.0 # Expected rate of incoming velocity commands (Hz) (used for timeout)
+SERVORATE    = 200.0 # wheel control loop  (Hz)
+PUBLISHRATE  =  50.0 # wheel control node publishing (Hz)
+PUBLISHCYCLE = int(SERVORATE / PUBLISHRATE) # num control cycles between publishes
+EXPECTED_COMMAND_RATE = 4.0 # expected rate of incoming velocity commands (Hz) (used for timeout)
 
 
-#################################################################################
-########################### Odometry Parameters #################################
-#################################################################################
+# ---- Odometry Parameters ---------------------------------------------
 
-USE_GYRO_FOR_HEADING = True # True => Only gyro heading; False => Only encoders
+USE_GYRO_FOR_HEADING = True # True => only gyro heading; False => Ooly encoders
+
+# Zero-motion gating: dtheta = 0 (not dphi_gyro) when stationary + USE_GYRO_FOR_HEADING
+ZERO_MOTION_GYRO_GATING      = True
+
+# EMA-reestimate gyro offset while stationary (in wheelcontrolplus)
+STATIONARY_GYRO_OFFSET_RECAL = True
+
+# Stationary detection
+STATIONARY_VEL_THRESH        = 0.05   # per-wheel |vel| threshold (rad/s)
+STATIONARY_HOLD_SEC          = 0.2    # dwell before "stationary" detected (s)
+
+# EMA alpha for gyro offset update @ SERVORATE (200 Hz); ~5s time const
+GYRO_OFFSET_ALPHA            = 0.001

@@ -26,8 +26,9 @@ from geometry_msgs.msg       import Point, Quaternion, Twist
 from geometry_msgs.msg       import TransformStamped, Vector3
 from nav_msgs.msg            import Odometry
 from sensor_msgs.msg         import JointState
+from std_msgs.msg            import Bool
 
-from project.config import USE_GYRO_FOR_HEADING
+from project.config import USE_GYRO_FOR_HEADING, ZERO_MOTION_GYRO_GATING
 
 
 R = 0.0325    # wheel radius [m]
@@ -45,10 +46,14 @@ class OdometryNode(Node):
         self.y = 0.0
         self.theta = 0.0
 
-        # Prev wheel angles for delta; seeded on 1st /wheel_state msg.
+        # Prev wheel/gyro angles for delta; seeded on 1st /wheel_state msg.
         self.lpsi_prev = 0.0
         self.rpsi_prev = 0.0
+        self.phi_prev  = 0.0
         self.first_wheelmsg = True
+
+        # Detected stationary flag from /stationary topic.
+        self.stationary = False
 
         # Publishers.
         self.pubwcmd = self.create_publisher(JointState, 'wheel_command', 3)
@@ -62,6 +67,8 @@ class OdometryNode(Node):
             JointState, 'wheel_state', self.cb_wheelmsg, 10)
         self.subvcmd = self.create_subscription(
             Twist, 'cmd_vel', self.cb_vcmdmsg, 10)
+        self.substat = self.create_subscription(
+            Bool, 'stationary', self.cb_stationary, 10)
 
         self.get_logger().info("Odometry running")
 
@@ -164,13 +171,17 @@ class OdometryNode(Node):
         wzcmd = msg.angular.z
 
         lpsi_dot_cmd, rpsi_dot_cmd = self.inv_kin(vxcmd, wzcmd)
-        
+
         # Incoming Twist has no stamp; generate one here.
         msg = JointState()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.name     = ['leftwheel', 'rightwheel']
         msg.velocity = [lpsi_dot_cmd, rpsi_dot_cmd]
         self.pubwcmd.publish(msg)
+
+    def cb_stationary(self, msg: Bool) -> None:
+        """Detect /stationary flag from wheelcontrol."""
+        self.stationary = msg.data
 
     def cb_wheelmsg(self, msg: JointState) -> None:
         """/wheel_state cb: update pose/vel, publish /odom + TF."""
@@ -180,9 +191,8 @@ class OdometryNode(Node):
             lpsi_dot  = msg.velocity[msg.name.index('leftwheel')]
             rpsi      = msg.position[msg.name.index('rightwheel')]
             rpsi_dot  = msg.velocity[msg.name.index('rightwheel')]
-            # NOTE: will be used later in sensor fusion
-            phi     = msg.position[msg.name.index('gyro')]
-            phi_dot = msg.velocity[msg.name.index('gyro')]
+            phi       = msg.position[msg.name.index('gyro')]
+            phi_dot   = msg.velocity[msg.name.index('gyro')]
         except:
             self.get_logger().error("Ill-formed /wheel_state message!")
             return
@@ -191,18 +201,26 @@ class OdometryNode(Node):
         if self.first_wheelmsg:
             self.lpsi_prev = lpsi
             self.rpsi_prev = rpsi
+            self.phi_prev  = phi
             self.first_wheelmsg = False
             return
 
-        # Wheel deltas -> body deltas -> pose integration.
+        # Wheel deltas -> body deltas (encoder-only fallback).
         dlpsi = lpsi - self.lpsi_prev
         drpsi = rpsi - self.rpsi_prev
-        dp, dtheta = self.wheel_deltas_to_body(dlpsi, drpsi)
-        self.integrate_pose(dp, dtheta)
-        
-        # Set heading to gyro heading
+        dp, dtheta_enc = self.wheel_deltas_to_body(dlpsi, drpsi)
+
+        # Pick heading source. 5(a) zeroes dtheta when stationary + gyro on.
         if USE_GYRO_FOR_HEADING:
-            self.theta = phi
+            dphi = phi - self.phi_prev
+            if ZERO_MOTION_GYRO_GATING and self.stationary:
+                dtheta = 0.0
+            else:
+                dtheta = dphi
+        else:
+            dtheta = dtheta_enc
+
+        self.integrate_pose(dp, dtheta)
 
         # Body vel from instantaneous wheel vel.
         vxact, wzact = self.fwd_kin(lpsi_dot, rpsi_dot)
@@ -214,11 +232,12 @@ class OdometryNode(Node):
         # Stash prev for next delta.
         self.lpsi_prev = lpsi
         self.rpsi_prev = rpsi
+        self.phi_prev  = phi
         
         # Print encoder-based vs gyro-based headings
-        # theta_enc = self.theta
-        # theta_gyro = phi
-        # self.get_logger().info(f"Encoder theta: {theta_enc:.3f} rad\nGyro theta: {theta_gyro:.3f} rad\nDifference: {theta_enc - theta_gyro:.3f} rad\n\n")
+        theta_enc = self.theta
+        theta_gyro = phi
+        self.get_logger().info(f"Encoder theta: {theta_enc:.3f} rad\nGyro theta: {theta_gyro:.3f} rad\nDifference: {theta_enc - theta_gyro:.3f} rad\n\n")
 
 
 def main(args: list[str] | None = None) -> None:

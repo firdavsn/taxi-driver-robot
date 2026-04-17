@@ -32,12 +32,15 @@ from project.drivesystem.driver  import Driver
 
 from rclpy.node         import Node
 from sensor_msgs.msg    import JointState
+from std_msgs.msg       import Bool
 
 from project.config import (
     T_FBK, T_FILTER, V_MAX, PWM_MAX, A_MAX, ERROR_MAX,
     PWM_PER_RADS_LEFT, PWM_PER_RADS_RIGHT, PWM_OFFSET_LEFT, PWM_OFFSET_RIGHT,
     FILTER_VEL, APPLY_FEEDBACK, FLIP_OVERFLOW,
-    SERVORATE, PUBLISHRATE, PUBLISHCYCLE, EXPECTED_COMMAND_RATE, MOTOR_ALWAYS_ON
+    SERVORATE, PUBLISHRATE, PUBLISHCYCLE, EXPECTED_COMMAND_RATE, MOTOR_ALWAYS_ON,
+    STATIONARY_GYRO_OFFSET_RECAL, STATIONARY_VEL_THRESH, STATIONARY_HOLD_SEC,
+    GYRO_OFFSET_ALPHA,
 )
 from project.drivesystem.gyro import Gyro
 
@@ -117,9 +120,14 @@ class WheelControlNode(Node):
         self.phi = 0.0
         self.omega = 0.0
 
+        # Stationary detection state (dwell-gated).
+        self.stationary_since = None 
+        self.stationary       = False
+
         # Create the publishers for the actual and (internal) desired velocities.
-        self.pubdes = self.create_publisher(JointState, 'wheel_desired', 10)
-        self.pubact = self.create_publisher(JointState, 'wheel_state',   10)
+        self.pubdes  = self.create_publisher(JointState, 'wheel_desired', 10)
+        self.pubact  = self.create_publisher(JointState, 'wheel_state',   10)
+        self.pubstat = self.create_publisher(Bool,       'stationary',    10)
 
         # Create a subscriber to listen to wheel commands (velocity).
         self.subcmd = self.create_subscription(
@@ -332,6 +340,29 @@ class WheelControlNode(Node):
         # Incorporate gyro readings.
         (self.omega, _) = self.gyro.read()
         self.phi += self.dt * self.omega
+
+        # Detect stationary via filtered wheel vels (dwell-gated).
+        below = (abs(self.vel[LEFT])  < STATIONARY_VEL_THRESH and
+                 abs(self.vel[RIGHT]) < STATIONARY_VEL_THRESH)
+        if below:
+            if self.stationary_since is None:
+                self.stationary_since = now
+            elapsed = (now - self.stationary_since).nanoseconds * 1e-9
+            self.stationary = elapsed >= STATIONARY_HOLD_SEC
+        else:
+            self.stationary_since = None
+            self.stationary = False
+
+        # EMA-reestimate gyro offset while stationary because too expensive to call actual calibrate function
+        # self.omega is already offset-subtracted in gyro.read()
+        # When truly stationary, residual = offset error -> nudge offset to cancel it
+        if STATIONARY_GYRO_OFFSET_RECAL and self.stationary:
+            self.gyro.offset += GYRO_OFFSET_ALPHA * self.omega
+
+        # Publish /stationary.
+        stat = Bool()
+        stat.data = self.stationary
+        self.pubstat.publish(stat)
 
         # Publish the actual and desired wheel states.  The number
         # position/velocity/efforts elements should either match the
