@@ -6,6 +6,7 @@ This file contains the configuration parameters for the project.
 There are several sections in this file corresponding to different components of the project.
 The sections are as follows:
 1. Wheel Control: Parameters for the wheel control system, including time constants and settings
+2. Odometry: Configuration settings for the odometry fusion
 """
 
 #################################################################################
@@ -45,3 +46,7 @@ EXPECTED_COMMAND_RATE = 4.0 # Expected rate of incoming velocity commands (Hz) (
 
 
 #################################################################################
+########################### Odometry Parameters #################################
+#################################################################################
+
+USE_GYRO_FOR_HEADING = True # True => Only gyro heading; False => Only encoders
