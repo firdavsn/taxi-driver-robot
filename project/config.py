@@ -13,10 +13,7 @@ The sections are as follows:
 # ---- Wheel Control Parameters ----------------------------------------
 
 # Time constants for position feedback and velocity filtering (seconds)
-# T_FBK          = 0.1
-T_FBK_MIN      = 0.05 # if DYNAMIC_FEEDBACK = False, T_FBK = T_FBK_MIN
-T_FBK_MAX      = 0.7
-T_FBK_K        = 10 # constant k in T_FBK = (T_FBK_MAX - T_FBK_MIN)e^(-k|v|) + T_FBK_MIN
+T_FBK          = 0.05
 T_FILTER       = 0.2
 
 # Slopes and deadband offsets for converting from desired velocity to PWM
@@ -41,7 +38,6 @@ MOTOR_ALWAYS_ON     = True
 FILTER_VEL = True  # low-pass filter velocity 
 APPLY_FEEDBACK = True  # apply position feedback
 FLIP_OVERFLOW = False # manage overflows in commands by shifting the overflow to the other wheel
-DYNAMIC_FEEDBACK = False  # if True, use Tdyn = 1/velocity + T_FBK for feedback time constant
 
 # Desired loop rates
 SERVORATE    = 200.0 # wheel control loop  (Hz)

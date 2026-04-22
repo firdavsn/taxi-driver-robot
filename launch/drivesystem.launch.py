@@ -4,9 +4,7 @@ plus robot_state_publisher (URDF) and rviz2 for visualization.
 
    ros2 launch project drivesystem.launch.py
 
-The URDF is loaded from the common bot_description package. The
-RViz config lives in this package's rviz/ folder so it can be
-customized (fixed frame = odom, Odometry panel) per Goal #3 2(b).
+The URDF is loaded from the common bot_description package.
 """
 
 import os
