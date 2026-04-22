@@ -62,3 +62,27 @@ STATIONARY_HOLD_SEC          = 0.5    # dwell before "stationary" detected (s)
 
 # EMA alpha for gyro offset update @ SERVORATE (200 Hz); ~5s time const
 GYRO_OFFSET_ALPHA            = 0.001
+
+
+# ---- Autonomous Driving Parameters -----------------------------------
+
+# Strategy. Only "rotate_then_drive" is implemented. Alt "always_drive_cos_scale"
+# would drive-while-misaligned (Driving.pdf 1.2 side-note) and need an arc-shaped
+# corridor check instead of a straight rectangle.
+DRIVING_STRATEGY   = "rotate_then_drive"
+
+# Velocity caps.
+V_MAX_AUTO         = 0.3    # fwd vel cap [m/s]
+WZ_MAX_AUTO        = 1.5    # spin vel cap [rad/s]
+
+# Control time constant (slow down as approaching target).
+T_DRIVE            = 1.0    # [s]
+
+# Phase thresholds.
+THETA_CLOSE        = 0.10   # |theta_err| below which ROTATE -> DRIVE [rad, ~6 deg]
+D_CLOSE            = 0.05   # [m] — switch DRIVE -> ALIGN
+THETA_DONE         = 0.05   # [rad, ~3 deg] — at-goal heading tol (ALIGN -> DONE)
+
+# Lidar corridor (front rect in lidar frame).
+CORRIDOR_HALFWIDTH = 0.15   # [m] — robot halfwidth + margin
+CORRIDOR_STOP_DIST = 0.40   # [m] — stop-margin ahead of bot

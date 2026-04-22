@@ -1,10 +1,16 @@
 """
-Launch the full drive system: wheelcontrol + odometry nodes,
-plus robot_state_publisher (URDF) and rviz2 for visualization.
+Launch the full drive system including autonomous driving:
+  - wheelcontrolplus  (low-level wheel loop + /stationary)
+  - odometry          (/cmd_vel -> /wheel_command; /wheel_state -> /odom + TF)
+  - autodrive         (/odom + /goal_pose + /scan -> /cmd_vel)
+  - robot_state_publisher (URDF -> TF)
+  - rviz2             (viewbot.rviz)
 
-   ros2 launch project drivesystem.launch.py
+    ros2 launch project drivesystem.launch.py
 
-The URDF is loaded from the common bot_description package.
+Lidar: NOT launched here. Per Goals4 1.3 Option 3 (preferred), start once
+after boot with `ros2 launch shared169 lidar.launch.py` — it autostarts/stops
+with subscribers and waits for IMU calibration before spinning.
 """
 
 import os
@@ -18,7 +24,7 @@ from launch_ros.actions import Node
 
 def generate_launch_description():
 
-    # Locate the URDF (from bot_description) and RViz config (from this pkg).
+    # URDF (from bot_description) + RViz config (from this pkg).
     urdf    = os.path.join(pkgdir('bot_description'), 'urdf/round169bot.urdf')
     rvizcfg = os.path.join(pkgdir('project'),         'rviz/viewbot.rviz')
 
@@ -36,6 +42,13 @@ def generate_launch_description():
         name       = 'odometry',
         package    = 'project',
         executable = 'odometry',
+        output     = 'screen',
+        on_exit    = Shutdown())
+
+    node_autodrive = Node(
+        name       = 'autodrive',
+        package    = 'project',
+        executable = 'autodrive',
         output     = 'screen',
         on_exit    = Shutdown())
 
@@ -57,6 +70,7 @@ def generate_launch_description():
     return LaunchDescription([
         node_wheelcontrol,
         node_odometry,
+        node_autodrive,
         node_robot_state_publisher,
         node_rviz,
     ])
