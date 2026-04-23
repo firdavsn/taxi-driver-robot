@@ -74,9 +74,9 @@ class AutoDriveNode(Node):
         super().__init__(name)
 
         # Sanity-check the strategy knob (see config.py).
-        assert DRIVING_STRATEGY == "rotate_then_drive", (
-            f"DRIVING_STRATEGY '{DRIVING_STRATEGY}' not supported yet"
-        )
+        # assert DRIVING_STRATEGY == "rotate_then_drive", (
+        #     f"DRIVING_STRATEGY '{DRIVING_STRATEGY}' not supported yet"
+        # )
 
         # Pose (from /odom).
         self.x = 0.0
@@ -128,6 +128,31 @@ class AutoDriveNode(Node):
             self.get_logger().info(f"[phase] {self.phase} -> {new}")
             self.phase = new
 
+    def _compute_cmd_w(self, theta_err: float) -> float:
+        """Compute angular velocity command to get to goal based on heading error."""
+        return sat(theta_err / T_DRIVE, WZ_MAX_AUTO)
+
+    def _compute_cmd_rotate_first(self, d: float, theta_err: float) -> tuple[float, float]:
+        """Given distance and heading error to target, compute (vx, wz)."""
+        if abs(theta_err) > THETA_CLOSE:
+            self._set_phase(ROTATE)
+            vx = 0.0
+            wz = self._compute_cmd_w(theta_err)
+        else:
+            self._set_phase(DRIVE)
+            vx = sat(d / T_DRIVE, V_MAX_AUTO)
+            wz = self._compute_cmd_w(theta_err)
+            
+        return (vx, wz)
+
+    def _compute_cmd_always_drive(self, d: float, theta_err: float) -> tuple[float, float]:
+        """Given distance and heading error to target, compute (vx, wz)."""
+        self._set_phase(DRIVE)
+        vx = sat(d / T_DRIVE * np.cos(theta_err), V_MAX_AUTO)
+        wz = self._compute_cmd_w(theta_err)
+        
+        return (vx, wz)
+
     def compute_cmd_vel(self) -> tuple[float, float]:
         """Pick (vx, wz) from (pose, goal).
 
@@ -141,20 +166,17 @@ class AutoDriveNode(Node):
         dy = self.goal.y() - self.y
         d  = hypot(dx, dy)
         
-        vx, wz = None, None
 
         if d > D_CLOSE:
             # Not at target position yet — ROTATE or DRIVE.
             theta_target = atan2(dy, dx)
             theta_err    = wrap(theta_target - self.theta)
-            if abs(theta_err) > THETA_CLOSE:
-                self._set_phase(ROTATE)
-                vx = 0.0
-                wz = sat(theta_err / T_DRIVE, WZ_MAX_AUTO)
+            
+            if DRIVING_STRATEGY == "rotate_then_drive":
+                vx, wz = self._compute_cmd_rotate_first(d, theta_err)
             else:
-                self._set_phase(DRIVE)
-                vx = sat(d / T_DRIVE, V_MAX_AUTO)
-                wz = sat(theta_err / T_DRIVE, WZ_MAX_AUTO)
+                vx, wz = self._compute_cmd_always_drive(d, theta_err)
+                
         else:
             # At target position — final heading ALIGN (then DONE hold).
             theta_err = wrap(self.goal.theta() - self.theta)
@@ -166,8 +188,7 @@ class AutoDriveNode(Node):
                 self._set_phase(DONE)
                 vx = 0.0
                 wz = 0.0
-
-        assert vx is not None and wz is not None
+        
         return (vx, wz)
 
     def cb_odom(self, msg: Odometry) -> None:
@@ -225,6 +246,7 @@ class AutoDriveNode(Node):
         Vectorized w/ numpy; valid mask filters nan/inf and out-of-range samples
         (angle_increment may be negative after rplidarfix — arange handles it).
         """
+        # self.get_logger().info(f'min, max lidar range = {msg.range_min:.2f}, {msg.range_max:.2f}')
         r   = np.asarray(msg.ranges)
         phi = msg.angle_min + np.arange(r.size) * msg.angle_increment
 
