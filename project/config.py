@@ -70,6 +70,7 @@ GYRO_OFFSET_ALPHA            = 0.001
 # would drive-while-misaligned (Driving.pdf 1.2 side-note) and need an arc-shaped
 # corridor check instead of a straight rectangle.
 DRIVING_STRATEGY   = "always_drive_cos_scale"
+# DRIVING_STRATEGY = 'rotate_then_drive'
 
 # Velocity caps.
 V_MAX_AUTO         = 0.3    # fwd vel cap [m/s]

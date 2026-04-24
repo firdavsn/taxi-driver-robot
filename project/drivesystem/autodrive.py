@@ -11,7 +11,7 @@ Subscribe:    /odom                          nav_msgs/Odometry
               /goal_pose                     geometry_msgs/PoseStamped   (RViz 2D Goal Pose)
               /scan                          sensor_msgs/LaserScan
 Publish:      /cmd_vel                       geometry_msgs/Twist
-              /autodrive/corridor_marker     visualization_msgs/Marker   (active-dir rect)
+              /autodrive/corridor_marker     visualization_msgs/MarkerArray  (fwd+rev rects)
 TF Listen:    <any_frame> -> odom                                         (goal-frame conv)
 
 Control law follows Driving.pdf:
@@ -23,11 +23,7 @@ Control law follows Driving.pdf:
 Corridor: dir-aware lidar gate. Two rects in lidar frame —
 fwd (0 < xL < CORRIDOR_STOP_DIST) and rev (-CORRIDOR_STOP_DIST < xL < 0),
 both |yL| < CORRIDOR_HALFWIDTH. cb_odom zeros vx in the cmded dir if
-that dir's rect is obstructed (spin always allowed). The active rect
-(selected by sign of last cmded vx) is published as a translucent CUBE
-marker — green=clear, red=blocked — so RViz can visualize what's being
-checked. Rects are in the lidar frame per Goals4 §6 (lidar is fixed to
-the bot, so no base-frame mapping needed).
+that dir's rect is obstructed (spin always allowed). 
 """
 import traceback
 
@@ -46,7 +42,7 @@ from rclpy.callback_groups      import MutuallyExclusiveCallbackGroup
 from geometry_msgs.msg          import Twist, PoseStamped
 from nav_msgs.msg               import Odometry
 from sensor_msgs.msg            import LaserScan
-from visualization_msgs.msg     import Marker
+from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
 
@@ -108,8 +104,8 @@ class AutoDriveNode(Node):
         fastgroup = MutuallyExclusiveCallbackGroup()
         slowgroup = MutuallyExclusiveCallbackGroup()
 
-        self.pubcmd    = self.create_publisher(Twist,  'cmd_vel', 10)
-        self.pubmarker = self.create_publisher(Marker, 'autodrive/corridor_marker', 1)
+        self.pubcmd    = self.create_publisher(Twist,       'cmd_vel', 10)
+        self.pubmarker = self.create_publisher(MarkerArray, 'autodrive/corridor_marker', 1)
 
         self.subodom = self.create_subscription(
             Odometry, 'odom', self.cb_odom, 10,
@@ -296,45 +292,35 @@ class AutoDriveNode(Node):
         self._publish_corridor_marker(msg.header)
 
     def _publish_corridor_marker(self, hdr) -> None:
-        """Pub active-dir corridor rect as a translucent CUBE in lidar frame.
+        """Pub both corridor rects as a single MarkerArray of translucent CUBEs.
 
-        vx_des > 0 -> fwd rect (centered at +CORRIDOR_STOP_DIST/2).
-        vx_des < 0 -> rev rect (centered at -CORRIDOR_STOP_DIST/2).
-        vx_des == 0 -> DELETE (hide stale box when IDLE/DONE/ALIGN).
-        Color: green if that rect is clear, red if blocked.
+        fwd (id=0, +CORRIDOR_STOP_DIST/2): green if fwd_clear, red if blocked.
+        rev (id=1, -CORRIDOR_STOP_DIST/2): green if rev_clear, red if blocked.
 
         Args: hdr — std_msgs/Header from the scan msg (frame + stamp reused).
         """
-        m = Marker()
-        m.header = hdr
-        m.ns = 'autodrive'
-        m.id = 0
-
-        vxd = self.vx_des
-        if vxd == 0.0:
-            m.action = Marker.DELETE
-            self.pubmarker.publish(m)
-            return
-
-        if vxd > 0.0:
-            cx    = 0.5 * CORRIDOR_STOP_DIST
-            clear = self.fwd_clear
-        else:
-            cx    = -0.5 * CORRIDOR_STOP_DIST
-            clear = self.rev_clear
-
-        m.type   = Marker.CUBE
-        m.action = Marker.ADD
-        m.pose.position.x    = cx
-        m.pose.orientation.w = 1.0
-        m.scale.x = CORRIDOR_STOP_DIST
-        m.scale.y = 2.0 * CORRIDOR_HALFWIDTH
-        m.scale.z = 0.01
-        m.color.r = 0.0 if clear else 1.0
-        m.color.g = 1.0 if clear else 0.0
-        m.color.b = 0.0
-        m.color.a = 0.3
-        self.pubmarker.publish(m)
+        arr = MarkerArray()
+        for mid, cx, clear in (
+            (0,  0.5 * CORRIDOR_STOP_DIST, self.fwd_clear),
+            (1, -0.5 * CORRIDOR_STOP_DIST, self.rev_clear),
+        ):
+            m = Marker()
+            m.header = hdr
+            m.ns = 'autodrive'
+            m.id = mid
+            m.type   = Marker.CUBE
+            m.action = Marker.ADD
+            m.pose.position.x    = cx
+            m.pose.orientation.w = 1.0
+            m.scale.x = CORRIDOR_STOP_DIST
+            m.scale.y = 2.0 * CORRIDOR_HALFWIDTH
+            m.scale.z = 0.01
+            m.color.r = 0.0 if clear else 1.0
+            m.color.g = 1.0 if clear else 0.0
+            m.color.b = 0.0
+            m.color.a = 0.3
+            arr.markers.append(m)
+        self.pubmarker.publish(arr)
 
 
 def main(args: list[str] | None = None) -> None:
