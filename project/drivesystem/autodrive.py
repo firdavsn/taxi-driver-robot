@@ -77,9 +77,9 @@ class AutoDriveNode(Node):
         super().__init__(name)
 
         # Sanity-check the strategy knob (see config.py).
-        # assert DRIVING_STRATEGY == "rotate_then_drive", (
-        #     f"DRIVING_STRATEGY '{DRIVING_STRATEGY}' not supported yet"
-        # )
+        assert DRIVING_STRATEGY in ("rotate_then_drive", "always_drive_cos_scale"), (
+            f"DRIVING_STRATEGY '{DRIVING_STRATEGY}' not supported yet"
+        )
 
         # Pose (from /odom).
         self.x = 0.0
@@ -184,11 +184,13 @@ class AutoDriveNode(Node):
             theta_target = atan2(dy, dx)
             theta_err    = wrap(theta_target - self.theta)
             
-            if DRIVING_STRATEGY == "rotate_then_drive":
+            if DRIVING_STRATEGY == "always_drive_cos_scale":
+                vx, wz = self._compute_cmd_always_drive(d, theta_err)
+            elif DRIVING_STRATEGY == "rotate_then_drive":
                 vx, wz = self._compute_cmd_rotate_first(d, theta_err)
             else:
-                vx, wz = self._compute_cmd_always_drive(d, theta_err)
-                
+                raise ValueError(f"Unknown driving strategy: {DRIVING_STRATEGY}")
+
         else:
             # At target position — final heading ALIGN (then DONE hold).
             theta_err = wrap(self.goal.theta() - self.theta)
