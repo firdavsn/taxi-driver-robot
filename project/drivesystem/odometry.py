@@ -191,11 +191,11 @@ class OdometryNode(Node):
             if self.stationary:
                 gated = USE_GYRO_FOR_HEADING and ZERO_MOTION_GYRO_GATING
                 note = "dtheta=0 (gyro gated)" if gated else "gyro still active"
-                self.get_logger().info(
+                self.get_logger().debug(
                     f"[stationary] theta={self.theta:.4f} rad — {note}"
                 )
             else:
-                self.get_logger().info(
+                self.get_logger().debug(
                     f"[moving] theta={self.theta:.4f} rad — heading from "
                     f"{'gyro' if USE_GYRO_FOR_HEADING else 'encoders'}"
                 )

@@ -363,15 +363,15 @@ class WheelControlNode(Node):
         if self.stationary and not self.stationary_prev:
             self.offset_at_entry = self.gyro.offset
             if STATIONARY_GYRO_OFFSET_RECAL:
-                self.logger.info(
+                self.logger.debug(
                     f"[stationary] recal ON "
                     f"(offset={self.gyro.offset:.5f} rad/s)"
                 )
             else:
-                self.logger.info("[stationary], recal OFF")
+                self.logger.debug("[stationary], recal OFF")
         elif not self.stationary and self.stationary_prev:
             drift = self.gyro.offset - self.offset_at_entry
-            self.logger.info(
+            self.logger.debug(
                 f"[moving] released; offset drift during stop: "
                 f"{drift:+.5f} rad/s (offset now {self.gyro.offset:.5f})"
             )
@@ -383,7 +383,7 @@ class WheelControlNode(Node):
         #            = (1 - α) * offset_old + α * omegaraw
         if STATIONARY_GYRO_OFFSET_RECAL and self.stationary:
             self.gyro.offset += GYRO_OFFSET_ALPHA * self.omega
-            self.logger.info(f"gyro.offset: {self.gyro.offset}")
+            self.logger.debug(f"gyro.offset: {self.gyro.offset}")
 
         # Publish /stationary.
         stat = Bool()
