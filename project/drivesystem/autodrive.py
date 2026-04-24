@@ -82,6 +82,10 @@ class AutoDriveNode(Node):
         self.x = 0.0
         self.y = 0.0
         self.theta = 0.0
+        
+        # Velocities
+        self.vx_des = 0.0
+        self.wz_des = 0.0
 
         # Goal (in odom frame) + phase.
         self.goal: PlanarTransform | None = None
@@ -183,7 +187,7 @@ class AutoDriveNode(Node):
             if abs(theta_err) > THETA_DONE:
                 self._set_phase(ALIGN)
                 vx = 0.0
-                wz = sat(theta_err / T_DRIVE, WZ_MAX_AUTO)
+                wz = self._compute_cmd_w(theta_err)
             else:
                 self._set_phase(DONE)
                 vx = 0.0
@@ -199,6 +203,8 @@ class AutoDriveNode(Node):
         self.theta = wrap(2.0 * atan2(pose.orientation.z, pose.orientation.w))
 
         vx, wz = self.compute_cmd_vel()
+        self.vx_des = vx
+        self.wz_des = wz
 
         # Corridor gate: block fwd motion if front obstructed (spin ok).
         # Reverse (vx < 0) is not gated — rotate_then_drive never commands it.
@@ -209,6 +215,7 @@ class AutoDriveNode(Node):
         cmd.linear.x  = vx
         cmd.angular.z = wz
         self.pubcmd.publish(cmd)
+        
 
     def cb_goal(self, msg: PoseStamped) -> None:
         """/goal_pose cb: stash goal (converted to odom frame via TF)."""
@@ -246,7 +253,6 @@ class AutoDriveNode(Node):
         Vectorized w/ numpy; valid mask filters nan/inf and out-of-range samples
         (angle_increment may be negative after rplidarfix — arange handles it).
         """
-        # self.get_logger().info(f'min, max lidar range = {msg.range_min:.2f}, {msg.range_max:.2f}')
         r   = np.asarray(msg.ranges)
         phi = msg.angle_min + np.arange(r.size) * msg.angle_increment
 

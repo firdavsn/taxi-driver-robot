@@ -279,7 +279,7 @@ Visualization Manager:
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Scale: 190.40074157714844
+      Scale: 113.36712646484375
       Target Frame: <Fixed Frame>
       Value: TopDownOrtho (rviz_default_plugins)
       X: 0.5149340033531189
@@ -331,5 +331,5 @@ Window Geometry:
   Views:
     collapsed: false
   Width: 1516
-  X: 206
-  Y: 201
+  X: 320
+  Y: 135
