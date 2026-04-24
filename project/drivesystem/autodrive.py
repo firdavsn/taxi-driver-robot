@@ -7,11 +7,12 @@ goal pose (from RViz "2D Goal Pose"), with a final heading alignment.
 Publishes /cmd_vel at the /odom rate (one Twist per /odom msg)
 
 Node:         /autodrive
-Subscribe:    /odom           nav_msgs/Odometry
-              /goal_pose      geometry_msgs/PoseStamped   (RViz 2D Goal Pose)
-              /scan           sensor_msgs/LaserScan
-Publish:      /cmd_vel        geometry_msgs/Twist
-TF Listen:    <any_frame> -> odom                          (goal-frame conv)
+Subscribe:    /odom                          nav_msgs/Odometry
+              /goal_pose                     geometry_msgs/PoseStamped   (RViz 2D Goal Pose)
+              /scan                          sensor_msgs/LaserScan
+Publish:      /cmd_vel                       geometry_msgs/Twist
+              /autodrive/corridor_marker     visualization_msgs/Marker   (active-dir rect)
+TF Listen:    <any_frame> -> odom                                         (goal-frame conv)
 
 Control law follows Driving.pdf:
   ROTATE: spin in place until |theta_err to target pos| < THETA_CLOSE.
@@ -19,9 +20,14 @@ Control law follows Driving.pdf:
   ALIGN:  at target pos — spin to match goal heading.
   DONE:   hold zero.
 
-Corridor: when compute wants vx > 0 and the front rectangle is obstructed,
-vx is zeroed (spin remains). Rect is in lidar frame per Goals4 §6 (mapping
-to base frame not needed since the lidar is fixed to the robot).
+Corridor: dir-aware lidar gate. Two rects in lidar frame —
+fwd (0 < xL < CORRIDOR_STOP_DIST) and rev (-CORRIDOR_STOP_DIST < xL < 0),
+both |yL| < CORRIDOR_HALFWIDTH. cb_odom zeros vx in the cmded dir if
+that dir's rect is obstructed (spin always allowed). The active rect
+(selected by sign of last cmded vx) is published as a translucent CUBE
+marker — green=clear, red=blocked — so RViz can visualize what's being
+checked. Rects are in the lidar frame per Goals4 §6 (lidar is fixed to
+the bot, so no base-frame mapping needed).
 """
 import traceback
 
@@ -40,6 +46,7 @@ from rclpy.callback_groups      import MutuallyExclusiveCallbackGroup
 from geometry_msgs.msg          import Twist, PoseStamped
 from nav_msgs.msg               import Odometry
 from sensor_msgs.msg            import LaserScan
+from visualization_msgs.msg     import Marker
 
 from shared169.planartransform  import PlanarTransform
 
@@ -92,14 +99,17 @@ class AutoDriveNode(Node):
         self.phase: str = IDLE
 
         # Corridor clearance (from /scan). Default True until 1st scan.
-        self.corridor_clear = True
+        # Dir-aware: fwd rect gates vx>0, rev rect gates vx<0.
+        self.fwd_clear = True
+        self.rev_clear = True
 
         # Callback groups: fast for /odom & /goal_pose; slow for /scan.
         # /scan can be a few hundred pts; keep it off the 50Hz control thread.
         fastgroup = MutuallyExclusiveCallbackGroup()
         slowgroup = MutuallyExclusiveCallbackGroup()
 
-        self.pubcmd = self.create_publisher(Twist, 'cmd_vel', 10)
+        self.pubcmd    = self.create_publisher(Twist,  'cmd_vel', 10)
+        self.pubmarker = self.create_publisher(Marker, 'autodrive/corridor_marker', 1)
 
         self.subodom = self.create_subscription(
             Odometry, 'odom', self.cb_odom, 10,
@@ -206,9 +216,12 @@ class AutoDriveNode(Node):
         self.vx_des = vx
         self.wz_des = wz
 
-        # Corridor gate: block fwd motion if front obstructed (spin ok).
-        # Reverse (vx < 0) is not gated — rotate_then_drive never commands it.
-        if vx > 0.0 and not self.corridor_clear:
+        # Corridor gate (dir-aware): zero vx if the cmded-dir rect is blocked.
+        # Spin always allowed. Needed because always_drive_cos_scale can cmd
+        # vx<0 when cos(theta_err)<0 (goal behind bot).
+        if vx > 0.0 and not self.fwd_clear:
+            vx = 0.0
+        elif vx < 0.0 and not self.rev_clear:
             vx = 0.0
 
         cmd = Twist()
@@ -247,9 +260,11 @@ class AutoDriveNode(Node):
         )
 
     def cb_scan(self, msg: LaserScan) -> None:
-        """/scan cb: set corridor_clear from front rect in lidar frame.
+        """/scan cb: update fwd/rev corridor flags; pub active-dir marker.
 
-        Front rect: 0 < xL < CORRIDOR_STOP_DIST, |yL| < CORRIDOR_HALFWIDTH.
+        Rects in lidar frame (both |yL| < CORRIDOR_HALFWIDTH):
+            fwd:  0 < xL < CORRIDOR_STOP_DIST
+            rev: -CORRIDOR_STOP_DIST < xL < 0
         Vectorized w/ numpy; valid mask filters nan/inf and out-of-range samples
         (angle_increment may be negative after rplidarfix — arange handles it).
         """
@@ -260,18 +275,66 @@ class AutoDriveNode(Node):
         xL    = r * np.cos(phi)
         yL    = r * np.sin(phi)
 
-        in_corridor = (
-            valid
-            & (xL > 0.0)
-            & (xL < CORRIDOR_STOP_DIST)
-            & (np.abs(yL) < CORRIDOR_HALFWIDTH)
-        )
+        within_width = np.abs(yL) < CORRIDOR_HALFWIDTH
+        fwd_hit = valid & within_width & (xL > 0.0) & (xL <  CORRIDOR_STOP_DIST)
+        rev_hit = valid & within_width & (xL < 0.0) & (xL > -CORRIDOR_STOP_DIST)
 
-        prev = self.corridor_clear
-        self.corridor_clear = not bool(in_corridor.any())
-        if self.corridor_clear != prev:
-            state = "CLEAR" if self.corridor_clear else "BLOCKED"
-            self.get_logger().info(f"[corridor] {state}")
+        fwd_prev, rev_prev = self.fwd_clear, self.rev_clear
+        self.fwd_clear = not bool(fwd_hit.any())
+        self.rev_clear = not bool(rev_hit.any())
+
+        # Only log transitions on the currently-active side (avoid spam from
+        # the idle side flickering btwn scans).
+        vxd = self.vx_des
+        if vxd > 0.0 and self.fwd_clear != fwd_prev:
+            state = "CLEAR" if self.fwd_clear else "BLOCKED"
+            self.get_logger().info(f"[corridor fwd] {state}")
+        elif vxd < 0.0 and self.rev_clear != rev_prev:
+            state = "CLEAR" if self.rev_clear else "BLOCKED"
+            self.get_logger().info(f"[corridor rev] {state}")
+
+        self._publish_corridor_marker(msg.header)
+
+    def _publish_corridor_marker(self, hdr) -> None:
+        """Pub active-dir corridor rect as a translucent CUBE in lidar frame.
+
+        vx_des > 0 -> fwd rect (centered at +CORRIDOR_STOP_DIST/2).
+        vx_des < 0 -> rev rect (centered at -CORRIDOR_STOP_DIST/2).
+        vx_des == 0 -> DELETE (hide stale box when IDLE/DONE/ALIGN).
+        Color: green if that rect is clear, red if blocked.
+
+        Args: hdr — std_msgs/Header from the scan msg (frame + stamp reused).
+        """
+        m = Marker()
+        m.header = hdr
+        m.ns = 'autodrive'
+        m.id = 0
+
+        vxd = self.vx_des
+        if vxd == 0.0:
+            m.action = Marker.DELETE
+            self.pubmarker.publish(m)
+            return
+
+        if vxd > 0.0:
+            cx    = 0.5 * CORRIDOR_STOP_DIST
+            clear = self.fwd_clear
+        else:
+            cx    = -0.5 * CORRIDOR_STOP_DIST
+            clear = self.rev_clear
+
+        m.type   = Marker.CUBE
+        m.action = Marker.ADD
+        m.pose.position.x    = cx
+        m.pose.orientation.w = 1.0
+        m.scale.x = CORRIDOR_STOP_DIST
+        m.scale.y = 2.0 * CORRIDOR_HALFWIDTH
+        m.scale.z = 0.01
+        m.color.r = 0.0 if clear else 1.0
+        m.color.g = 1.0 if clear else 0.0
+        m.color.b = 0.0
+        m.color.a = 0.3
+        self.pubmarker.publish(m)
 
 
 def main(args: list[str] | None = None) -> None:
