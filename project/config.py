@@ -66,9 +66,11 @@ GYRO_OFFSET_ALPHA            = 0.001
 
 # ---- Autonomous Driving Parameters -----------------------------------
 
-# Strategy. Only "rotate_then_drive" is implemented. Alt "always_drive_cos_scale"
-# would drive-while-misaligned (Driving.pdf 1.2 side-note) and need an arc-shaped
-# corridor check instead of a straight rectangle.
+# Strategy. 
+# "always_drive_cos_scale" is a smooth scaling of the forward
+#   velocity based on heading error (cosine function); 
+# "rotate_then_drive" is a more discrete strategy that first rotates 
+#   in place until facing the target, then drives straight.
 DRIVING_STRATEGY   = "always_drive_cos_scale"
 # DRIVING_STRATEGY = 'rotate_then_drive'
 

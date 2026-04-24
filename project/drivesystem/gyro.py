@@ -11,7 +11,7 @@ import time
 
 
 GYRO_SCALE_ADJUSTMENT = 3600/3537     # Multiplicative scale adjustment
-GYRO_CAL_STD_THRESHOLD = 0.01   # STD threshold for cal to pass
+GYRO_CAL_STD_THRESHOLD = 0.005   # STD threshold for cal to pass
 
 GYRO_CAL_SAMPLES = 400          # num cal samples
 GYRO_CAL_DT      = 0.005        # sample dt [s] (200 Hz)

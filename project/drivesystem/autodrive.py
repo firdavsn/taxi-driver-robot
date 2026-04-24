@@ -106,6 +106,7 @@ class AutoDriveNode(Node):
 
         self.pubcmd    = self.create_publisher(Twist,       'cmd_vel', 10)
         self.pubmarker = self.create_publisher(MarkerArray, 'autodrive/corridor_marker', 1)
+        self.pub_goal_marker = self.create_publisher(Marker, 'autodrive/goal_marker', 1)
 
         self.subodom = self.create_subscription(
             Odometry, 'odom', self.cb_odom, 10,
@@ -116,6 +117,7 @@ class AutoDriveNode(Node):
         self.subscan = self.create_subscription(
             LaserScan, 'scan', self.cb_scan, 1,
             callback_group=slowgroup)
+            
 
         # TF listener (own thread) for goal-frame conversion.
         self.tfBuffer = tf2_ros.Buffer()
@@ -255,6 +257,8 @@ class AutoDriveNode(Node):
             f"theta={self.goal.theta():.3f} rad"
         )
 
+        self._publish_goal_marker()
+
     def cb_scan(self, msg: LaserScan) -> None:
         """/scan cb: update fwd/rev corridor flags; pub active-dir marker.
 
@@ -321,6 +325,45 @@ class AutoDriveNode(Node):
             m.color.a = 0.3
             arr.markers.append(m)
         self.pubmarker.publish(arr)
+
+    def _publish_goal_marker(self) -> None:
+        """Publish an arrow marker representing the current goal in the odom frame."""
+        if self.goal is None:
+            return
+
+        m = Marker()
+        m.header.frame_id = 'odom'
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.ns = 'autodrive_goal'
+        m.id = 0
+        m.type = Marker.ARROW
+        m.action = Marker.ADD
+        m.frame_locked = True
+
+        # Position
+        m.pose.position.x = self.goal.x()
+        m.pose.position.y = self.goal.y()
+        m.pose.position.z = 0.0
+
+        # Orientation (convert 2D yaw to 3D quaternion)
+        theta = self.goal.theta()
+        m.pose.orientation.x = 0.0
+        m.pose.orientation.y = 0.0
+        m.pose.orientation.z = np.sin(theta / 2.0)
+        m.pose.orientation.w = np.cos(theta / 2.0)
+
+        # Scale (length, width, height)
+        m.scale.x = 0.3  # Shaft length
+        m.scale.y = 0.05 # Shaft diameter
+        m.scale.z = 0.05 # Head diameter
+
+        # Color (Green)
+        m.color.r = 0.0
+        m.color.g = 1.0
+        m.color.b = 0.0
+        m.color.a = 0.8
+
+        self.pub_goal_marker.publish(m)
 
 
 def main(args: list[str] | None = None) -> None:
