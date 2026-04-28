@@ -13,10 +13,7 @@ The sections are as follows:
 # ---- Wheel Control Parameters ----------------------------------------
 
 # Time constants for position feedback and velocity filtering (seconds)
-# T_FBK          = 0.1
-T_FBK_MIN      = 0.05 # if DYNAMIC_FEEDBACK = False, T_FBK = T_FBK_MIN
-T_FBK_MAX      = 0.7
-T_FBK_K        = 10 # constant k in T_FBK = (T_FBK_MAX - T_FBK_MIN)e^(-k|v|) + T_FBK_MIN
+T_FBK          = 0.05
 T_FILTER       = 0.2
 
 # Slopes and deadband offsets for converting from desired velocity to PWM
@@ -41,7 +38,6 @@ MOTOR_ALWAYS_ON     = True
 FILTER_VEL = True  # low-pass filter velocity 
 APPLY_FEEDBACK = True  # apply position feedback
 FLIP_OVERFLOW = False # manage overflows in commands by shifting the overflow to the other wheel
-DYNAMIC_FEEDBACK = False  # if True, use Tdyn = 1/velocity + T_FBK for feedback time constant
 
 # Desired loop rates
 SERVORATE    = 200.0 # wheel control loop  (Hz)
@@ -66,3 +62,30 @@ STATIONARY_HOLD_SEC          = 0.5    # dwell before "stationary" detected (s)
 
 # EMA alpha for gyro offset update @ SERVORATE (200 Hz); ~5s time const
 GYRO_OFFSET_ALPHA            = 0.001
+
+
+# ---- Autonomous Driving Parameters -----------------------------------
+
+# Strategy. 
+# "always_drive_cos_scale" is a smooth scaling of the forward
+#   velocity based on heading error (cosine function); 
+# "rotate_then_drive" is a more discrete strategy that first rotates 
+#   in place until facing the target, then drives straight.
+DRIVING_STRATEGY   = "always_drive_cos_scale"
+# DRIVING_STRATEGY = 'rotate_then_drive'
+
+# Velocity caps.
+V_MAX_AUTO         = 0.3    # fwd vel cap [m/s]
+WZ_MAX_AUTO        = 1.5    # spin vel cap [rad/s]
+
+# Control time constant (slow down as approaching target).
+T_DRIVE            = 1.0    # [s]
+
+# Phase thresholds.
+THETA_CLOSE        = 0.10   # |theta_err| below which ROTATE -> DRIVE [rad, ~6 deg]
+D_CLOSE            = 0.05   # [m] — switch DRIVE -> ALIGN
+THETA_DONE         = 0.05   # [rad, ~3 deg] — at-goal heading tol (ALIGN -> DONE)
+
+# Lidar corridor (front rect in lidar frame).
+CORRIDOR_HALFWIDTH = 0.15   # [m] — robot halfwidth + margin
+CORRIDOR_STOP_DIST = 0.40   # [m] — stop-margin ahead of bot

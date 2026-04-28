@@ -40,6 +40,7 @@ setup(
             'wheelcontrol = project.drivesystem.wheelcontrol:main',
             'wheelcontrolplus = project.drivesystem.wheelcontrolplus:main',
             'odometry     = project.drivesystem.odometry:main',
+            'autodrive    = project.drivesystem.autodrive:main',
             'vel_vs_pwm   = project.scripts.vel_vs_pwm:main',
             'dashboard = project.dashboard.server:main',
             'plotwheeldata = project.scripts.plotwheeldata:main',
