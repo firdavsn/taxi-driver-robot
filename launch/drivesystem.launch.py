@@ -21,7 +21,7 @@ from launch             import LaunchDescription
 from launch.actions     import Shutdown
 from launch_ros.actions import Node
 
-OFFLOAD = False # Whether to offload to external laptop
+OFFLOAD = True # Whether to offload to external laptop
 # Additional nodes launched when not offloading:
 #   - rviz2
 #   - nav2_map_server
