@@ -61,7 +61,7 @@ class LocalizeNode(Node):
             LaserScan, 'scan', self.cb_scan, 1,
             callback_group=slowgroup)
         self.subinitialpose = self.create_subscription(
-            Pose, 'initialpose', self.cb_initialpose, 10,
+            PoseWithCovarianceStamped, 'initialpose', self.cb_initialpose, 10,
             callback_group=slowgroup)
         
         # Create a subscriber for the map data.  Note this topic uses
@@ -100,21 +100,37 @@ class LocalizeNode(Node):
         """/scan cb: broadcast map->odom TF, reusing the scan timestamp."""
         self._broadcast_map2odom(msg.header.stamp)
 
-    def cb_initialpose(self, msg: PoseStamped) -> None:
-        """/initialpose cb: update map->odom TF based on user input."""
-        # Convert the initial pose to a PlanarTransform.
-        initialpose2d = PlanarTransform.fromPose(msg.pose)
+    def cb_initialpose(self, msg: PoseWithCovarianceStamped) -> None:
+        """/initialpose cb: reset map2odom so base in map matches the desired pose.
 
-        # Update the map->odom transform to match the initial pose.
-        self.map2odom = initialpose2d
+        Incoming pose may be in any frame (header.frame_id) — convert to map
+        first (identity when frame == 'map'). Then back out map2odom from the
+        current odom->base:
+            base_in_map = map2odom * odom2base
+            => map2odom = base_in_map * odom2base.inv()
+        """
+        frame = msg.header.frame_id
+        if not frame:
+            self.get_logger().warn("Initial pose has empty frame_id — dropping")
+            return
 
-        # Broadcast the updated map->odom transform immediately.
+        try:
+            map_from_frame = PlanarTransform.fromTransform(
+                self.tfBuffer.lookup_transform('map',  frame,  Time()).transform)
+            odom2base = PlanarTransform.fromTransform(
+                self.tfBuffer.lookup_transform('odom', 'base', Time()).transform)
+        except TransformException as ex:
+            self.get_logger().warn(f"Initial pose TF unavailable: {ex}")
+            return
+
+        base_in_map   = map_from_frame * PlanarTransform.fromPose(msg.pose.pose)
+        self.map2odom = base_in_map * odom2base.inv()
         self._broadcast_map2odom(msg.header.stamp)
 
-        # Report.
         self.get_logger().info(
-            "Received initial pose: %s -> Updating map->odom TF to %s" %
-            (initialpose2d, self.map2odom))
+            f"Initial pose (given in '{frame}'): "
+            f"base_in_map={base_in_map} -> map2odom={self.map2odom}"
+        )
     
     def cb_map(self, mapmsg: OccupancyGrid) -> None:
         """/map cb: placeholder for future map processing."""
