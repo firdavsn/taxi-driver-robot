@@ -2,19 +2,23 @@
 """
 localize.py
 
-Localization ROS2 node. Broadcasts the map->odom frame transform.
-Currently keeps this transform constant (identity), but it will eventually
-adjust based on lidar scan matching or other localization methods.
+Localization ROS2 node. Owns the map->odom frame transform; updates it from
+lidar scan matching. Currently still a constant — Step 8 will fill in the
+delta computation.
 
 Node:         /localize
 Subscribe:    /odom                          nav_msgs/Odometry
               /scan                          sensor_msgs/LaserScan
-TF Listen:    <any_frame> -> odom                                         (for reference frames)
+              /initialpose                   geometry_msgs/PoseWithCovarianceStamped
+              /map                           nav_msgs/OccupancyGrid (Transient Local)
+TF Listen:    odom -> base, odom -> <lidar_frame>
 TF Broadcast: map -> odom                    geometry_msgs/TransformStamped
+              map -> grid (static)           geometry_msgs/TransformStamped
+Publish:      /visualization_marker_array    visualization_msgs/MarkerArray
 
-The /odom and /scan subscribers are organized into callback groups:
+Callback groups:
   - fastgroup (MutuallyExclusive): /odom (50 Hz, time-critical)
-  - slowgroup (MutuallyExclusive): /scan (sparse, allow separate thread)
+  - slowgroup (MutuallyExclusive): /scan, /initialpose
 """
 import traceback
 
@@ -51,8 +55,9 @@ from project.config import WALL_THRESHOLD
 SCAN_STRIDE = 1
 # TF lookup timeout for odom->lidar at scan timestamp.
 TF_LOOKUP_TIMEOUT_S = 0.1
-
-OUTLIER_DIST_THRESHOLD_M = 0.5  # ignore scan pts whose nearest wall is too far away.
+# Outlier reject (Localization.pdf §1.4): drop scan pts whose nearest wall is
+# farther than this. goals5.pdf §8(e) suggests 0.5..1.0 m.
+OUTLIER_DIST_THRESHOLD_M = 0.5
 
 
 class LocalizeNode(Node):
@@ -62,14 +67,14 @@ class LocalizeNode(Node):
         """Init pubs/subs, TF listener & broadcaster, callback groups, and state."""
         super().__init__(name)
 
-        # Map-to-odom transform. TODO: adjust over time.
+        # Map-to-odom transform. TODO: adjust over time (Step 8).
         self.map2odom = PlanarTransform.unity()
 
         # Wall points (sparse mask, row=v, col=u in grid frame). Set in cb_map.
         self.wallpts: sp.sparse.coo_matrix | None = None
         self.map_res: float = 0.0   # m/pixel, set in cb_map
 
-        # Nearest-wall lookup (Step 6). Set in cb_map._precompute_nearest_walls.
+        # Nearest-wall lookup (Step 6). Set in _precompute_nearest_walls.
         self.nearest_walls: np.ndarray | None = None  # (H, W, 2) grid-frame (x,y)
         self.nearest_dist:  np.ndarray | None = None  # (H, W) distance [m]
 
@@ -79,15 +84,14 @@ class LocalizeNode(Node):
         self.map2grid: PlanarTransform | None = None
         self._walls_marker: Marker | None = None
 
-
-        # Callback groups: fast for /odom; slow for /scan.
+        # Callback groups: fast for /odom; slow for /scan & /initialpose.
         fastgroup = MutuallyExclusiveCallbackGroup()
         slowgroup = MutuallyExclusiveCallbackGroup()
-        
-        # TF broadcasters for map->odom (non-static) and map -> grid (static) transform.
-        self.tfbroadcaster = tf2_ros.TransformBroadcaster(self)
+
+        # TF broadcasters for map->odom (non-static) and map->grid (static).
+        self.tfbroadcaster       = tf2_ros.TransformBroadcaster(self)
         self.statictfbroadcaster = StaticTransformBroadcaster(self)
-        
+
         # Subscribers.
         self.subodom = self.create_subscription(
             Odometry, 'odom', self.cb_odom, 10,
@@ -98,24 +102,21 @@ class LocalizeNode(Node):
         self.subinitialpose = self.create_subscription(
             PoseWithCovarianceStamped, 'initialpose', self.cb_initialpose, 10,
             callback_group=slowgroup)
-        
-        # Create a subscriber for the map data.  Note this topic uses
-        # a quality of service with durability TRANSIENT_LOCAL
-        # allowing new subscribers to get the last sent message.
+
+        # Map sub: TRANSIENT_LOCAL so we get the latched message on connect.
         qos_profile = QoSProfile(durability=DurabilityPolicy.TRANSIENT_LOCAL,
-                             depth=1)
+                                 depth=1)
         self.create_subscription(
             OccupancyGrid, 'map', self.cb_map, qos_profile)
-        
-        # MarkerArray pub for debug viz (walls now, scan-wall pairs in Step 7).
+
+        # MarkerArray pub for debug viz (walls + scan-wall pairs).
         self.pubmarker = self.create_publisher(
             MarkerArray, '/visualization_marker_array', qos_profile)
 
-        # TF listener (own thread) for any frame conversions we may need later.
+        # TF listener (own thread) — used for odom->base & odom->lidar lookups.
         self.tfBuffer = tf2_ros.Buffer()
         self.tflisten = tf2_ros.TransformListener(
             self.tfBuffer, self, spin_thread=True)
-
 
         self.get_logger().info("Localize running")
 
@@ -123,94 +124,36 @@ class LocalizeNode(Node):
         """Shut down the node."""
         self.destroy_node()
 
+    # ---- Callbacks (high-level pipelines) ------------------------------------
+
     def cb_odom(self, msg: Odometry) -> None:
         """/odom cb: stub for now (pose republish lands here in Step 9)."""
         pass
 
-    def _broadcast_map2odom(self, timestamp: Time):
-        trans = TransformStamped()
-        trans.header.stamp    = timestamp
-        trans.header.frame_id = 'map'
-        trans.child_frame_id  = 'odom'
-        trans.transform       = self.map2odom.toTransform()
-        self.tfbroadcaster.sendTransform(trans)
-
-    def _convert_lidar_to_grid(self, r: np.ndarray, a: np.ndarray, grid2lidar: PlanarTransform) -> tuple[np.ndarray, np.ndarray]:
-        """Convert lidar scan points from polar to grid coordinates."""
-        xL = r * np.cos(a)
-        yL = r * np.sin(a)
-        s, c = grid2lidar.sin(), grid2lidar.cos()
-        xG = grid2lidar.x() + c * xL - s * yL
-        yG = grid2lidar.y() + s * xL + c * yL
-        return xG, yG
-
-    def _get_nearest_wall(self, xG: np.ndarray, yG: np.ndarray) -> np.ndarray:
-        """Get nearest wall (x,y) for each grid point (xG, yG) via pixel lookup."""
-        res  = self.map_res
-        H, W = self.nearest_dist.shape
-        u = np.clip((xG / res).astype(np.int64), 0, W - 1)
-        v = np.clip((yG / res).astype(np.int64), 0, H - 1)
-
-        return self.nearest_walls[v, u], self.nearest_dist[v,u]   # (N, 2) grid-frame xy of nearest wall
-
     def cb_scan(self, msg: LaserScan) -> None:
-        """/scan cb (Step 7 a-e): match scan pts to nearest walls, viz, broadcast.
-
-        Math is done in grid frame (cleanest for (x,y) -> (u,v) lookup):
-            grid2lidar = map2grid.inv() * map2odom * odom2lidar
-        TF lookup uses the scan timestamp (per goals5.pdf §7) so accuracy holds
-        while driving. Lidar frame name comes from msg.header.frame_id.
-        """
-        # (e) Always broadcast — regardless of pairing success.
+        """/scan cb (Step 7 a-e): match scan pts to walls, viz, broadcast."""
+        # (e) Always broadcast — even if pairing fails.
         self._broadcast_map2odom(msg.header.stamp)
 
-        if (self.nearest_walls is None or self.map2grid is None
-                or self._walls_marker is None):
-            return  # cb_map hasn't run yet.
-
-        # (a) TF at scan stamp, then compose grid -> lidar.
-        try:
-            tf = self.tfBuffer.lookup_transform(
-                'odom', msg.header.frame_id,
-                Time.from_msg(msg.header.stamp),
-                timeout=Duration(seconds=TF_LOOKUP_TIMEOUT_S))
-        except TransformException as ex:
-            self.get_logger().warn(
-                f"odom->{msg.header.frame_id} TF unavailable: {ex}")
+        if not self._map_ready():
             return
-        odom2lidar = PlanarTransform.fromTransform(tf.transform)
-        grid2lidar = self.map2grid.inv() * self.map2odom * odom2lidar
 
-        # (b) Convert (r, alpha) -> lidar (xL,yL) -> grid (xG,yG). Decimate via SCAN_STRIDE.
-        n_full = len(msg.ranges)
-        idx    = np.arange(0, n_full, SCAN_STRIDE)
-        r      = np.asarray(msg.ranges, dtype=np.float64)[idx]
-        a      = msg.angle_min + idx * msg.angle_increment
-        # Require points to be in the map's valid range and finite (filter out inf/-inf/nan). This also
-        valid  = np.isfinite(r) & (r >= msg.range_min) & (r <= msg.range_max)
-        if not valid.any():
+        # (a) grid -> lidar, using TF at the scan timestamp.
+        grid2lidar = self._lookup_grid2lidar(
+            msg.header.stamp, msg.header.frame_id)
+        if grid2lidar is None:
             return
-        r, a = r[valid], a[valid]
-        xG, yG = self._convert_lidar_to_grid(r, a, grid2lidar)
 
-        # valid = (xG >= 0) & (xG < self.nearest_dist.shape[1] * self.map_res) & \
-        #         (yG >= 0) & (yG < self.nearest_dist.shape[0] * self.map_res)
+        # (b) Decimate, validate ranges, polar -> grid.
+        scan_xy = self._scan_in_grid(msg, grid2lidar)
+        if scan_xy is None:
+            return
 
-        # (c) Nearest wall per scan pt. Pixel idx (u, v) = floor(x/res), floor(y/res).
-        scan_xy = np.column_stack((xG, yG))
-        wall_xy, dist_xy = self._get_nearest_wall(xG, yG)   # (N, 2) grid-frame xy of nearest wall
+        # (c) Pair w/ nearest wall + outlier split (Localization.pdf §1.4).
+        good_s, good_w, bad_s, bad_w = self._pair_with_walls(scan_xy)
 
-        # Ignore scan pts whose nearest wall is too far away
-        # valid = self.nearest_dist[v, u] <= OUTLIER_DIST_THRESHOLD_M
-        # scan_xy = scan_xy[valid]
-        # wall_xy = wall_xy[valid]
-
-        # (d) Pub walls (cached) + scan->wall pairs together so both stay latched.
-        pairs_marker = self._make_lines_marker(
-            scan_xy, wall_xy, ns='scan_wall_pairs', frame='grid',
-            timestamp=msg.header.stamp,
-            color=(0.0, 1.0, 0.0, 0.8), scale=0.01)
-        self._publish_markers([self._walls_marker, pairs_marker])
+        # (d) Walls + green good pairs + red outliers, single MarkerArray.
+        self._publish_scan_viz(good_s, good_w, bad_s, bad_w, msg.header.stamp)
 
     def cb_initialpose(self, msg: PoseWithCovarianceStamped) -> None:
         """/initialpose cb: reset map2odom so base in map matches the desired pose.
@@ -244,6 +187,158 @@ class LocalizeNode(Node):
             f"base_in_map={base_in_map} -> map2odom={self.map2odom}"
         )
 
+    def cb_map(self, mapmsg: OccupancyGrid) -> None:
+        """/map cb: broadcast static map->grid, find walls, precompute LUT, viz."""
+        # Map info + static map->grid TF.
+        width, height = mapmsg.info.width, mapmsg.info.height
+        res           = mapmsg.info.resolution
+        map2grid      = PlanarTransform.fromPose(mapmsg.info.origin)
+        self.map_res, self.map2grid = res, map2grid
+        self._broadcast_map2grid(map2grid, mapmsg.header.stamp)
+
+        # Wall mask -> sparse storage -> Step 6 nearest-wall LUT.
+        walls = self._extract_walls_mask(mapmsg)
+        self.wallpts = sp.sparse.coo_matrix(walls.astype(np.uint8))
+        self._precompute_nearest_walls(walls, res)
+
+        # Wall-point viz (cached so cb_scan can re-publish with each scan).
+        wall_xy = self._wall_xy_from_sparse(self.wallpts, res)
+        self._walls_marker = self._make_points_marker(
+            wall_xy, ns='walls', frame='grid', timestamp=mapmsg.header.stamp)
+        self._publish_markers([self._walls_marker])
+
+        self.get_logger().info(
+            "Received %dx%d map at resolution %4.3fm -> %5.3fm x %5.3fm" %
+            (width, height, res, res * width, res * height))
+        self.get_logger().info("Broadcast the map2grid TF of %s" % map2grid)
+        self.get_logger().info(
+            f"Found {wall_xy.shape[0]} wall points; "
+            f"nearest-wall lookup ready (max dist {self.nearest_dist.max():.2f} m)"
+        )
+
+    # ---- TF / state helpers --------------------------------------------------
+
+    def _map_ready(self) -> bool:
+        """True iff cb_map has populated everything cb_scan needs."""
+        return (self.nearest_walls is not None
+                and self.map2grid is not None
+                and self._walls_marker is not None)
+
+    def _broadcast_map2odom(self, timestamp) -> None:
+        """Send the (current) map->odom TF with the given timestamp."""
+        trans = TransformStamped()
+        trans.header.stamp    = timestamp
+        trans.header.frame_id = 'map'
+        trans.child_frame_id  = 'odom'
+        trans.transform       = self.map2odom.toTransform()
+        self.tfbroadcaster.sendTransform(trans)
+
+    def _broadcast_map2grid(self, map2grid: PlanarTransform, timestamp) -> None:
+        """Send the static map->grid TF (latched via static broadcaster)."""
+        trans = TransformStamped()
+        trans.header.stamp    = timestamp
+        trans.header.frame_id = 'map'
+        trans.child_frame_id  = 'grid'
+        trans.transform       = map2grid.toTransform()
+        self.statictfbroadcaster.sendTransform(trans)
+
+    def _lookup_grid2lidar(self, stamp, lidar_frame: str
+                           ) -> PlanarTransform | None:
+        """Compose grid->lidar at the scan stamp; None if TF unavailable.
+
+            grid->lidar = grid->map * map->odom * odom->lidar
+                        = map2grid.inv() * map2odom * odom2lidar
+        """
+        try:
+            tf = self.tfBuffer.lookup_transform(
+                'odom', lidar_frame, Time.from_msg(stamp),
+                timeout=Duration(seconds=TF_LOOKUP_TIMEOUT_S))
+        except TransformException as ex:
+            self.get_logger().warn(f"odom->{lidar_frame} TF unavailable: {ex}")
+            return None
+        odom2lidar = PlanarTransform.fromTransform(tf.transform)
+        return self.map2grid.inv() * self.map2odom * odom2lidar
+
+    # ---- Scan helpers --------------------------------------------------------
+
+    def _scan_in_grid(self, msg: LaserScan, grid2lidar: PlanarTransform
+                      ) -> np.ndarray | None:
+        """Decimate, range-validate, polar -> lidar -> grid. Returns (N, 2) or None."""
+        n_full = len(msg.ranges)
+        idx    = np.arange(0, n_full, SCAN_STRIDE)
+        r      = np.asarray(msg.ranges, dtype=np.float64)[idx]
+        a      = msg.angle_min + idx * msg.angle_increment
+        valid  = np.isfinite(r) & (r >= msg.range_min) & (r <= msg.range_max)
+        if not valid.any():
+            return None
+        r, a   = r[valid], a[valid]
+        xG, yG = self._convert_lidar_to_grid(r, a, grid2lidar)
+        return np.column_stack((xG, yG))
+
+    def _convert_lidar_to_grid(self, r: np.ndarray, a: np.ndarray,
+                               grid2lidar: PlanarTransform
+                               ) -> tuple[np.ndarray, np.ndarray]:
+        """Polar (r, alpha) -> lidar (xL, yL) -> grid (xG, yG). Vectorized."""
+        xL = r * np.cos(a)
+        yL = r * np.sin(a)
+        s, c = grid2lidar.sin(), grid2lidar.cos()
+        xG = grid2lidar.x() + c * xL - s * yL
+        yG = grid2lidar.y() + s * xL + c * yL
+        return xG, yG
+
+    def _lookup_nearest_walls(self, scan_xy: np.ndarray
+                              ) -> tuple[np.ndarray, np.ndarray]:
+        """Vectorized nearest-wall lookup for (N, 2) grid-frame scan pts.
+
+        OOB scan pts are clipped to the nearest map-edge cell — line direction
+        is roughly right; long lines visibly flag mismatches and the outlier
+        threshold prunes them out of the localization.
+
+        Returns: ((N, 2) wall xy in grid frame, (N,) distance [m])
+        """
+        res  = self.map_res
+        H, W = self.nearest_dist.shape
+        u = np.clip((scan_xy[:, 0] / res).astype(np.int64), 0, W - 1)
+        v = np.clip((scan_xy[:, 1] / res).astype(np.int64), 0, H - 1)
+        return self.nearest_walls[v, u], self.nearest_dist[v, u]
+
+    def _pair_with_walls(self, scan_xy: np.ndarray
+                         ) -> tuple[np.ndarray, np.ndarray,
+                                    np.ndarray, np.ndarray]:
+        """Find nearest wall per scan pt; split into matched vs outliers.
+
+        Outlier criterion (Localization.pdf §1.4): wall distance > threshold.
+
+        Returns: (good_scan, good_wall, bad_scan, bad_wall) — each (M, 2).
+        """
+        wall_xy, dists = self._lookup_nearest_walls(scan_xy)
+        good = dists <= OUTLIER_DIST_THRESHOLD_M
+        bad  = ~good
+        return scan_xy[good], wall_xy[good], scan_xy[bad], wall_xy[bad]
+
+    # ---- Map helpers ---------------------------------------------------------
+
+    def _extract_walls_mask(self, mapmsg: OccupancyGrid) -> np.ndarray:
+        """Wall mask: occupied cells adjacent to free space (4-connectivity)."""
+        H, W = mapmsg.info.height, mapmsg.info.width
+        grid = np.asarray(mapmsg.data, dtype=np.int8).reshape(H, W)
+        occupied = grid > WALL_THRESHOLD
+        free     = grid == 0
+        # Vectorized 4-neighbor "has free neighbor" check via shifts.
+        free_nbr = np.zeros_like(free)
+        free_nbr[1:,  :] |= free[:-1, :]   # neighbor above (smaller v)
+        free_nbr[:-1, :] |= free[1:,  :]   # neighbor below
+        free_nbr[:,  1:] |= free[:, :-1]   # neighbor left
+        free_nbr[:, :-1] |= free[:,  1:]   # neighbor right
+        return occupied & free_nbr
+
+    def _wall_xy_from_sparse(self, sparse_walls: sp.sparse.coo_matrix,
+                             res: float) -> np.ndarray:
+        """Grid-frame (x, y) of each wall cell center, from sparse mask."""
+        u = sparse_walls.col
+        v = sparse_walls.row
+        return np.column_stack(((u + 0.5) * res, (v + 0.5) * res))
+
     def _precompute_nearest_walls(self, walls: np.ndarray, res: float) -> None:
         """Per-cell nearest-wall lookup. Sets self.nearest_walls and .nearest_dist.
 
@@ -271,65 +366,24 @@ class LocalizeNode(Node):
         self.nearest_walls = np.stack((xs, ys), axis=-1)  # (H, W, 2)
         self.nearest_dist  = dist_m                        # (H, W) [m]
 
+    # ---- Marker / publish helpers --------------------------------------------
 
-    def cb_map(self, mapmsg: OccupancyGrid) -> None:
-        """/map cb: broadcast static map->grid TF, find wall points, publish viz."""
-        # Grab the map info.
-        width    = mapmsg.info.width
-        height   = mapmsg.info.height
-        res      = mapmsg.info.resolution
-        map2grid = PlanarTransform.fromPose(mapmsg.info.origin)
-        self.map_res  = res
-        self.map2grid = map2grid
-
-        # Broadcast the static map2grid transform.
-        trans = TransformStamped()
-        trans.header.stamp    = mapmsg.header.stamp
-        trans.header.frame_id = 'map'
-        trans.child_frame_id  = 'grid'
-        trans.transform       = map2grid.toTransform()
-        self.statictfbroadcaster.sendTransform(trans)
-
-        # Wall points: occupied cells adjacent to free space (4-connectivity).
-        # Row-major data -> (height, width). Row v, col u <=> grid (u, v).
-        grid = np.asarray(mapmsg.data, dtype=np.int8).reshape(height, width)
-        occupied = grid > WALL_THRESHOLD
-        free     = grid == 0
-
-        # Vectorized 4-neighbor "has free neighbor" check via shifts.
-        free_nbr = np.zeros_like(free)
-        free_nbr[1:,  :] |= free[:-1, :]   # neighbor above (smaller v)
-        free_nbr[:-1, :] |= free[1:,  :]   # neighbor below
-        free_nbr[:,  1:] |= free[:, :-1]   # neighbor left
-        free_nbr[:, :-1] |= free[:,  1:]   # neighbor right
-
-        walls = occupied & free_nbr
-        self.wallpts = sp.sparse.coo_matrix(walls.astype(np.uint8))
-
-        # Step 6: precompute nearest wall (x,y) + distance for every grid cell.
-        self._precompute_nearest_walls(walls, res)
-
-        # Grid-frame coords of wall cell centers: (u+0.5)*res, (v+0.5)*res.
-        u = self.wallpts.col
-        v = self.wallpts.row
-        xs = (u + 0.5) * res
-        ys = (v + 0.5) * res
-        wall_xy = np.column_stack((xs, ys))
-
-        # Cache walls marker so cb_scan can re-publish it alongside scan->wall pairs.
-        self._walls_marker = self._make_points_marker(
-            wall_xy, ns='walls', frame='grid', timestamp=mapmsg.header.stamp)
-        self._publish_markers([self._walls_marker])
-
-        # Report.
-        self.get_logger().info(
-            "Received %dx%d map at resolution %4.3fm -> %5.3fm x %5.3fm" %
-            (width, height, res, res * width, res * height))
-        self.get_logger().info("Broadcast the map2grid TF of %s" % map2grid)
-        self.get_logger().info(
-            f"Found {wall_xy.shape[0]} wall points; "
-            f"nearest-wall lookup ready (max dist {self.nearest_dist.max():.2f} m)"
-        )
+    def _publish_scan_viz(self, good_s: np.ndarray, good_w: np.ndarray,
+                          bad_s: np.ndarray, bad_w: np.ndarray,
+                          timestamp) -> None:
+        """Walls + green good pairs + red outliers, all in one MarkerArray."""
+        markers: list[Marker] = [self._walls_marker]
+        if good_s.shape[0] > 0:
+            markers.append(self._make_lines_marker(
+                good_s, good_w, ns='scan_wall_pairs', frame='grid',
+                timestamp=timestamp,
+                color=(0.0, 1.0, 0.0, 0.8), scale=0.01))
+        if bad_s.shape[0] > 0:
+            markers.append(self._make_lines_marker(
+                bad_s, bad_w, ns='scan_wall_outliers', frame='grid',
+                timestamp=timestamp,
+                color=(1.0, 0.0, 0.0, 0.6), scale=0.01))
+        self._publish_markers(markers)
 
     def _make_points_marker(self, points, ns: str = 'points',
                             frame: str = 'grid', timestamp=None,
