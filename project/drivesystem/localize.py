@@ -18,6 +18,9 @@ The /odom and /scan subscribers are organized into callback groups:
 """
 import traceback
 
+import numpy as np
+import scipy as sp
+
 import rclpy
 import tf2_ros
 from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
@@ -28,11 +31,16 @@ from rclpy.executors            import MultiThreadedExecutor
 from rclpy.callback_groups      import MutuallyExclusiveCallbackGroup
 from rclpy.qos                  import QoSProfile, DurabilityPolicy
 
-from geometry_msgs.msg          import TransformStamped, PoseWithCovarianceStamped
+from geometry_msgs.msg          import (TransformStamped, PoseWithCovarianceStamped,
+                                        Point, Vector3, Pose)
 from nav_msgs.msg               import Odometry, OccupancyGrid
 from sensor_msgs.msg            import LaserScan
+from std_msgs.msg               import ColorRGBA
+from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
+
+from project.config import WALL_THRESHOLD
 
 
 class LocalizeNode(Node):
@@ -44,6 +52,11 @@ class LocalizeNode(Node):
 
         # Map-to-odom transform. TODO: adjust over time.
         self.map2odom = PlanarTransform.unity()
+
+        # Wall points (sparse mask, row=v, col=u in grid frame). Set in cb_map.
+        self.wallpts: coo_matrix | None = None
+        self.map_res: float = 0.0   # m/pixel, set in cb_map
+
 
         # Callback groups: fast for /odom; slow for /scan.
         fastgroup = MutuallyExclusiveCallbackGroup()
@@ -67,10 +80,17 @@ class LocalizeNode(Node):
         # Create a subscriber for the map data.  Note this topic uses
         # a quality of service with durability TRANSIENT_LOCAL
         # allowing new subscribers to get the last sent message.
-        quality = QoSProfile(durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        qos_profile = QoSProfile(durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              depth=1)
         self.create_subscription(
-            OccupancyGrid, 'map', self.cb_map, quality)
+            OccupancyGrid, 'map', self.cb_map, qos_profile)
+        
+        # MarkerArray pub for debug viz (walls now, scan-wall pairs in Step 7).
+        self.pubmarker = self.create_publisher(
+            MarkerArray, '/visualization_marker_array', qos_profile)
+
+        # Initialize relevant state variables.
+        # self.nearest_wallpoints: np.ndarray | None = None
 
         # TF listener (own thread) for any frame conversions we may need later.
         self.tfBuffer = tf2_ros.Buffer()
@@ -131,30 +151,32 @@ class LocalizeNode(Node):
             f"Initial pose (given in '{frame}'): "
             f"base_in_map={base_in_map} -> map2odom={self.map2odom}"
         )
+
+    # def _precompute_closest_wall(self) -> None:
+    #     """Precompute the coords of the closest wall point for each grid cell, for fast lookup during localization."""
+
+    #     # Compute the distance transform of the free space, which gives the distance to the nearest occupied cell (wall).
+    #     # The indices of the nearest wall point can be obtained from the distance transform output.
+    #     free_mask = np.zeros((self.wallpts.shape[0], self.wallpts.shape[1]), dtype=bool)
+    #     free_mask[self.wallpts.row, self.wallpts.col] = True
+    #     dist_transform, indices = sp.ndimage.distance_transform_edt(~free_mask, return_indices=True)
+
+    #     # Convert the indices of the nearest wall points to world coordinates.
+    #     u = indices[1]  # column indices (u)
+    #     v = indices[0]  # row indices (v)
+    #     xs = (u + 0.5) * self.map_res
+    #     ys = (v + 0.5) * self.map_res
+    #     self.nearest_wallpoints = np.column_stack((xs, ys))
+
     
     def cb_map(self, mapmsg: OccupancyGrid) -> None:
-        """/map cb: placeholder for future map processing."""
-        
+        """/map cb: broadcast static map->grid TF, find wall points, publish viz."""
         # Grab the map info.
         width    = mapmsg.info.width
         height   = mapmsg.info.height
         res      = mapmsg.info.resolution
         map2grid = PlanarTransform.fromPose(mapmsg.info.origin)
-        
-        # Print:
-        # (i) What is the size of the provided map in grid elements (pixels)?
-        # (ii) What is the resolution of the map?
-        # (iii) What are the physical dimensions of the map in meters?
-        # (iv) At what pixel coordinates is the map frame located?
-        # origin_x = mapmsg.info.origin.position.x
-        # origin_y = mapmsg.info.origin.position.y
-        # map_width_m = width * res
-        # map_height_m = height * res
-        # self.get_logger().info(
-        #     f"Received map: size={width}x{height} = {width*height} pixels, "
-        #     f"resolution={res} m/pixel, "
-        #     f"dimensions={map_width_m:.2f}x{map_height_m:.2f} m, "
-        #     f"origin=({origin_x:.2f}, {origin_y:.2f}) m")
+        self.map_res = res
 
         # Broadcast the static map2grid transform.
         trans = TransformStamped()
@@ -164,11 +186,61 @@ class LocalizeNode(Node):
         trans.transform       = map2grid.toTransform()
         self.statictfbroadcaster.sendTransform(trans)
 
+        # Wall points: occupied cells adjacent to free space (4-connectivity).
+        # Row-major data -> (height, width). Row v, col u <=> grid (u, v).
+        grid = np.asarray(mapmsg.data, dtype=np.int8).reshape(height, width)
+        occupied = grid > WALL_THRESHOLD
+        free     = grid == 0
+
+        # Vectorized 4-neighbor "has free neighbor" check via shifts.
+        free_nbr = np.zeros_like(free)
+        free_nbr[1:,  :] |= free[:-1, :]   # neighbor above (smaller v)
+        free_nbr[:-1, :] |= free[1:,  :]   # neighbor below
+        free_nbr[:,  1:] |= free[:, :-1]   # neighbor left
+        free_nbr[:, :-1] |= free[:,  1:]   # neighbor right
+
+        walls = occupied & free_nbr
+        self.wallpts = sp.sparse.coo_matrix(walls.astype(np.uint8))
+
+        # Grid-frame coords of wall cell centers: (u+0.5)*res, (v+0.5)*res.
+        u = self.wallpts.col
+        v = self.wallpts.row
+        xs = (u + 0.5) * res
+        ys = (v + 0.5) * res
+        wall_xy = np.column_stack((xs, ys))
+
+        self.pubpoints(wall_xy, ns='walls', frame='grid',
+                       timestamp=mapmsg.header.stamp)
+
         # Report.
         self.get_logger().info(
             "Received %dx%d map at resolution %4.3fm -> %5.3fm x %5.3fm" %
             (width, height, res, res * width, res * height))
         self.get_logger().info("Broadcast the map2grid TF of %s" % map2grid)
+        self.get_logger().info(f"Found {wall_xy.shape[0]} wall points")
+
+    def pubpoints(self, points, ns: str = 'points', frame: str = 'grid',
+                  timestamp=None, color=(0.0, 0.0, 1.0, 1.0),
+                  scale: float = 0.03) -> None:
+        """Pub a list/array of (x,y) points as a POINTS marker."""
+        if timestamp is None:
+            timestamp = self.get_clock().now().to_msg()
+
+        m = Marker()
+        m.header.stamp    = timestamp
+        m.header.frame_id = frame
+        m.ns     = ns
+        m.id     = 0
+        m.action = Marker.ADD
+        m.type   = Marker.POINTS
+        m.pose   = Pose()
+        m.scale  = Vector3(x=scale, y=scale, z=scale)
+        m.color  = ColorRGBA(r=color[0], g=color[1], b=color[2], a=color[3])
+        m.points = [Point(x=float(p[0]), y=float(p[1]), z=0.0) for p in points]
+
+        arr = MarkerArray()
+        arr.markers.append(m)
+        self.pubmarker.publish(arr)
 
 
 def main(args: list[str] | None = None) -> None:

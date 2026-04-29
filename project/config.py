@@ -89,3 +89,7 @@ THETA_DONE         = 0.05   # [rad, ~3 deg] — at-goal heading tol (ALIGN -> DO
 # Lidar corridor (front rect in lidar frame).
 CORRIDOR_HALFWIDTH = 0.15   # [m] — robot halfwidth + margin
 CORRIDOR_STOP_DIST = 0.40   # [m] — stop-margin ahead of bot
+
+# ---- Localization  
+# Occupancy threshold (0..100) above which a cell is considered a wall candidate.
+WALL_THRESHOLD = 50    # %
