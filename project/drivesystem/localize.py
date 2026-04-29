@@ -52,6 +52,8 @@ SCAN_STRIDE = 1
 # TF lookup timeout for odom->lidar at scan timestamp.
 TF_LOOKUP_TIMEOUT_S = 0.1
 
+OUTLIER_DIST_THRESHOLD_M = 0.5  # ignore scan pts whose nearest wall is too far away.
+
 
 class LocalizeNode(Node):
     """Localize: /odom + /scan -> map->odom TF broadcast."""
@@ -133,6 +135,24 @@ class LocalizeNode(Node):
         trans.transform       = self.map2odom.toTransform()
         self.tfbroadcaster.sendTransform(trans)
 
+    def _convert_lidar_to_grid(self, r: np.ndarray, a: np.ndarray, grid2lidar: PlanarTransform) -> tuple[np.ndarray, np.ndarray]:
+        """Convert lidar scan points from polar to grid coordinates."""
+        xL = r * np.cos(a)
+        yL = r * np.sin(a)
+        s, c = grid2lidar.sin(), grid2lidar.cos()
+        xG = grid2lidar.x() + c * xL - s * yL
+        yG = grid2lidar.y() + s * xL + c * yL
+        return xG, yG
+
+    def _get_nearest_wall(self, xG: np.ndarray, yG: np.ndarray) -> np.ndarray:
+        """Get nearest wall (x,y) for each grid point (xG, yG) via pixel lookup."""
+        res  = self.map_res
+        H, W = self.nearest_dist.shape
+        u = np.clip((xG / res).astype(np.int64), 0, W - 1)
+        v = np.clip((yG / res).astype(np.int64), 0, H - 1)
+
+        return self.nearest_walls[v, u], self.nearest_dist[v,u]   # (N, 2) grid-frame xy of nearest wall
+
     def cb_scan(self, msg: LaserScan) -> None:
         """/scan cb (Step 7 a-e): match scan pts to nearest walls, viz, broadcast.
 
@@ -166,23 +186,24 @@ class LocalizeNode(Node):
         idx    = np.arange(0, n_full, SCAN_STRIDE)
         r      = np.asarray(msg.ranges, dtype=np.float64)[idx]
         a      = msg.angle_min + idx * msg.angle_increment
+        # Require points to be in the map's valid range and finite (filter out inf/-inf/nan). This also
         valid  = np.isfinite(r) & (r >= msg.range_min) & (r <= msg.range_max)
         if not valid.any():
             return
         r, a = r[valid], a[valid]
-        xL = r * np.cos(a)
-        yL = r * np.sin(a)
-        s, c = grid2lidar.sin(), grid2lidar.cos()
-        xG = grid2lidar.x() + c * xL - s * yL
-        yG = grid2lidar.y() + s * xL + c * yL
+        xG, yG = self._convert_lidar_to_grid(r, a, grid2lidar)
+
+        # valid = (xG >= 0) & (xG < self.nearest_dist.shape[1] * self.map_res) & \
+        #         (yG >= 0) & (yG < self.nearest_dist.shape[0] * self.map_res)
 
         # (c) Nearest wall per scan pt. Pixel idx (u, v) = floor(x/res), floor(y/res).
-        res  = self.map_res
-        H, W = self.nearest_dist.shape
-        u = np.clip((xG / res).astype(np.int64), 0, W - 1)
-        v = np.clip((yG / res).astype(np.int64), 0, H - 1)
         scan_xy = np.column_stack((xG, yG))
-        wall_xy = self.nearest_walls[v, u]   # (N, 2) grid-frame xy of nearest wall
+        wall_xy, dist_xy = self._get_nearest_wall(xG, yG)   # (N, 2) grid-frame xy of nearest wall
+
+        # Ignore scan pts whose nearest wall is too far away
+        # valid = self.nearest_dist[v, u] <= OUTLIER_DIST_THRESHOLD_M
+        # scan_xy = scan_xy[valid]
+        # wall_xy = wall_xy[valid]
 
         # (d) Pub walls (cached) + scan->wall pairs together so both stay latched.
         pairs_marker = self._make_lines_marker(
