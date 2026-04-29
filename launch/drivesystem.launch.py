@@ -52,6 +52,13 @@ def generate_launch_description():
         output     = 'screen',
         on_exit    = Shutdown())
 
+    node_localize = Node(
+        name       = 'localize',
+        package    = 'project',
+        executable = 'localize',
+        output     = 'screen',
+        on_exit    = Shutdown())
+
     node_robot_state_publisher = Node(
         name       = 'robot_state_publisher',
         package    = 'robot_state_publisher',
@@ -70,6 +77,7 @@ def generate_launch_description():
     return LaunchDescription([
         node_wheelcontrol,
         node_odometry,
+        node_localize,
         node_autodrive,
         node_robot_state_publisher,
         node_rviz,
