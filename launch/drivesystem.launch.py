@@ -21,6 +21,8 @@ from launch             import LaunchDescription
 from launch.actions     import Shutdown
 from launch_ros.actions import Node
 
+LAUNCH_RVIZ = False # Whether to launch rviz (false when offloading)
+
 
 def generate_launch_description():
 
@@ -66,19 +68,23 @@ def generate_launch_description():
         output     = 'screen',
         parameters = [{'robot_description': robot_description}])
 
-    node_rviz = Node(
-        name       = 'rviz',
-        package    = 'rviz2',
-        executable = 'rviz2',
-        output     = 'screen',
-        arguments  = ['-d', rvizcfg],
-        on_exit    = Shutdown())
-
-    return LaunchDescription([
+    nodes = [
         node_wheelcontrol,
         node_odometry,
         node_localize,
         node_autodrive,
-        node_robot_state_publisher,
-        node_rviz,
-    ])
+        node_robot_state_publisher
+    ]
+
+    if LAUNCH_RVIZ:
+
+        node_rviz = Node(
+            name       = 'rviz',
+            package    = 'rviz2',
+            executable = 'rviz2',
+            output     = 'screen',
+            arguments  = ['-d', rvizcfg],
+            on_exit    = Shutdown())
+        nodes.append(node_rviz)
+
+    return LaunchDescription(nodes)

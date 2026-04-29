@@ -17,7 +17,6 @@ The /odom and /scan subscribers are organized into callback groups:
   - slowgroup (MutuallyExclusive): /scan (sparse, allow separate thread)
 """
 import traceback
-from math import sin, cos
 
 import rclpy
 import tf2_ros
@@ -42,7 +41,7 @@ class LocalizeNode(Node):
         super().__init__(name)
 
         # Map-to-odom transform. TODO: adjust over time.
-        self.map2odom = PlanarTransform()  # identity by default
+        self.map2odom = PlanarTransform.unity()
 
         # Callback groups: fast for /odom; slow for /scan.
         fastgroup = MutuallyExclusiveCallbackGroup()
@@ -71,42 +70,16 @@ class LocalizeNode(Node):
         self.destroy_node()
 
     def cb_odom(self, msg: Odometry) -> None:
-        """/odom cb: extract pose (for now, just logging/placeholder)."""
-        # Extract pose from odometry message.
-        pose = msg.pose.pose
-        x = pose.position.x
-        y = pose.position.y
-        theta = 2.0 * (
-            __import__('math').atan2(pose.orientation.z, pose.orientation.w)
-        )
-
-        # For now, we just receive the odometry. Later, we might use it
-        # to update map2odom based on scan matching or other localization methods.
-        # Currently the map->odom transform is constant (identity).
+        """/odom cb: stub for now (pose republish lands here in Step 9)."""
+        pass
 
     def cb_scan(self, msg: LaserScan) -> None:
-        """/scan cb: broadcast map->odom transform using the scan timestamp."""
-        # Create a TransformStamped message for map -> odom.
+        """/scan cb: broadcast map->odom TF, reusing the scan timestamp."""
         trans = TransformStamped()
-        trans.header.stamp = msg.header.stamp  # Use scan timestamp
+        trans.header.stamp    = msg.header.stamp
         trans.header.frame_id = 'map'
-        trans.child_frame_id = 'odom'
-
-        # Convert the PlanarTransform to a ROS Transform message.
-        # For now, map2odom is identity, so translation is (0, 0, 0) and rotation is 0.
-        x, y, theta = self.map2odom.x(), self.map2odom.y(), self.map2odom.theta()
-
-        trans.transform.translation.x = float(x)
-        trans.transform.translation.y = float(y)
-        trans.transform.translation.z = 0.0
-
-        # Convert theta to quaternion (same pattern as in odometry.py).
-        trans.transform.rotation.x = 0.0
-        trans.transform.rotation.y = 0.0
-        trans.transform.rotation.z = sin(0.5 * theta)
-        trans.transform.rotation.w = cos(0.5 * theta)
-
-        # Broadcast the transform.
+        trans.child_frame_id  = 'odom'
+        trans.transform       = self.map2odom.toTransform()
         self.tfbroadcaster.sendTransform(trans)
 
 
