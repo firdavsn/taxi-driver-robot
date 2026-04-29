@@ -31,6 +31,37 @@ def generate_launch_description():
         arguments  = ['-d', rvizcfg],
         on_exit    = Shutdown())
 
+    
+    ####### Map Server and Lifecycle Manager #############################
+
+    mapfile = os.path.join(pkgdir('shared169'), 'maps/churchsideroom.yaml')
+
+    # The map server publishes an existing map.  It is part of the
+    # navigation stack, which requires a lifecycle manager to start.
+    node_map_server = Node(
+        name       = 'map_server',
+        package    = 'nav2_map_server',
+        executable = 'map_server',
+        output     = 'screen',
+        parameters = [{'yaml_filename': mapfile},
+                      {'topic_name':    "map"},
+                      {'frame_id':      "map"}])
+
+    # The Lifecycle manager allows for a smooth bring-up and shutdown
+    # of many components, in this case just the map server.
+    node_lifecycle = Node(
+        name       = 'lifecycle_manager_localization',
+        package    = 'nav2_lifecycle_manager',
+        executable = 'lifecycle_manager',
+        output     = 'screen',
+        parameters = [{'autostart':    True},
+                      {'node_names':   ['map_server']}])
+    
+    ###############################################################
+
+
     return LaunchDescription([
         node_rviz,
+        node_map_server,
+        node_lifecycle
     ])
