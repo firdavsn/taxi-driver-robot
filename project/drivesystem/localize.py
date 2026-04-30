@@ -48,18 +48,12 @@ from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
 
-from project.config import WALL_THRESHOLD
+from project.config import WALL_THRESHOLD, OUTLIER_DIST_THRESHOLD_M, T_LOCALIZE, SCAN_STRIDE
 
 
-# Step 7: process every Nth scan point (decimation knob; (f) in goals5.pdf 7).
-SCAN_STRIDE = 1
+
 # TF lookup timeout for odom->lidar at scan timestamp.
-TF_LOOKUP_TIMEOUT_S = 0.1
-# Outlier reject (Localization.pdf 1.4): drop scan pts whose nearest wall is
-# farther than this. goals5.pdf 8(e) suggests 0.5..1.0 m.
-OUTLIER_DIST_THRESHOLD_M = 0.5
-
-UPDATE_FRACTION = 0.5 # Exponential moving average fraction for map2odom updates
+TF_LOOKUP_TIMEOUT_S = 0.2
 
 
 class LocalizeNode(Node):
@@ -89,6 +83,8 @@ class LocalizeNode(Node):
         # Initialize linear and angular velocities
         self.v = 0
         self.w = 0
+
+        self.lidar_scan_t = 0 # The time of the previous lidar scan, used to compute dt for the localization update
 
         # Callback groups: fast for /odom; slow for /scan & /initialpose.
         fastgroup = MutuallyExclusiveCallbackGroup()
@@ -147,52 +143,17 @@ class LocalizeNode(Node):
         self.w = msg.twist.twist.angular.z
         self.pubpose.publish(pose_estimate)
 
-    def _form_localize_J(self, p: np.ndarray, r: np.ndarray, a: np.ndarray) -> np.ndarray:
-        """
-        Form the Jacobian matrix J for the localization optimization problem.
-
-        Each row of J corresponds to:
-
-        (px - rx, py - ry, rxpy - rypx) / ||p - r||, 
-        where (px, py) are the wall points and (rx, ry) are the scan points.
-        """
-        # return -np.eye(2 * num_pts)
-        num_pts = r.shape[0]
-        J = np.zeros((num_pts, 3))
-        J[:, 0] = (p[:, 0] - r[:, 0]) / a
-        J[:, 1] = (p[:, 1] - r[:, 1]) / a
-        J[:, 2] = (r[:, 0] * p[:, 1] - r[:, 1] * p[:, 0]) / a
-        return J
-
-    def _compute_localization_delta(
-        self, scan_good: np.ndarray, wall_good: np.ndarray, weighted: bool = True) -> None:
-        """
-        Compute delta shift for map->odom from good scan-wall pairs; broadcast.
-        
-        """
-        if scan_good.shape[0] == 0:
-            return
-        
-        p = wall_good
-        r = scan_good
-        
-        # e = a-J*delta
-        # a = vstack of norms of wall_good - scan_good
-        a = np.linalg.norm(p - r, axis=1)
-        J = self._form_localize_J(p, r, a)
-        
-        if weighted:
-            D = np.diag(a)
-            return np.linalg.pinv(D @ J) @ (D @ a)
-        else:
-            return np.linalg.pinv(J) @ a
 
     def cb_scan(self, msg: LaserScan) -> None:
         """/scan cb (Step 7 a-e): match scan pts to walls, viz, broadcast."""
         # (e) Always broadcast — even if pairing fails.
-        self._broadcast_map2odom(msg.header.stamp)
+        # self._broadcast_map2odom(msg.header.stamp)
+        current_time_s = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
+        dt = current_time_s - self.lidar_scan_t
+        self.lidar_scan_t = current_time_s
 
         if not self._map_ready():
+            self._broadcast_map2odom(msg.header.stamp)  # keep broadcasting even if not ready
             return
 
         # (a) grid -> lidar, using TF at the scan timestamp.
@@ -215,9 +176,10 @@ class LocalizeNode(Node):
         # Compute delta shift for map->odom
         delta = self._compute_localization_delta(scan_good, wall_good, msg.header.stamp)
         
-        # Scale the transform by UPDATE_FRACTION
+        # Scale the transform by an update fraction = dt/T_LOCALIZE
         full_delta_transform = PlanarTransform.basic(delta[0], delta[1], delta[2])
-        delta_step = full_delta_transform.scale(UPDATE_FRACTION)
+        update_fraction = min(1.0, dt / T_LOCALIZE)  # Cap at 1.0 to avoid overshooting
+        delta_step = full_delta_transform.scale(update_fraction)
 
         # Update the map2odom by prepending the small step
         self.map2odom = delta_step * self.map2odom
@@ -285,6 +247,47 @@ class LocalizeNode(Node):
             f"Found {wall_xy.shape[0]} wall points; "
             f"nearest-wall lookup ready (max dist {self.nearest_dist.max():.2f} m)"
         )
+    # ---- Localizaation helpers -------------------------------------------------------
+
+    def _form_localize_J(self, p: np.ndarray, r: np.ndarray, a: np.ndarray) -> np.ndarray:
+        """
+        Form the Jacobian matrix J for the localization optimization problem.
+
+        Each row of J corresponds to:
+
+        (px - rx, py - ry, rxpy - rypx) / ||p - r||, 
+        where (px, py) are the wall points and (rx, ry) are the scan points.
+        """
+        # return -np.eye(2 * num_pts)
+        num_pts = r.shape[0]
+        J = np.zeros((num_pts, 3))
+        J[:, 0] = (p[:, 0] - r[:, 0]) / a
+        J[:, 1] = (p[:, 1] - r[:, 1]) / a
+        J[:, 2] = (r[:, 0] * p[:, 1] - r[:, 1] * p[:, 0]) / a
+        return J
+
+    def _compute_localization_delta(
+        self, scan_good: np.ndarray, wall_good: np.ndarray, weighted: bool = True) -> None:
+        """
+        Compute delta shift for map->odom from good scan-wall pairs; broadcast.
+        
+        """
+        if scan_good.shape[0] == 0:
+            return np.array([0.0, 0.0, 0.0])  # No good pairs; no shift
+        
+        p = wall_good
+        r = scan_good
+        
+        # e = a-J*delta
+        # a = vstack of norms of wall_good - scan_good
+        a = np.linalg.norm(p - r, axis=1)
+        J = self._form_localize_J(p, r, a)
+        
+        if weighted:
+            D = np.diag(a)
+            return np.linalg.pinv(D @ J) @ (D @ a)
+        else:
+            return np.linalg.pinv(J) @ a
 
     # ---- TF / state helpers --------------------------------------------------
 
