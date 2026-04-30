@@ -119,8 +119,8 @@ class LocalizeNode(Node):
         # MarkerArray pub for debug viz (walls + scan-wall pairs).
         self.pubmarker = self.create_publisher(
             MarkerArray, '/visualization_marker_array', qos_profile)
-        # self.pubpose = self.create_publisher(
-        #     PoseStamped, '/pose_estimate', 1)
+        self.pubpose = self.create_publisher(
+            PoseStamped, '/pose_estimate', 1)
 
         # TF listener (own thread) — used for odom->base & odom->lidar lookups.
         self.tfBuffer = tf2_ros.Buffer()
@@ -138,11 +138,11 @@ class LocalizeNode(Node):
     def cb_odom(self, msg: Odometry) -> None:
         """/odom cb: stub for now (pose republish lands here in Step 9)."""
         # For Step 9: republish the current pose estimate as a PoseStamped.
-        return
         pose_estimate = PoseStamped()
         pose_estimate.header.stamp    = msg.header.stamp
         pose_estimate.header.frame_id = 'map'
         pose_estimate.pose            = self.map2odom * PlanarTransform.fromPose(msg.pose.pose)
+        pose_estimate.pose = pose_estimate.pose.toPose()
         self.v = msg.twist.twist.linear.x
         self.w = msg.twist.twist.angular.z
         self.pubpose.publish(pose_estimate)
@@ -165,7 +165,7 @@ class LocalizeNode(Node):
         return J
 
     def _compute_localization_delta(
-        self, scan_good: np.ndarray, wall_good: np.ndarray, weighted: bool = False) -> None:
+        self, scan_good: np.ndarray, wall_good: np.ndarray, weighted: bool = True) -> None:
         """
         Compute delta shift for map->odom from good scan-wall pairs; broadcast.
         
@@ -180,8 +180,6 @@ class LocalizeNode(Node):
         # a = vstack of norms of wall_good - scan_good
         a = np.linalg.norm(p - r, axis=1)
         J = self._form_localize_J(p, r, a)
-        
-        self.get_logger().info(f"a.shape = {a.shape}")
         
         if weighted:
             D = np.diag(a)
