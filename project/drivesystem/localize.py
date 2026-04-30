@@ -39,7 +39,7 @@ from rclpy.executors            import MultiThreadedExecutor
 from rclpy.callback_groups      import MutuallyExclusiveCallbackGroup
 from rclpy.qos                  import QoSProfile, DurabilityPolicy
 
-from geometry_msgs.msg          import (TransformStamped, PoseWithCovarianceStamped,
+from geometry_msgs.msg          import (TransformStamped, PoseWithCovarianceStamped, PoseStamped,
                                         Point, Vector3, Pose)
 from nav_msgs.msg               import Odometry, OccupancyGrid
 from sensor_msgs.msg            import LaserScan
@@ -51,13 +51,15 @@ from shared169.planartransform  import PlanarTransform
 from project.config import WALL_THRESHOLD
 
 
-# Step 7: process every Nth scan point (decimation knob; (f) in goals5.pdf §7).
+# Step 7: process every Nth scan point (decimation knob; (f) in goals5.pdf 7).
 SCAN_STRIDE = 1
 # TF lookup timeout for odom->lidar at scan timestamp.
 TF_LOOKUP_TIMEOUT_S = 0.1
-# Outlier reject (Localization.pdf §1.4): drop scan pts whose nearest wall is
-# farther than this. goals5.pdf §8(e) suggests 0.5..1.0 m.
+# Outlier reject (Localization.pdf 1.4): drop scan pts whose nearest wall is
+# farther than this. goals5.pdf 8(e) suggests 0.5..1.0 m.
 OUTLIER_DIST_THRESHOLD_M = 0.5
+
+UPDATE_FRACTION = 0.5 # Exponential moving average fraction for map2odom updates
 
 
 class LocalizeNode(Node):
@@ -84,6 +86,10 @@ class LocalizeNode(Node):
         self.map2grid: PlanarTransform | None = None
         self._walls_marker: Marker | None = None
 
+        # Initialize linear and angular velocities
+        self.v = 0
+        self.w = 0
+
         # Callback groups: fast for /odom; slow for /scan & /initialpose.
         fastgroup = MutuallyExclusiveCallbackGroup()
         slowgroup = MutuallyExclusiveCallbackGroup()
@@ -109,9 +115,12 @@ class LocalizeNode(Node):
         self.create_subscription(
             OccupancyGrid, 'map', self.cb_map, qos_profile)
 
+        # Publisher
         # MarkerArray pub for debug viz (walls + scan-wall pairs).
         self.pubmarker = self.create_publisher(
             MarkerArray, '/visualization_marker_array', qos_profile)
+        # self.pubpose = self.create_publisher(
+        #     PoseStamped, '/pose_estimate', 1)
 
         # TF listener (own thread) — used for odom->base & odom->lidar lookups.
         self.tfBuffer = tf2_ros.Buffer()
@@ -128,7 +137,57 @@ class LocalizeNode(Node):
 
     def cb_odom(self, msg: Odometry) -> None:
         """/odom cb: stub for now (pose republish lands here in Step 9)."""
-        pass
+        # For Step 9: republish the current pose estimate as a PoseStamped.
+        return
+        pose_estimate = PoseStamped()
+        pose_estimate.header.stamp    = msg.header.stamp
+        pose_estimate.header.frame_id = 'map'
+        pose_estimate.pose            = self.map2odom * PlanarTransform.fromPose(msg.pose.pose)
+        self.v = msg.twist.twist.linear.x
+        self.w = msg.twist.twist.angular.z
+        self.pubpose.publish(pose_estimate)
+
+    def _form_localize_J(self, p: np.ndarray, r: np.ndarray, a: np.ndarray) -> np.ndarray:
+        """
+        Form the Jacobian matrix J for the localization optimization problem.
+
+        Each row of J corresponds to:
+
+        (px - rx, py - ry, rxpy - rypx) / ||p - r||, 
+        where (px, py) are the wall points and (rx, ry) are the scan points.
+        """
+        # return -np.eye(2 * num_pts)
+        num_pts = r.shape[0]
+        J = np.zeros((num_pts, 3))
+        J[:, 0] = (p[:, 0] - r[:, 0]) / a
+        J[:, 1] = (p[:, 1] - r[:, 1]) / a
+        J[:, 2] = (r[:, 0] * p[:, 1] - r[:, 1] * p[:, 0]) / a
+        return J
+
+    def _compute_localization_delta(
+        self, scan_good: np.ndarray, wall_good: np.ndarray, weighted: bool = False) -> None:
+        """
+        Compute delta shift for map->odom from good scan-wall pairs; broadcast.
+        
+        """
+        if scan_good.shape[0] == 0:
+            return
+        
+        p = wall_good
+        r = scan_good
+        
+        # e = a-J*delta
+        # a = vstack of norms of wall_good - scan_good
+        a = np.linalg.norm(p - r, axis=1)
+        J = self._form_localize_J(p, r, a)
+        
+        self.get_logger().info(f"a.shape = {a.shape}")
+        
+        if weighted:
+            D = np.diag(a)
+            return np.linalg.pinv(D @ J) @ (D @ a)
+        else:
+            return np.linalg.pinv(J) @ a
 
     def cb_scan(self, msg: LaserScan) -> None:
         """/scan cb (Step 7 a-e): match scan pts to walls, viz, broadcast."""
@@ -149,11 +208,24 @@ class LocalizeNode(Node):
         if scan_xy is None:
             return
 
-        # (c) Pair w/ nearest wall + outlier split (Localization.pdf §1.4).
-        good_s, good_w, bad_s, bad_w = self._pair_with_walls(scan_xy)
+        # (c) Pair w/ nearest wall + outlier split (Localization.pdf 1.4).
+        scan_good, wall_good, scan_bad, wall_bad = self._pair_with_walls(scan_xy)
 
         # (d) Walls + green good pairs + red outliers, single MarkerArray.
-        self._publish_scan_viz(good_s, good_w, bad_s, bad_w, msg.header.stamp)
+        self._publish_scan_viz(scan_good, wall_good, scan_bad, wall_bad, msg.header.stamp)
+
+        # Compute delta shift for map->odom
+        delta = self._compute_localization_delta(scan_good, wall_good, msg.header.stamp)
+        
+        # Scale the transform by UPDATE_FRACTION
+        full_delta_transform = PlanarTransform.basic(delta[0], delta[1], delta[2])
+        delta_step = full_delta_transform.scale(UPDATE_FRACTION)
+
+        # Update the map2odom by prepending the small step
+        self.map2odom = delta_step * self.map2odom
+
+        # Broadcast with the timestamp from the scan message
+        self._broadcast_map2odom(msg.header.stamp)
 
     def cb_initialpose(self, msg: PoseWithCovarianceStamped) -> None:
         """/initialpose cb: reset map2odom so base in map matches the desired pose.
@@ -312,7 +384,7 @@ class LocalizeNode(Node):
             1. wall distance > threshold.
             2. scan pt outside the grid 
 
-        Returns: (good_scan, good_wall, bad_scan, bad_wall) — each (M, 2).
+        Returns: (scan_goodcan, wall_goodall, scan_badcan, wall_badall) — each (M, 2).
         """
         wall_xy, dists = self._lookup_nearest_walls(scan_xy)
 
@@ -385,19 +457,19 @@ class LocalizeNode(Node):
 
     # ---- Marker / publish helpers --------------------------------------------
 
-    def _publish_scan_viz(self, good_s: np.ndarray, good_w: np.ndarray,
-                          bad_s: np.ndarray, bad_w: np.ndarray,
+    def _publish_scan_viz(self, scan_good: np.ndarray, wall_good: np.ndarray,
+                          scan_bad: np.ndarray, wall_bad: np.ndarray,
                           timestamp) -> None:
         """Walls + green good pairs + red outliers, all in one MarkerArray."""
         markers: list[Marker] = [self._walls_marker]
-        if good_s.shape[0] > 0:
+        if scan_good.shape[0] > 0:
             markers.append(self._make_lines_marker(
-                good_s, good_w, ns='scan_wall_pairs', frame='grid',
+                scan_good, wall_good, ns='scan_wall_pairs', frame='grid',
                 timestamp=timestamp,
                 color=(0.0, 1.0, 0.0, 0.8), scale=0.01))
-        if bad_s.shape[0] > 0:
+        if scan_bad.shape[0] > 0:
             markers.append(self._make_lines_marker(
-                bad_s, bad_w, ns='scan_wall_outliers', frame='grid',
+                scan_bad, wall_bad, ns='scan_wall_outliers', frame='grid',
                 timestamp=timestamp,
                 color=(1.0, 0.0, 0.0, 0.6), scale=0.01))
         self._publish_markers(markers)
