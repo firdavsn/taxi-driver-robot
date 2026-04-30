@@ -48,7 +48,8 @@ from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
 
-from project.config import WALL_THRESHOLD, OUTLIER_DIST_THRESHOLD_M, T_LOCALIZE, SCAN_STRIDE
+from project.config import WALL_THRESHOLD, OUTLIER_DIST_THRESHOLD_M, T_LOCALIZE, SCAN_STRIDE, \
+    DAMPEN_LOCALIZATION_WHEN_SPINNING, WEIGHTED_SCAN
 
 
 
@@ -149,7 +150,7 @@ class LocalizeNode(Node):
         # (e) Always broadcast — even if pairing fails.
         # self._broadcast_map2odom(msg.header.stamp)
         current_time_s = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
-        dt = current_time_s - self.lidar_scan_t
+        dt = current_time_s - self.lidar_scan_t # dt ~ 0.13s typically
         self.lidar_scan_t = current_time_s
 
         if not self._map_ready():
@@ -174,11 +175,17 @@ class LocalizeNode(Node):
         self._publish_scan_viz(scan_good, wall_good, scan_bad, wall_bad, msg.header.stamp)
 
         # Compute delta shift for map->odom
-        delta = self._compute_localization_delta(scan_good, wall_good, msg.header.stamp)
+        delta = self._compute_localization_delta(scan_good, wall_good, weighted_scan=WEIGHTED_SCAN)
         
         # Scale the transform by an update fraction = dt/T_LOCALIZE
         full_delta_transform = PlanarTransform.basic(delta[0], delta[1], delta[2])
-        update_fraction = min(1.0, dt / T_LOCALIZE)  # Cap at 1.0 to avoid overshooting
+
+        t_localize = T_LOCALIZE
+        if DAMPEN_LOCALIZATION_WHEN_SPINNING:
+            # As w increases, dampen the update fraction
+            t_localize = T_LOCALIZE * (1 + abs(self.w))  # Increase time constant with angular velocity
+        update_fraction = min(1.0, dt / t_localize)  # Cap at 1.0 to avoid overshooting
+
         delta_step = full_delta_transform.scale(update_fraction)
 
         # Update the map2odom by prepending the small step
@@ -186,6 +193,7 @@ class LocalizeNode(Node):
 
         # Broadcast with the timestamp from the scan message
         self._broadcast_map2odom(msg.header.stamp)
+        # self.get_logger().info(f"dt: {dt}")
 
     def cb_initialpose(self, msg: PoseWithCovarianceStamped) -> None:
         """/initialpose cb: reset map2odom so base in map matches the desired pose.
@@ -267,7 +275,7 @@ class LocalizeNode(Node):
         return J
 
     def _compute_localization_delta(
-        self, scan_good: np.ndarray, wall_good: np.ndarray, weighted: bool = True) -> None:
+        self, scan_good: np.ndarray, wall_good: np.ndarray, weighted_scan: bool = True) -> None:
         """
         Compute delta shift for map->odom from good scan-wall pairs; broadcast.
         
@@ -283,7 +291,7 @@ class LocalizeNode(Node):
         a = np.linalg.norm(p - r, axis=1)
         J = self._form_localize_J(p, r, a)
         
-        if weighted:
+        if weighted_scan:
             D = np.diag(a)
             return np.linalg.pinv(D @ J) @ (D @ a)
         else:
