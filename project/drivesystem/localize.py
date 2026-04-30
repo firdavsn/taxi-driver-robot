@@ -307,13 +307,30 @@ class LocalizeNode(Node):
                                     np.ndarray, np.ndarray]:
         """Find nearest wall per scan pt; split into matched vs outliers.
 
-        Outlier criterion (Localization.pdf §1.4): wall distance > threshold.
+        Determines outliers
+        Outlier criterion: 
+            1. wall distance > threshold.
+            2. scan pt outside the grid 
 
         Returns: (good_scan, good_wall, bad_scan, bad_wall) — each (M, 2).
         """
         wall_xy, dists = self._lookup_nearest_walls(scan_xy)
-        good = dists <= OUTLIER_DIST_THRESHOLD_M
+
+        # Outliers = scan pts whose nearest wall is too far away, or out of the grid
+        # 1. Check distance threshold
+        in_threshold = dists <= OUTLIER_DIST_THRESHOLD_M
+
+        # 2. Check grid boundaries
+        max_x = self.nearest_dist.shape[1] * self.map_res
+        max_y = self.nearest_dist.shape[0] * self.map_res
+
+        in_bounds = (scan_xy[:, 0] >= 0.0) & (scan_xy[:, 0] <= max_x) & \
+                    (scan_xy[:, 1] >= 0.0) & (scan_xy[:, 1] <= max_y)
+
+        # 3. Combine
+        good = in_threshold & in_bounds
         bad  = ~good
+        
         return scan_xy[good], wall_xy[good], scan_xy[bad], wall_xy[bad]
 
     # ---- Map helpers ---------------------------------------------------------
