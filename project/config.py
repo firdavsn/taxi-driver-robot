@@ -89,3 +89,13 @@ THETA_DONE         = 0.05   # [rad, ~3 deg] — at-goal heading tol (ALIGN -> DO
 # Lidar corridor (front rect in lidar frame).
 CORRIDOR_HALFWIDTH = 0.15   # [m] — robot halfwidth + margin
 CORRIDOR_STOP_DIST = 0.40   # [m] — stop-margin ahead of bot
+
+# ---- Localization -----------------------------------------------
+# Occupancy threshold (0..100) above which a cell is considered a wall candidate.
+WALL_THRESHOLD = 50    # %
+OUTLIER_DIST_THRESHOLD_M = 0.3 # Outlier rejection distance threshold (m)
+# The higher the T_LOCALIZE, the more smoothing (less aggressive updates) in the map2odom during localization.
+T_LOCALIZE = 1 # Localization time constant to smooth map2odom updates (s) -- # dt ~ 0.13s typically
+SCAN_STRIDE = 5 # Process every Nth scan point (decimation knob; (f) in goals5.pdf 7)
+WEIGHTED_SCAN = True # If True, weight scan points in the localization optimization by their distance to the robot
+DAMPEN_LOCALIZATION_WHEN_SPINNING = True # If True, increase T_LOCALIZE when angular velocity is high to dampen updates
