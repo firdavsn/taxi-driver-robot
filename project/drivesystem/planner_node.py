@@ -100,7 +100,7 @@ class PlannerNode(RclpyNode):
         self.create_subscription(
             OccupancyGrid, 'map', self.cb_map, latched_qos)
         self.create_subscription(
-            PoseStamped, 'pose', self.cb_pose, 10)
+            PoseStamped, 'pose_estimate', self.cb_pose, 10)
         self.create_subscription(
             PoseStamped, 'planner_goal_pose', self.cb_goal, 10)
         self.create_subscription(
@@ -133,7 +133,7 @@ class PlannerNode(RclpyNode):
             occupied=occupied, resolution=info.resolution,
             origin_xy=origin, clearance_m=PLANNER_CLEARANCE_M,
         )
-        self.planner = Planner(self.world, self.cfg)
+        self.planner = Planner(self.world, self.get_logger(), self.cfg)
         self.get_logger().info(
             f"Map loaded: {W}x{H} @ {info.resolution:.4f} m/cell, "
             f"origin=({origin[0]:.2f}, {origin[1]:.2f}); planner ready")
@@ -154,19 +154,11 @@ class PlannerNode(RclpyNode):
             self.get_logger().warn(
                 "initialpose received before /map; cannot check free space")
             return
-        frame = msg.header.frame_id
-        if not frame:
-            self.get_logger().warn("Initial pose has empty frame_id -- dropping")
+        base_in_map   = self._to_map(msg.pose, frame=msg.header.frame_id)
+        if base_in_map is None:
+            self.get_logger().warn(
+                "Initial pose received but TF failed; cannot check if free")
             return
-
-        try:
-            map_from_frame = PlanarTransform.fromTransform(
-                self.tfBuffer.lookup_transform('map',  frame,  Time()).transform)
-        except TransformException as ex:
-            self.get_logger().warn(f"Initial pose TF unavailable: {ex}")
-            return
-
-        base_in_map   = map_from_frame * PlanarTransform.fromPose(msg.pose.pose)
         x, y = base_in_map.x(), base_in_map.y()
         is_free = self.world.is_free(x, y)
         self.get_logger().info(
@@ -187,20 +179,17 @@ class PlannerNode(RclpyNode):
 
         goal_pt = self._to_map(msg)
         if goal_pt is None:
+            self.get_logger().warn(
+                "Goal received but TF failed; cannot plan")
             return
 
         start_node = PNode(self.start_pt.x(), self.start_pt.y(),
                            self.start_pt.theta())
         goal_node  = PNode(goal_pt.x(), goal_pt.y(), goal_pt.theta())
 
-        self.get_logger().info(
-            f"Plan {self.algorithm!r} "
-            f"({start_node.x:.2f},{start_node.y:.2f},{start_node.theta:+.2f}) "
-            f"-> ({goal_node.x:.2f},{goal_node.y:.2f},{goal_node.theta:+.2f})")
-
         try:
             path = self.planner.plan(start_node, goal_node,
-                                     algorithm=self.algorithm)
+                                    algorithm=self.algorithm)
         except Exception as ex:
             self.get_logger().error(f"Planner crashed: {ex}")
             traceback.print_exc()
@@ -219,14 +208,15 @@ class PlannerNode(RclpyNode):
 
     # ---- Helpers -------------------------------------------------------
 
-    def _to_map(self, msg: PoseStamped) -> PlanarTransform | None:
+    def _to_map(self, msg: PoseStamped, frame: str = None) -> PlanarTransform | None:
         """Convert a PoseStamped to PlanarTransform in 'map' frame.
 
         Returns None on TF failure (logs a warn).
         """
-        frame = msg.header.frame_id
         if not frame:
-            self.get_logger().warn("Goal has empty frame_id -- dropping")
+            frame = msg.header.frame_id
+        if not frame:
+            self.get_logger().warn("Pose has empty frame_id -- dropping")
             return None
         if frame == 'map':
             return PlanarTransform.fromPose(msg.pose)
@@ -235,7 +225,7 @@ class PlannerNode(RclpyNode):
                 'map', frame, Time())
         except TransformException as ex:
             self.get_logger().warn(
-                f"Goal frame {frame!r} -> 'map' TF unavailable: {ex}")
+                f"Pose frame {frame!r} -> 'map' TF unavailable: {ex}")
             return None
         map_from_frame = PlanarTransform.fromTransform(tf.transform)
         return map_from_frame * PlanarTransform.fromPose(msg.pose)

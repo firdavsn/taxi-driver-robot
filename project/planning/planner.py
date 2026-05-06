@@ -115,8 +115,9 @@ class Planner:
     """
     ALGORITHMS = ("astar", "prm", "rrt", "dualtree")
 
-    def __init__(self, world: World, cfg: PlannerConfig | None = None) -> None:
+    def __init__(self, world: World, logger: rclpy.logging.Logging, cfg: PlannerConfig | None = None) -> None:
         self.world = world
+        self.logger = logger
         self.cfg = cfg or PlannerConfig()
         self._rng = random.Random(self.cfg.seed)
         self._npr = np.random.default_rng(self.cfg.seed)
@@ -149,6 +150,17 @@ class Planner:
     def plan(self, start: Node, goal: Node, algorithm: str = "rrt"
              ) -> list[Node] | None:
         """Dispatch by algorithm name. Returns waypoint list or None."""
+        # First check if they connect directly for debugging + PRM/shortcutting.
+        if self._connects_line(start, goal):
+            self.logger.info(
+                f"Start and goal directly connect; returning straight path")
+            return [start, goal]
+        
+        self.logger.info(
+            f"Start & Goal do not connect; planning {algorithm!r} "
+            f"({start.x:.2f},{start.y:.2f},{start.theta:+.2f}) "
+            f"-> ({goal.x:.2f},{goal.y:.2f},{goal.theta:+.2f})"
+        )
         if algorithm not in self.ALGORITHMS:
             raise ValueError(f"unknown algorithm {algorithm!r}; "
                              f"pick from {self.ALGORITHMS}")
