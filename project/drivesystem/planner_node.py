@@ -34,9 +34,12 @@ from rclpy.node                   import Node as RclpyNode
 from rclpy.time                   import Time
 from rclpy.qos                    import QoSProfile, DurabilityPolicy
 
-from geometry_msgs.msg            import (PoseStamped, PoseWithCovarianceStamped,
-                                          Quaternion)
+from geometry_msgs.msg            import (Point, Pose, PoseStamped,
+                                          PoseWithCovarianceStamped,
+                                          Quaternion, Vector3)
 from nav_msgs.msg                 import OccupancyGrid, Path
+from std_msgs.msg                 import ColorRGBA
+from visualization_msgs.msg       import Marker, MarkerArray
 
 from shared169.planartransform    import PlanarTransform
 
@@ -93,6 +96,8 @@ class PlannerNode(RclpyNode):
 
         # Pubs.
         self.pubpath = self.create_publisher(Path, 'path', 1)
+        self.pubmarker = self.create_publisher(
+            MarkerArray, '/path_markers', 1)
 
         # Subs. /map is latched: TRANSIENT_LOCAL so we get the cached msg.
         latched_qos = QoSProfile(
@@ -258,6 +263,37 @@ class PlannerNode(RclpyNode):
                 z=sin(0.5 * n.theta), w=cos(0.5 * n.theta))
             msg.poses.append(ps)
         self.pubpath.publish(msg)
+        self._publish_path_markers(path, stamp)
+
+    def _publish_path_markers(self, path: list[PNode], stamp) -> None:
+        """Publish path as a line strip + waypoint points in 'map' frame."""
+        pts = [Point(x=n.x, y=n.y, z=0.0) for n in path]
+
+        line = Marker()
+        line.header.stamp = stamp
+        line.header.frame_id = 'map'
+        line.ns = 'planner_path'
+        line.id = 0
+        line.action = Marker.ADD
+        line.type = Marker.LINE_STRIP
+        line.pose = Pose()
+        line.scale = Vector3(x=0.03, y=0.0, z=0.0)
+        line.color = ColorRGBA(r=0.0, g=1.0, b=0.0, a=1.0)
+        line.points = pts
+
+        points = Marker()
+        points.header.stamp = stamp
+        points.header.frame_id = 'map'
+        points.ns = 'planner_path'
+        points.id = 1
+        points.action = Marker.ADD
+        points.type = Marker.POINTS
+        points.pose = Pose()
+        points.scale = Vector3(x=0.06, y=0.06, z=0.0)
+        points.color = ColorRGBA(r=0.0, g=0.0, b=1.0, a=1.0)
+        points.points = pts
+
+        self.pubmarker.publish(MarkerArray(markers=[line, points]))
 
     def _publish_empty_path(self, stamp) -> None:
         """Empty Path = autodrive halt signal (Goals 6 Sec 7)."""
