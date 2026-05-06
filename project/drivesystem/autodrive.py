@@ -10,6 +10,7 @@ Node:         /autodrive
 Subscribe:    /odom                          nav_msgs/Odometry
               /goal_pose                     geometry_msgs/PoseStamped   (RViz 2D Goal Pose)
               /scan                          sensor_msgs/LaserScan
+              /path                          nav_msgs/Path                 (Sequence of Goal Poses from planner_node)
 Publish:      /cmd_vel                       geometry_msgs/Twist
               /autodrive/corridor_marker     visualization_msgs/MarkerArray  (fwd+rev rects)
               /autodrive/goal_marker         visualization_msgs/Marker       (goal arrow)
@@ -29,6 +30,7 @@ that dir's rect is obstructed (spin always allowed).
 import traceback
 
 from math import pi, atan2, hypot
+from collections import deque
 
 import numpy as np
 
@@ -41,7 +43,7 @@ from rclpy.executors            import MultiThreadedExecutor
 from rclpy.callback_groups      import MutuallyExclusiveCallbackGroup
 
 from geometry_msgs.msg          import Twist, PoseStamped
-from nav_msgs.msg               import Odometry
+from nav_msgs.msg               import Odometry, Path
 from sensor_msgs.msg            import LaserScan
 from visualization_msgs.msg     import Marker, MarkerArray
 
@@ -86,7 +88,7 @@ class AutoDriveNode(Node):
         self.x = 0.0
         self.y = 0.0
         self.theta = 0.0
-        
+
         # Velocities
         self.vx_des = 0.0
         self.wz_des = 0.0
@@ -94,6 +96,12 @@ class AutoDriveNode(Node):
         # Goal (in odom frame) + phase.
         self.goal: PlanarTransform | None = None
         self.phase: str = IDLE
+
+        # Pending waypoints from /path (in their original frame, see self.path_frame).
+        # The next waypoint is popped into self.goal once the current goal's
+        # ALIGN phase completes (see _pop_path / compute_cmd_vel).
+        self.path: deque[PlanarTransform] = deque()
+        self.path_frame: str = 'map'
 
         # Corridor clearance (from /scan). Default True until 1st scan.
         # Dir-aware: fwd rect gates vx>0, rev rect gates vx<0.
@@ -112,13 +120,18 @@ class AutoDriveNode(Node):
         self.subodom = self.create_subscription(
             Odometry, 'odom', self.cb_odom, 10,
             callback_group=fastgroup)
-        self.subgoal = self.create_subscription(
-            PoseStamped, 'goal_pose', self.cb_goal, 10,
+        # /goal_pose (RViz 2D Goal Pose) is currently disabled in favor of
+        # /path from planner_node. Re-enable by uncommenting if you want to
+        # drive directly to a single RViz-clicked pose (clears any path).
+        # self.subgoal = self.create_subscription(
+        #     PoseStamped, 'goal_pose', self.cb_goal, 10,
+        #     callback_group=fastgroup)
+        self.subpath = self.create_subscription(
+            Path, 'path', self.cb_path, 1,
             callback_group=fastgroup)
         self.subscan = self.create_subscription(
             LaserScan, 'scan', self.cb_scan, 1,
             callback_group=slowgroup)
-            
 
         # TF listener (own thread) for goal-frame conversion.
         self.tfBuffer = tf2_ros.Buffer()
@@ -155,7 +168,6 @@ class AutoDriveNode(Node):
             self._set_phase(DRIVE)
             vx = sat(d / T_DRIVE, V_MAX_AUTO)
             wz = self._compute_cmd_w(theta_err)
-            
         return (vx, wz)
 
     def _compute_cmd_always_drive(self, d: float, theta_err: float) -> tuple[float, float]:
@@ -163,7 +175,6 @@ class AutoDriveNode(Node):
         self._set_phase(DRIVE)
         vx = sat(d / T_DRIVE * np.cos(theta_err), V_MAX_AUTO)
         wz = self._compute_cmd_w(theta_err)
-        
         return (vx, wz)
 
     def compute_cmd_vel(self) -> tuple[float, float]:
@@ -193,17 +204,22 @@ class AutoDriveNode(Node):
                 raise ValueError(f"Unknown driving strategy: {DRIVING_STRATEGY}")
 
         else:
-            # At target position -- final heading ALIGN (then DONE hold).
+            # At target position -- final heading ALIGN (then DONE hold,
+            # or advance to the next waypoint if a path is queued).
             theta_err = wrap(self.goal.theta() - self.theta)
             if abs(theta_err) > THETA_DONE:
                 self._set_phase(ALIGN)
                 vx = 0.0
                 wz = self._compute_cmd_w(theta_err)
+            elif self.path:
+                # Heading aligned at this waypoint -- advance to the next.
+                # Hold zero this tick; the new goal takes effect next /odom.
+                self._pop_path()
+                vx, wz = 0.0, 0.0
             else:
                 self._set_phase(DONE)
-                vx = 0.0
-                wz = 0.0
-        
+                vx, wz = 0.0, 0.0
+
         return (vx, wz)
 
     def cb_odom(self, msg: Odometry) -> None:
@@ -229,7 +245,6 @@ class AutoDriveNode(Node):
         cmd.linear.x  = vx
         cmd.angular.z = wz
         self.pubcmd.publish(cmd)
-        
 
     def cb_goal(self, msg: PoseStamped) -> None:
         """/goal_pose cb: stash goal (converted to odom frame via TF)."""
@@ -238,21 +253,14 @@ class AutoDriveNode(Node):
             self.get_logger().warn("Goal has empty frame_id -- dropping")
             return
 
-        if frame == 'odom':
-            self.goal = PlanarTransform.fromPose(msg.pose)
-        else:
-            # Latest transform (time=0) is enough.
-            try:
-                tfmsg = self.tfBuffer.lookup_transform(
-                    'odom', frame, Time())
-            except tf2_ros.TransformException as ex:
-                self.get_logger().warn(
-                    f"Goal frame '{frame}' -> 'odom' TF unavailable: {ex}"
-                )
-                return
-            odom_from_frame = PlanarTransform.fromTransform(tfmsg.transform)
-            goal_in_frame   = PlanarTransform.fromPose(msg.pose)
-            self.goal       = odom_from_frame * goal_in_frame
+        goal = self._conv_to_odom(PlanarTransform.fromPose(msg.pose), frame)
+        if goal is None:
+            self.get_logger().warn("Goal frame -> odom TF unavailable -- dropping goal")
+            return
+        self.goal = goal
+
+        # Clear the path
+        self.path.clear()
 
         self.get_logger().info(
             f"New goal (given in '{frame}', stored in 'odom'): "
@@ -261,6 +269,76 @@ class AutoDriveNode(Node):
         )
 
         self._publish_goal_marker()
+
+    def _conv_to_odom(self, pt: PlanarTransform, frame: str) -> PlanarTransform | None:
+        """Convert a PlanarTransform pt in frame to odom frame via TF.
+
+        Args:
+            pt -- PlanarTransform in the given frame.
+            frame -- The TF frame of the input pt (e.g., 'map').
+        Returns:
+            The input pt converted to odom frame, or None if the TF is unavailable.
+        """
+        if frame == 'odom':
+            return pt
+        try:
+            tfmsg = self.tfBuffer.lookup_transform(
+                'odom', frame, Time())
+        except tf2_ros.TransformException as ex:
+            self.get_logger().warn(
+                f"Path waypoint frame '{frame}' -> 'odom' TF unavailable: {ex}"
+            )
+            return None
+        odom_from_frame = PlanarTransform.fromTransform(tfmsg.transform)
+        return odom_from_frame * pt
+
+    def _pop_path(self) -> None:
+        """Advance to the next waypoint in self.path, if any.
+
+        Pops the next waypoint, converts it from self.path_frame to odom,
+        and stores it as self.goal. If the conversion fails (TF unavailable)
+        the popping is skipped. If the path is
+        empty, clears the goal and enters DONE.
+        """
+        if self.path:
+            wp = self.path.popleft()
+            goal = self._conv_to_odom(wp, self.path_frame)
+            if goal is None:
+                self.get_logger().warn(
+                    f"Waypoint frame '{self.path_frame}' -> 'odom' TF unavailable -- skipping update"
+                )
+                # Maintain goal and phase until next pop attempt
+                self.path.appendleft(wp)  # Put the waypoint back for the next attempt
+                return
+            self.goal = goal
+            self._publish_goal_marker()
+            return
+
+        self.get_logger().info("Path completed -- no more waypoints")
+        self.goal = None
+        self._set_phase(DONE)
+
+    def cb_path(self, msg: Path) -> None:
+        """/path cb: load waypoints from planner_node and start on the first.
+
+        Waypoints are stored in their original frame (msg.header.frame_id)
+        and converted to odom lazily as each one is popped, so a moving
+        map->odom transform is reflected in real time.
+        """
+        if not msg.poses:
+            self.get_logger().warn("Received empty path -- ignoring")
+            return
+
+        frame = msg.header.frame_id or 'map'
+        self.path_frame = frame
+        self.path.clear()
+        for pose_stamped in msg.poses:
+            self.path.append(PlanarTransform.fromPose(pose_stamped.pose))
+
+        self.get_logger().info(
+            f"Received path with {len(self.path)} waypoint(s) in '{frame}'"
+        )
+        self._pop_path()
 
     def cb_scan(self, msg: LaserScan) -> None:
         """/scan cb: update fwd/rev corridor flags; pub active-dir marker.

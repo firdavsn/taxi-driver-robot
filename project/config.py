@@ -74,8 +74,8 @@ GYRO_OFFSET_ALPHA            = 0.001
 #   velocity based on heading error (cosine function); 
 # "rotate_then_drive" is a more discrete strategy that first rotates 
 #   in place until facing the target, then drives straight.
-DRIVING_STRATEGY   = "always_drive_cos_scale"
-# DRIVING_STRATEGY = 'rotate_then_drive'
+# DRIVING_STRATEGY   = "always_drive_cos_scale"
+DRIVING_STRATEGY = 'rotate_then_drive'
 
 # Velocity caps.
 V_MAX_AUTO         = 0.3    # fwd vel cap [m/s]
