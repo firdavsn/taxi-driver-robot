@@ -252,7 +252,7 @@ class WheelControlNode(Node):
         motor to preserve the relative difference. 
         
         Final values are clamped
-        to ±PWM_MAX and stored in self.pwm_des.
+        to +/-PWM_MAX and stored in self.pwm_des.
         """
         raw = [0.0, 0.0]
         for mtr in (LEFT, RIGHT):

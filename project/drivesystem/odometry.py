@@ -84,8 +84,8 @@ class OdometryNode(Node):
     def inv_kin(self, vx: float, wz: float) -> tuple[float, float]:
         """Inv kin: body vel -> wheel vels.
 
-        Args:    vx, wz — body fwd/spin vel [m/s, rad/s].
-        Returns: (lpsi_dot, rpsi_dot) — wheel rates [rad/s].
+        Args: vx, wz -- body fwd/spin vel [m/s, rad/s].
+        Returns: (lpsi_dot, rpsi_dot) -- wheel rates [rad/s].
         """
         lpsi_dot = (vx - wz * d) / R
         rpsi_dot = (vx + wz * d) / R
@@ -98,8 +98,8 @@ class OdometryNode(Node):
         [    ] = [                ] [          ]
         [ wz ]   [ -R/(2d)  R/(2d)] [ rpsi_dot ]
 
-        Args:    lpsi_dot, rpsi_dot — wheel rates [rad/s].
-        Returns: (vx, wz) — body fwd/spin vel [m/s, rad/s].
+        Args: lpsi_dot, rpsi_dot -- wheel rates [rad/s].
+        Returns: (vx, wz) -- body fwd/spin vel [m/s, rad/s].
         """
         vx = R/2 * (lpsi_dot + rpsi_dot)
         wz = R/(2*d) * (rpsi_dot - lpsi_dot)
@@ -112,8 +112,8 @@ class OdometryNode(Node):
         [        ] = [                ] [       ]
         [ dtheta ]   [ -R/(2d)  R/(2d)] [ drpsi ]
 
-        Args:    dlpsi, drpsi — wheel angle deltas [rad].
-        Returns: (dp, dtheta) — fwd dist [m], heading change [rad].
+        Args: dlpsi, drpsi -- wheel angle deltas [rad].
+        Returns: (dp, dtheta) -- fwd dist [m], heading change [rad].
         """
         dp     = R/2 * (dlpsi + drpsi)
         dtheta = R/(2*d) * (drpsi - dlpsi)
@@ -141,7 +141,7 @@ class OdometryNode(Node):
     def publish_odom(self, timestamp: Time, vxact: float, wzact: float) -> None:
         """Publish /odom (pose + twist) w/ given stamp.
 
-        Args: timestamp — hdr stamp; vxact, wzact — body fwd/spin vel [m/s, rad/s].
+        Args: timestamp -- hdr stamp; vxact, wzact -- body fwd/spin vel [m/s, rad/s].
         """
         msg = Odometry()
         msg.header.stamp            = timestamp
@@ -158,7 +158,7 @@ class OdometryNode(Node):
     def broadcast_tf(self, timestamp: Time) -> None:
         """Broadcast odom->base TF via TF2 (routed to /tf internally).
 
-        Args: timestamp — hdr stamp.
+        Args: timestamp -- hdr stamp.
         """
         trans = TransformStamped()
         trans.header.stamp            = timestamp
@@ -192,11 +192,11 @@ class OdometryNode(Node):
                 gated = USE_GYRO_FOR_HEADING and ZERO_MOTION_GYRO_GATING
                 note = "dtheta=0 (gyro gated)" if gated else "gyro still active"
                 self.get_logger().debug(
-                    f"[stationary] theta={self.theta:.4f} rad — {note}"
+                    f"[stationary] theta={self.theta:.4f} rad -- {note}"
                 )
             else:
                 self.get_logger().debug(
-                    f"[moving] theta={self.theta:.4f} rad — heading from "
+                    f"[moving] theta={self.theta:.4f} rad -- heading from "
                     f"{'gyro' if USE_GYRO_FOR_HEADING else 'encoders'}"
                 )
             self.stationary_prev = self.stationary

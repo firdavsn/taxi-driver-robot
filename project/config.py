@@ -83,12 +83,12 @@ T_DRIVE            = 1.0    # [s]
 
 # Phase thresholds.
 THETA_CLOSE        = 0.10   # |theta_err| below which ROTATE -> DRIVE [rad, ~6 deg]
-D_CLOSE            = 0.05   # [m] — switch DRIVE -> ALIGN
-THETA_DONE         = 0.05   # [rad, ~3 deg] — at-goal heading tol (ALIGN -> DONE)
+D_CLOSE = 0.05 # [m] -- switch DRIVE -> ALIGN
+THETA_DONE = 0.05 # [rad, ~3 deg] -- at-goal heading tol (ALIGN -> DONE)
 
 # Lidar corridor (front rect in lidar frame).
-CORRIDOR_HALFWIDTH = 0.15   # [m] — robot halfwidth + margin
-CORRIDOR_STOP_DIST = 0.40   # [m] — stop-margin ahead of bot
+CORRIDOR_HALFWIDTH = 0.15 # [m] -- robot halfwidth + margin
+CORRIDOR_STOP_DIST = 0.40 # [m] -- stop-margin ahead of bot
 
 # ---- Localization -----------------------------------------------
 # Occupancy threshold (0..100) above which a cell is considered a wall candidate.
@@ -99,3 +99,38 @@ T_LOCALIZE = 1 # Localization time constant to smooth map2odom updates (s) -- # 
 SCAN_STRIDE = 5 # Process every Nth scan point (decimation knob; (f) in goals5.pdf 7)
 WEIGHTED_SCAN = True # If True, weight scan points in the localization optimization by their distance to the robot
 DAMPEN_LOCALIZATION_WHEN_SPINNING = True # If True, increase T_LOCALIZE when angular velocity is high to dampen updates
+
+
+# ---- Planner Parameters ----------------------------------------------
+
+import math as _math
+
+# Algorithm: one of 'astar', 'prm', 'rrt', 'dualtree'.
+PLANNER_ALGORITHM      = 'rrt'
+
+# Robot footprint inflation: round-bot R + safety margin [m].
+PLANNER_CLEARANCE_M    = 0.12
+
+# Motion primitives (shared by all algorithms).
+PLANNER_DSTEP          = 0.10                # arc length per primitive [m]
+PLANNER_THETA_STEP     = _math.pi / 8        # heading step for left/right arc [rad]
+PLANNER_ALLOW_REVERSE  = True
+
+# A* discrete grid.
+PLANNER_ASTAR_XY_RES       = 0.10
+PLANNER_ASTAR_THETA_LEVELS = 16
+
+# PRM.
+PLANNER_PRM_N_SAMPLES   = 300
+PLANNER_PRM_K_NEIGHBORS = 15
+
+# RRT / Dual Tree.
+PLANNER_RRT_DSTEP       = 0.20
+PLANNER_RRT_MAX_NODES   = 1500
+PLANNER_RRT_GOAL_BIAS   = 0.10
+
+# Local-planner substep granularity [m].
+PLANNER_CONNECT_STEP    = 0.05
+
+# Greedy shortcut after planning.
+PLANNER_POSTPROCESS     = True

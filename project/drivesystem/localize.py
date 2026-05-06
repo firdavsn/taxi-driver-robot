@@ -3,7 +3,7 @@
 localize.py
 
 Localization ROS2 node. Owns the map->odom frame transform; updates it from
-lidar scan matching. Currently still a constant — Step 8 will fill in the
+lidar scan matching. Currently still a constant -- Step 8 will fill in the
 delta computation.
 
 Node:         /localize
@@ -24,8 +24,8 @@ import traceback
 
 import numpy as np
 import scipy as sp
-import scipy.sparse    # noqa: F401  — registers sp.sparse
-import scipy.ndimage   # noqa: F401  — registers sp.ndimage
+import scipy.sparse # noqa: F401 -- registers sp.sparse
+import scipy.ndimage # noqa: F401 -- registers sp.ndimage
 
 import rclpy
 import tf2_ros
@@ -119,7 +119,7 @@ class LocalizeNode(Node):
         self.pubpose = self.create_publisher(
             PoseStamped, '/pose_estimate', 1)
 
-        # TF listener (own thread) — used for odom->base & odom->lidar lookups.
+        # TF listener (own thread) -- used for odom->base & odom->lidar lookups.
         self.tfBuffer = tf2_ros.Buffer()
         self.tflisten = tf2_ros.TransformListener(
             self.tfBuffer, self, spin_thread=True)
@@ -147,7 +147,7 @@ class LocalizeNode(Node):
 
     def cb_scan(self, msg: LaserScan) -> None:
         """/scan cb (Step 7 a-e): match scan pts to walls, viz, broadcast."""
-        # (e) Always broadcast — even if pairing fails.
+        # (e) Always broadcast -- even if pairing fails.
         # self._broadcast_map2odom(msg.header.stamp)
         current_time_s = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
         dt = current_time_s - self.lidar_scan_t # dt ~ 0.13s typically
@@ -198,7 +198,7 @@ class LocalizeNode(Node):
     def cb_initialpose(self, msg: PoseWithCovarianceStamped) -> None:
         """/initialpose cb: reset map2odom so base in map matches the desired pose.
 
-        Incoming pose may be in any frame (header.frame_id) — convert to map
+        Incoming pose may be in any frame (header.frame_id) -- convert to map
         first (identity when frame == 'map'). Then back out map2odom from the
         current odom->base:
             base_in_map = map2odom * odom2base
@@ -206,7 +206,7 @@ class LocalizeNode(Node):
         """
         frame = msg.header.frame_id
         if not frame:
-            self.get_logger().warn("Initial pose has empty frame_id — dropping")
+            self.get_logger().warn("Initial pose has empty frame_id -- dropping")
             return
 
         try:
@@ -371,7 +371,7 @@ class LocalizeNode(Node):
                               ) -> tuple[np.ndarray, np.ndarray]:
         """Vectorized nearest-wall lookup for (N, 2) grid-frame scan pts.
 
-        OOB scan pts are clipped to the nearest map-edge cell — line direction
+        OOB scan pts are clipped to the nearest map-edge cell -- line direction
         is roughly right; long lines visibly flag mismatches and the outlier
         threshold prunes them out of the localization.
 
@@ -393,7 +393,7 @@ class LocalizeNode(Node):
             1. wall distance > threshold.
             2. scan pt outside the grid 
 
-        Returns: (scan_goodcan, wall_goodall, scan_badcan, wall_badall) — each (M, 2).
+        Returns: (scan_goodcan, wall_goodall, scan_badcan, wall_badall) -- each (M, 2).
         """
         wall_xy, dists = self._lookup_nearest_walls(scan_xy)
 

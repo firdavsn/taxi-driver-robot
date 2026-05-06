@@ -42,6 +42,7 @@ setup(
             'odometry     = project.drivesystem.odometry:main',
             'autodrive    = project.drivesystem.autodrive:main',
             'localize     = project.drivesystem.localize:main',
+            'planner      = project.drivesystem.planner_node:main',
             'vel_vs_pwm   = project.scripts.vel_vs_pwm:main',
             'dashboard = project.dashboard.server:main',
             'plotwheeldata = project.scripts.plotwheeldata:main',

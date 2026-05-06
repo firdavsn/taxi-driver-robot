@@ -107,7 +107,7 @@ class Driver:
         Set left and right motor PWM levels.
 
         Accepts floats; clamps to [-254, 253] before writing to avoid a
-        hardware edge case at ±255 (where the internal mapping wraps).
+        hardware edge case at +/-255 (where the internal mapping wraps).
 
         Main public interface to command motor speeds.
         """

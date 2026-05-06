@@ -18,10 +18,10 @@ TF Listen:    <any_frame> -> odom                                         (goal-
 Control law follows Driving.pdf:
   ROTATE: spin in place until |theta_err to target pos| < THETA_CLOSE.
   DRIVE:  vx = sat(d/T_drive, V_MAX); wz = sat(theta_err/T_drive, WZ_MAX).
-  ALIGN:  at target pos — spin to match goal heading.
+  ALIGN: at target pos -- spin to match goal heading.
   DONE:   hold zero.
 
-Corridor: dir-aware lidar gate. Two rects in lidar frame —
+Corridor: dir-aware lidar gate. Two rects in lidar frame --
 fwd (0 < xL < CORRIDOR_STOP_DIST) and rev (-CORRIDOR_STOP_DIST < xL < 0),
 both |yL| < CORRIDOR_HALFWIDTH. cb_odom zeros vx in the cmded dir if
 that dir's rect is obstructed (spin always allowed). 
@@ -169,7 +169,7 @@ class AutoDriveNode(Node):
     def compute_cmd_vel(self) -> tuple[float, float]:
         """Pick (vx, wz) from (pose, goal).
 
-        Returns: (vx, wz) — body fwd/spin vel [m/s, rad/s]. Zero if no goal.
+        Returns: (vx, wz) -- body fwd/spin vel [m/s, rad/s]. Zero if no goal.
         """
         if self.goal is None:
             self._set_phase(IDLE)
@@ -181,7 +181,7 @@ class AutoDriveNode(Node):
         
 
         if d > D_CLOSE:
-            # Not at target position yet — ROTATE or DRIVE.
+            # Not at target position yet -- ROTATE or DRIVE.
             theta_target = atan2(dy, dx)
             theta_err    = wrap(theta_target - self.theta)
             
@@ -193,7 +193,7 @@ class AutoDriveNode(Node):
                 raise ValueError(f"Unknown driving strategy: {DRIVING_STRATEGY}")
 
         else:
-            # At target position — final heading ALIGN (then DONE hold).
+            # At target position -- final heading ALIGN (then DONE hold).
             theta_err = wrap(self.goal.theta() - self.theta)
             if abs(theta_err) > THETA_DONE:
                 self._set_phase(ALIGN)
@@ -235,7 +235,7 @@ class AutoDriveNode(Node):
         """/goal_pose cb: stash goal (converted to odom frame via TF)."""
         frame = msg.header.frame_id
         if not frame:
-            self.get_logger().warn("Goal has empty frame_id — dropping")
+            self.get_logger().warn("Goal has empty frame_id -- dropping")
             return
 
         if frame == 'odom':
@@ -269,7 +269,7 @@ class AutoDriveNode(Node):
             fwd:  0 < xL < CORRIDOR_STOP_DIST
             rev: -CORRIDOR_STOP_DIST < xL < 0
         Vectorized w/ numpy; valid mask filters nan/inf and out-of-range samples
-        (angle_increment may be negative after rplidarfix — arange handles it).
+        (angle_increment may be negative after rplidarfix -- arange handles it).
         """
         r   = np.asarray(msg.ranges)
         phi = msg.angle_min + np.arange(r.size) * msg.angle_increment
@@ -304,7 +304,7 @@ class AutoDriveNode(Node):
         fwd (id=0, +CORRIDOR_STOP_DIST/2): green if fwd_clear, red if blocked.
         rev (id=1, -CORRIDOR_STOP_DIST/2): green if rev_clear, red if blocked.
 
-        Args: hdr — std_msgs/Header from the scan msg (frame + stamp reused).
+        Args: hdr -- std_msgs/Header from the scan msg (frame + stamp reused).
         """
         arr = MarkerArray()
         for mid, cx, clear in (

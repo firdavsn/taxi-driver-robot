@@ -102,8 +102,8 @@ FIELDS.forEach(f => {
 const plotIds = {};
 FIELDS.forEach(f => {
   SIDES.forEach(s => {
-    const id = `plot-${f}-${s}`;
-    plotIds[`${f}-${s}`] = id;
+    const id = plot-${f}-${s};
+    plotIds[${f}-${s}] = id;
 
     const traces = TOPICS.map(t => ({
       x: [], y: [],
@@ -115,7 +115,7 @@ FIELDS.forEach(f => {
 
     const sideLabel = s === 'left' ? 'Left Wheel' : 'Right Wheel';
     const layout = {
-      title: { text: `${Y_LABELS[f]} - ${sideLabel}`, font: { size: 13 } },
+      title: { text: ${Y_LABELS[f]} - ${sideLabel}, font: { size: 13 } },
       xaxis: { title: 'Time (s)', gridcolor: '#E8E0D0' },
       yaxis: { title: Y_LABELS[f], gridcolor: '#E8E0D0' },
       plot_bgcolor: '#FFFDF8',
@@ -161,7 +161,7 @@ function updatePlots() {
 
   FIELDS.forEach(f => {
     SIDES.forEach(s => {
-      const id = plotIds[`${f}-${s}`];
+      const id = plotIds[${f}-${s}];
       const traces = TOPICS.map(t => data[f][s][t]);
 
       const update = {
@@ -193,7 +193,7 @@ let updateTimer = null;
 
 function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws = new WebSocket(${proto}://${location.host}/ws);
 
   ws.onopen = () => {
     document.getElementById('ws-status').className = 'status connected';

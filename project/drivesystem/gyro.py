@@ -34,7 +34,7 @@ class Gyro:
     def readReg(self, reg: int) -> int:
         """Read one I2C reg; retry on failure (init-time use only).
 
-        Args:    reg — register address.
+        Args: reg -- register address.
         Returns: byte value at reg.
         """
         while True:
@@ -48,7 +48,7 @@ class Gyro:
     def writeReg(self, reg: int, byte: int) -> None:
         """Write one I2C reg; retry on failure (init-time use only).
 
-        Args: reg — register address; byte — value to write.
+        Args: reg -- register address; byte -- value to write.
         """
         while True:
             try:
@@ -62,7 +62,7 @@ class Gyro:
     def readRegList(self, reg: int, N: int) -> list[int]:
         """Burst-read N I2C regs starting at reg; no retry.
 
-        Args:    reg — start addr; N — num bytes.
+        Args: reg -- start addr; N -- num bytes.
         Returns: list of N bytes.
         """
         return self.i2cbus.read_i2c_block_data(self.I2C_ADDR, reg, N)
@@ -70,7 +70,7 @@ class Gyro:
     def writeRegList(self, reg: int, bytelist: list[int]) -> None:
         """Burst-write bytelist to I2C regs starting at reg; no retry.
 
-        Args: reg — start addr; bytelist — bytes to write.
+        Args: reg -- start addr; bytelist -- bytes to write.
         """
         self.i2cbus.write_i2c_block_data(self.I2C_ADDR, reg, bytelist)
 
@@ -79,8 +79,8 @@ class Gyro:
                  scale: float = GYRO_SCALE_ADJUSTMENT) -> None:
         """Init I2C, configure IMU, set range, calibrate offset.
 
-        Args: i2cbus — open smbus.SMBus; range — full-scale [rad/s];
-              scale — multiplicative scale adjustment.
+        Args: i2cbus -- open smbus.SMBus; range -- full-scale [rad/s];
+              scale -- multiplicative scale adjustment.
         """
         self.i2cbus = i2cbus
 
@@ -117,7 +117,7 @@ class Gyro:
     def setrange(self, range: float) -> None:
         """Set gyro full range [rad/s]; snapped to 250/500/1000/2000 deg/s.
 
-        Args: range — requested full-scale [rad/s].
+        Args: range -- requested full-scale [rad/s].
         """
         # Select range (must be 250, 500, 1000, or 2000 deg/s).
         rangenum = int(math.ceil(math.log2(range / math.radians(250.0))))
@@ -136,7 +136,7 @@ class Gyro:
     def calibrate(self, N: int = GYRO_CAL_SAMPLES) -> float:
         """Measure gyro offset over N stationary samples; fail if std > threshold.
 
-        Args:    N — num samples.
+        Args: N -- num samples.
         Returns: mean offset [rad/s].
         Raises:  Exception if sample std > GYRO_CAL_STD_THRESHOLD (implies motion).
         """
