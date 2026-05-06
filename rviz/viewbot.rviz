@@ -244,7 +244,7 @@ Visualization Manager:
       Enabled: true
       Name: Marker
       Namespaces:
-        autodrive_goal: true
+        {}
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -341,7 +341,7 @@ Visualization Manager:
   Value: true
   Views:
     Current:
-      Angle: 1.862645149230957e-09
+      Angle: 3.1450045108795166
       Class: rviz_default_plugins/TopDownOrtho
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
@@ -403,5 +403,5 @@ Window Geometry:
   Views:
     collapsed: false
   Width: 1516
-  X: 320
-  Y: 135
+  X: 322
+  Y: 107

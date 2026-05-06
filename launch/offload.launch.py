@@ -34,7 +34,7 @@ def generate_launch_description():
     
     ####### Map Server and Lifecycle Manager #############################
 
-    mapfile = os.path.join(pkgdir('shared169'), 'maps/churchsideroom.yaml')
+    mapfile = os.path.join(pkgdir('shared169'), 'maps/churchsidemaze1.yaml')
 
     # The map server publishes an existing map.  It is part of the
     # navigation stack, which requires a lifecycle manager to start.
