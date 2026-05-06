@@ -8,6 +8,9 @@ The sections are as follows:
 1. Wheel Control: Parameters for the wheel control system, including time constants and settings
 2. Odometry: Configuration settings for the odometry fusion
 """
+# ---- LIDAR Parameters ------------------------------------------------
+
+# T_SHIFT = 0.027 # Time shift to apply to lidar scans (s) -- hand-tuned to align with IMU (MUST SET IN LIDAR.LAUNCH.PY and )
 
 
 # ---- Wheel Control Parameters ----------------------------------------

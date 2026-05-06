@@ -145,8 +145,34 @@ class PlannerNode(RclpyNode):
         self.start_pt = PlanarTransform.fromPose(msg.pose)
 
     def cb_initialpose(self, msg: PoseWithCovarianceStamped) -> None:
-        """Debug-only sub (Sec 2 g). Sec 4 testing print."""
-        return
+        """
+        Debug-only sub (Sec 2 g). Sec 4 testing print.
+        Convert incoming pose to 'map' frame, check if free in the world
+        and log the result.
+        """
+        if self.world is None:
+            self.get_logger().warn(
+                "initialpose received before /map; cannot check free space")
+            return
+        frame = msg.header.frame_id
+        if not frame:
+            self.get_logger().warn("Initial pose has empty frame_id -- dropping")
+            return
+
+        try:
+            map_from_frame = PlanarTransform.fromTransform(
+                self.tfBuffer.lookup_transform('map',  frame,  Time()).transform)
+        except TransformException as ex:
+            self.get_logger().warn(f"Initial pose TF unavailable: {ex}")
+            return
+
+        base_in_map   = map_from_frame * PlanarTransform.fromPose(msg.pose.pose)
+        x, y = base_in_map.x(), base_in_map.y()
+        is_free = self.world.is_free(x, y)
+        self.get_logger().info(
+            f"Initial pose at ({x:.2f}, {y:.2f}) is "
+            f"{'FREE' if is_free else 'OCCUPIED'} in the world"
+        )
 
     # ---- Goal / planning ----------------------------------------------
 
