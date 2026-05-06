@@ -326,7 +326,7 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /goal_pose
+        Value: /planner_goal_pose
     - Class: rviz_default_plugins/PublishPoint
       Single click: true
       Topic:
