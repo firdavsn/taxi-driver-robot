@@ -70,29 +70,39 @@ GYRO_OFFSET_ALPHA            = 0.001
 
 # ---- Autonomous Driving Parameters -----------------------------------
 
-# Strategy. 
-# "always_drive_cos_scale" is a smooth scaling of the forward
-#   velocity based on heading error (cosine function); 
-# "rotate_then_drive" is a more discrete strategy that first rotates 
-#   in place until facing the target, then drives straight.
-# DRIVING_STRATEGY   = "always_drive_cos_scale"
+# Strategy: 'always_drive_cos_scale' (vx scales by cos(theta_err))
+#        or 'rotate_then_drive' (rotate-in-place, then drive straight).
 DRIVING_STRATEGY = 'rotate_then_drive'
 
 # Velocity caps.
 V_MAX_AUTO         = 0.3    # fwd vel cap [m/s]
-WZ_MAX_AUTO        = 1.5    # spin vel cap [rad/s]
+WZ_MAX_AUTO        = 2.5    # spin vel cap [rad/s]
 
-# Control time constant (slow down as approaching target).
-T_DRIVE            = 1.0    # [s]
+T_DRIVE            = 1.0    # control time const [s]
 
-# Phase thresholds.
-THETA_CLOSE        = 0.10   # |theta_err| below which ROTATE -> DRIVE [rad, ~6 deg]
-D_CLOSE = 0.05 # [m] -- switch DRIVE -> ALIGN
-THETA_DONE = 0.05 # [rad, ~3 deg] -- at-goal heading tol (ALIGN -> DONE)
+# Phase thresholds. D_CLOSE_WAYPOINT > D_CLOSE so the bot rolls through
+# intermediate waypoints; final goal still uses the tight D_CLOSE.
+THETA_CLOSE      = 0.10   # rad, ROTATE -> DRIVE
+D_CLOSE          = 0.05   # [m] -- final-goal arrival
+D_CLOSE_WAYPOINT = 0.10   # [m] -- intermediate-waypoint advance
+THETA_DONE       = 0.05   # rad, ALIGN -> DONE
 
 # Lidar corridor (front rect in lidar frame).
-CORRIDOR_HALFWIDTH = 0.15 # [m] -- robot halfwidth + margin
-CORRIDOR_STOP_DIST = 0.40 # [m] -- stop-margin ahead of bot
+CORRIDOR_HALFWIDTH = 0.15   # [m] robot halfwidth + margin
+CORRIDOR_STOP_DIST = 0.40   # [m] stop-margin ahead of bot
+
+# /path_blocked = True iff corridor suppresses vx > STUCK_DEBOUNCE_S.
+STUCK_DEBOUNCE_S   = 1.5    # s
+
+# Obstacle map: on /path_blocked, accumulate log-odds from N scans
+# (hits in free cells >= margin from static walls), threshold to mark,
+# replan, brute-force reset on next event.
+OBSTACLE_SCAN_COUNT        = 5      # scans per replan window
+OBSTACLE_LOGODDS_HIT       = 0.85   # per-beam increment
+OBSTACLE_LOGODDS_THRESHOLD = 1.70   # mark-blocked threshold
+OBSTACLE_WALL_MARGIN       = 0.10   # [m] min EDT dist from static wall
+OBSTACLE_SCAN_MAX_RANGE    = 1.5    # [m] max lidar range
+OBSTACLE_MAP_PUB_HZ        = 1.0    # /obstacle_map publish [Hz]
 
 # ---- Localization -----------------------------------------------
 # Occupancy threshold (0..100) above which a cell is considered a wall candidate.

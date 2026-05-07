@@ -45,6 +45,7 @@ from rclpy.callback_groups      import MutuallyExclusiveCallbackGroup
 from geometry_msgs.msg          import Twist, PoseStamped
 from nav_msgs.msg               import Odometry, Path
 from sensor_msgs.msg            import LaserScan
+from std_msgs.msg               import Bool
 from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
@@ -53,8 +54,9 @@ from project.config import (
     DRIVING_STRATEGY,
     V_MAX_AUTO, WZ_MAX_AUTO,
     T_DRIVE,
-    THETA_CLOSE, D_CLOSE, THETA_DONE,
+    THETA_CLOSE, D_CLOSE, D_CLOSE_WAYPOINT, THETA_DONE,
     CORRIDOR_HALFWIDTH, CORRIDOR_STOP_DIST,
+    STUCK_DEBOUNCE_S,
 )
 
 
@@ -108,6 +110,14 @@ class AutoDriveNode(Node):
         self.fwd_clear = True
         self.rev_clear = True
 
+        # Path-blocked state. blocked_since records the first /odom tick
+        # where the active-direction corridor gate suppressed a non-zero
+        # vx_des. /path_blocked = True iff the block has persisted
+        # continuously > STUCK_DEBOUNCE_S (multi-cycle debounce avoids
+        # spurious replans on momentary lidar noise).
+        self.blocked_since: Time | None = None
+        self.path_blocked: bool = False
+
         # Callback groups: fast for /odom & /goal_pose; slow for /scan.
         # /scan can be a few hundred pts; keep it off the 50Hz control thread.
         fastgroup = MutuallyExclusiveCallbackGroup()
@@ -116,6 +126,7 @@ class AutoDriveNode(Node):
         self.pubcmd    = self.create_publisher(Twist,       'cmd_vel', 10)
         self.pubmarker = self.create_publisher(MarkerArray, 'autodrive/corridor_marker', 1)
         self.pub_goal_marker = self.create_publisher(Marker, 'autodrive/goal_marker', 1)
+        self.pub_blocked = self.create_publisher(Bool,      'path_blocked', 1)
 
         self.subodom = self.create_subscription(
             Odometry, 'odom', self.cb_odom, 10,
@@ -189,9 +200,12 @@ class AutoDriveNode(Node):
         dx = self.goal.x() - self.x
         dy = self.goal.y() - self.y
         d  = hypot(dx, dy)
-        
 
-        if d > D_CLOSE:
+        # Looser arrival tol on intermediate waypoints so the bot rolls
+        # through corners; tight tol on the final goal.
+        d_arrive = D_CLOSE_WAYPOINT if self.path else D_CLOSE
+
+        if d > d_arrive:
             # Not at target position yet -- ROTATE or DRIVE.
             theta_target = atan2(dy, dx)
             theta_err    = wrap(theta_target - self.theta)
@@ -204,21 +218,28 @@ class AutoDriveNode(Node):
                 raise ValueError(f"Unknown driving strategy: {DRIVING_STRATEGY}")
 
         else:
-            # At target position -- final heading ALIGN (then DONE hold,
-            # or advance to the next waypoint if a path is queued).
-            theta_err = wrap(self.goal.theta() - self.theta)
-            if abs(theta_err) > THETA_DONE:
-                self._set_phase(ALIGN)
-                vx = 0.0
-                wz = self._compute_cmd_w(theta_err)
-            elif self.path:
-                # Heading aligned at this waypoint -- advance to the next.
-                # Hold zero this tick; the new goal takes effect next /odom.
+            # At target position. cos_scale skips intermediate ALIGN: the
+            # whole point of cos_scale is to roll smoothly through corners
+            # via its theta_err feedback (cos<0 -> reverse J-turn). ALIGN
+            # at every waypoint kills that. rotate_then_drive keeps ALIGN
+            # since explicit pre-rotation matches its philosophy.
+            # Final waypoint always ALIGNs to the user-clicked goal heading.
+            if DRIVING_STRATEGY == "always_drive_cos_scale" and self.path:
                 self._pop_path()
                 vx, wz = 0.0, 0.0
             else:
-                self._set_phase(DONE)
-                vx, wz = 0.0, 0.0
+                theta_err = wrap(self.goal.theta() - self.theta)
+                if abs(theta_err) > THETA_DONE:
+                    self._set_phase(ALIGN)
+                    vx = 0.0
+                    wz = self._compute_cmd_w(theta_err)
+                elif self.path:
+                    # Heading aligned -- advance to next.
+                    self._pop_path()
+                    vx, wz = 0.0, 0.0
+                else:
+                    self._set_phase(DONE)
+                    vx, wz = 0.0, 0.0
 
         return (vx, wz)
 
@@ -236,15 +257,37 @@ class AutoDriveNode(Node):
         # Corridor gate (dir-aware): zero vx if the cmded-dir rect is blocked.
         # Spin always allowed. Needed because always_drive_cos_scale can cmd
         # vx<0 when cos(theta_err)<0 (goal behind bot).
+        gate_blocked = False
         if vx > 0.0 and not self.fwd_clear:
             vx = 0.0
+            gate_blocked = True
         elif vx < 0.0 and not self.rev_clear:
             vx = 0.0
+            gate_blocked = True
 
         cmd = Twist()
         cmd.linear.x  = vx
         cmd.angular.z = wz
         self.pubcmd.publish(cmd)
+
+        # /path_blocked = True iff gate has been suppressing a non-zero
+        # vx_des continuously > STUCK_DEBOUNCE_S. Planner subscribes and
+        # owns the replan trigger.
+        now = self.get_clock().now()
+        if gate_blocked and abs(self.vx_des) > 0.0:
+            if self.blocked_since is None:
+                self.blocked_since = now
+            blocked_dur = (now - self.blocked_since).nanoseconds * 1e-9
+            new_blocked = blocked_dur > STUCK_DEBOUNCE_S
+        else:
+            self.blocked_since = None
+            new_blocked = False
+
+        if new_blocked != self.path_blocked:
+            self.get_logger().warn(
+                f"[path_blocked] {self.path_blocked} -> {new_blocked}")
+            self.path_blocked = new_blocked
+        self.pub_blocked.publish(Bool(data=self.path_blocked))
 
     def cb_goal(self, msg: PoseStamped) -> None:
         """/goal_pose cb: stash goal (converted to odom frame via TF)."""
