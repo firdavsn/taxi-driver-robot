@@ -48,6 +48,7 @@ from project.planning.world       import OccupancyGridWorld
 from project.config import (
     PLANNER_ALGORITHM,
     PLANNER_CLEARANCE_M,
+    PLANNER_CLEARANCE_BIAS_ALPHA, PLANNER_CLEARANCE_BIAS_SCALE,
     PLANNER_DSTEP, PLANNER_THETA_STEP, PLANNER_ALLOW_REVERSE,
     PLANNER_ASTAR_XY_RES, PLANNER_ASTAR_THETA_LEVELS,
     PLANNER_PRM_N_SAMPLES, PLANNER_PRM_K_NEIGHBORS,
@@ -63,19 +64,22 @@ TF_LOOKUP_TIMEOUT_S = 0.2
 def _planner_cfg_from_project() -> PlannerConfig:
     """Translate project.config constants -> decoupled PlannerConfig."""
     return PlannerConfig(
-        dstep              = PLANNER_DSTEP,
-        theta_step         = PLANNER_THETA_STEP,
-        allow_reverse      = PLANNER_ALLOW_REVERSE,
-        astar_xy_res       = PLANNER_ASTAR_XY_RES,
-        astar_theta_levels = PLANNER_ASTAR_THETA_LEVELS,
-        prm_n_samples      = PLANNER_PRM_N_SAMPLES,
-        prm_k_neighbors    = PLANNER_PRM_K_NEIGHBORS,
-        rrt_dstep          = PLANNER_RRT_DSTEP,
-        rrt_max_nodes      = PLANNER_RRT_MAX_NODES,
-        rrt_goal_bias      = PLANNER_RRT_GOAL_BIAS,
-        connect_step       = PLANNER_CONNECT_STEP,
-        postprocess        = PLANNER_POSTPROCESS,
-        seed               = None,
+        dstep                = PLANNER_DSTEP,
+        theta_step           = PLANNER_THETA_STEP,
+        allow_reverse        = PLANNER_ALLOW_REVERSE,
+        astar_xy_res         = PLANNER_ASTAR_XY_RES,
+        astar_theta_levels   = PLANNER_ASTAR_THETA_LEVELS,
+        prm_n_samples        = PLANNER_PRM_N_SAMPLES,
+        prm_k_neighbors      = PLANNER_PRM_K_NEIGHBORS,
+        rrt_dstep            = PLANNER_RRT_DSTEP,
+        rrt_max_nodes        = PLANNER_RRT_MAX_NODES,
+        rrt_goal_bias        = PLANNER_RRT_GOAL_BIAS,
+        connect_step         = PLANNER_CONNECT_STEP,
+        clearance_m          = PLANNER_CLEARANCE_M,
+        clearance_bias_alpha = PLANNER_CLEARANCE_BIAS_ALPHA,
+        clearance_bias_scale = PLANNER_CLEARANCE_BIAS_SCALE,
+        postprocess          = PLANNER_POSTPROCESS,
+        seed                 = None,
     )
 
 

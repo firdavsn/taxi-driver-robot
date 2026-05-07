@@ -38,7 +38,8 @@ from project.config import (
     T_FBK, T_FILTER, V_MAX, PWM_MAX, A_MAX, ERROR_MAX,
     PWM_PER_RADS_LEFT, PWM_PER_RADS_RIGHT, PWM_OFFSET_LEFT, PWM_OFFSET_RIGHT,
     FILTER_VEL, APPLY_FEEDBACK, FLIP_OVERFLOW,
-    SERVORATE, PUBLISHRATE, PUBLISHCYCLE, EXPECTED_COMMAND_RATE, MOTOR_ALWAYS_ON,
+    SERVORATE, PUBLISHRATE, PUBLISHCYCLE, EXPECTED_COMMAND_RATE,
+    MOTOR_ALWAYS_ON, PWM_KEEPALIVE,
     STATIONARY_GYRO_OFFSET_RECAL, STATIONARY_VEL_THRESH, STATIONARY_HOLD_SEC,
     GYRO_OFFSET_ALPHA,
 )
@@ -337,8 +338,8 @@ class WheelControlNode(Node):
             pwmL = self.pwm_des[LEFT]
             pwmR = self.pwm_des[RIGHT]
             if MOTOR_ALWAYS_ON:
-                if abs(pwmL) < 5: pwmL = 5
-                if abs(pwmR) < 5: pwmR = 5
+                if abs(pwmL) < PWM_KEEPALIVE: pwmL = PWM_KEEPALIVE
+                if abs(pwmR) < PWM_KEEPALIVE: pwmR = PWM_KEEPALIVE
             self.driver.pwm(pwmL, pwmR)
         except:
             self.logger.warn(f"Unable to command PWM of {self.pwm_des[LEFT]}, {self.pwm_des[RIGHT]} to the driver.")

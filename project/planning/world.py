@@ -109,6 +109,20 @@ class OccupancyGridWorld:
         out &= in_b
         return out
 
+    def dist_at_batch(self, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+        """Vectorized EDT distance-to-wall lookup [m]. OOB pts return 0.0
+        (treated as "wall-adjacent"). Used by the planner for wall-repulsion
+        cost bias. Same trunc-via-/res indexing as is_free for FP parity.
+        """
+        u = ((xs - self.ox) / self.res).astype(np.intp)
+        v = ((ys - self.oy) / self.res).astype(np.intp)
+        in_b = (u >= 0) & (u < self.W) & (v >= 0) & (v < self.H)
+        np.clip(u, 0, self.W - 1, out=u)
+        np.clip(v, 0, self.H - 1, out=v)
+        out = self.dist[v, u].astype(np.float32, copy=True)
+        out[~in_b] = 0.0
+        return out
+
     def bounds(self) -> tuple[float, float, float, float]:
         """World extent [m]. Returns: (xmin, xmax, ymin, ymax). Cached."""
         return self._bounds

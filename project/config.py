@@ -36,6 +36,7 @@ V_MAX               = min(V_MAX_LEFT, V_MAX_RIGHT) # rad/s
 A_MAX               = V_MAX # going from 0 to v_max in 1 second (rad/s^2)
 ERROR_MAX           = 1 # max position error for feedback (rad)
 MOTOR_ALWAYS_ON     = True
+PWM_KEEPALIVE       = 25 # |pwm| floor when MOTOR_ALWAYS_ON; below PWM_OFFSET so motor stays still, but high enough to draw current and keep the battery's BMS from auto-cutting
 
 # Control settings
 FILTER_VEL = True  # low-pass filter velocity 
@@ -108,18 +109,24 @@ DAMPEN_LOCALIZATION_WHEN_SPINNING = True # If True, increase T_LOCALIZE when ang
 
 import math as _math
 
-# Algorithm: one of 'astar', 'prm', 'rrt', 'dualtree'.
+# Algorithm: 'astar' | 'prm' | 'rrt' | 'dualtree'.
 PLANNER_ALGORITHM      = 'prm'
 
-# Robot footprint inflation: round-bot R + safety margin [m].
-PLANNER_CLEARANCE_M    = CORRIDOR_HALFWIDTH#0.12
+# Robot inflation [m]. Must exceed CORRIDOR_HALFWIDTH so the runtime fwd
+# corridor gate doesn't trip on walls flanking a body-clear path.
+PLANNER_CLEARANCE_M    = CORRIDOR_HALFWIDTH + 0.05
 
-# Motion primitives (shared by all algorithms).
-PLANNER_DSTEP          = 0.10                # arc length per primitive [m]
-PLANNER_THETA_STEP     = _math.pi / 8        # heading step for left/right arc [rad]
+# Wall-repulsion edge-cost bias: factor = 1 + alpha*exp(-(d-clearance)/scale).
+# alpha=0 disables. A*/PRM only.
+PLANNER_CLEARANCE_BIAS_ALPHA = 1.5
+PLANNER_CLEARANCE_BIAS_SCALE = 0.10  # [m]
+
+# Motion primitives.
+PLANNER_DSTEP          = 0.10           # arc len / primitive [m]
+PLANNER_THETA_STEP     = _math.pi / 8   # turn step [rad]
 PLANNER_ALLOW_REVERSE  = True
 
-# A* discrete grid.
+# A* grid.
 PLANNER_ASTAR_XY_RES       = 0.10
 PLANNER_ASTAR_THETA_LEVELS = 16
 
@@ -132,8 +139,6 @@ PLANNER_RRT_DSTEP       = 0.20
 PLANNER_RRT_MAX_NODES   = 1500
 PLANNER_RRT_GOAL_BIAS   = 0.10
 
-# Local-planner substep granularity [m].
+# Local planner substep [m] + greedy shortcut.
 PLANNER_CONNECT_STEP    = 0.05
-
-# Greedy shortcut after planning.
 PLANNER_POSTPROCESS     = True
