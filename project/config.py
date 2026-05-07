@@ -98,8 +98,8 @@ CORRIDOR_STOP_DIST = 0.40 # [m] -- stop-margin ahead of bot
 WALL_THRESHOLD = 50    # %
 OUTLIER_DIST_THRESHOLD_M = 0.3 # Outlier rejection distance threshold (m)
 # The higher the T_LOCALIZE, the more smoothing (less aggressive updates) in the map2odom during localization.
-T_LOCALIZE = 1 # Localization time constant to smooth map2odom updates (s) -- # dt ~ 0.13s typically
-SCAN_STRIDE = 5 # Process every Nth scan point (decimation knob; (f) in goals5.pdf 7)
+T_LOCALIZE = 1.0 # Localization time constant to smooth map2odom updates (s) -- # dt ~ 0.13s typically
+SCAN_STRIDE = 2 # Process every Nth scan point (decimation knob; (f) in goals5.pdf 7)
 WEIGHTED_SCAN = True # If True, weight scan points in the localization optimization by their distance to the robot
 DAMPEN_LOCALIZATION_WHEN_SPINNING = True # If True, increase T_LOCALIZE when angular velocity is high to dampen updates
 
@@ -109,10 +109,10 @@ DAMPEN_LOCALIZATION_WHEN_SPINNING = True # If True, increase T_LOCALIZE when ang
 import math as _math
 
 # Algorithm: one of 'astar', 'prm', 'rrt', 'dualtree'.
-PLANNER_ALGORITHM      = 'rrt'
+PLANNER_ALGORITHM      = 'prm'
 
 # Robot footprint inflation: round-bot R + safety margin [m].
-PLANNER_CLEARANCE_M    = 0.12
+PLANNER_CLEARANCE_M    = CORRIDOR_HALFWIDTH#0.12
 
 # Motion primitives (shared by all algorithms).
 PLANNER_DSTEP          = 0.10                # arc length per primitive [m]
@@ -124,7 +124,7 @@ PLANNER_ASTAR_XY_RES       = 0.10
 PLANNER_ASTAR_THETA_LEVELS = 16
 
 # PRM.
-PLANNER_PRM_N_SAMPLES   = 300
+PLANNER_PRM_N_SAMPLES   = 500
 PLANNER_PRM_K_NEIGHBORS = 15
 
 # RRT / Dual Tree.
