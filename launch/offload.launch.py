@@ -60,8 +60,16 @@ def generate_launch_description():
     ###############################################################
 
 
+    node_trajopt = Node(
+        name       = 'trajopt_node',
+        package    = 'project',
+        executable = 'trajopt_node',
+        output     = 'screen',
+        on_exit    = Shutdown())
+
     return LaunchDescription([
         node_rviz,
         node_map_server,
-        node_lifecycle
+        node_lifecycle,
+        node_trajopt,
     ])

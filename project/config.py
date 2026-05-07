@@ -72,6 +72,7 @@ GYRO_OFFSET_ALPHA            = 0.001
 
 # Strategy: 'always_drive_cos_scale' (vx scales by cos(theta_err))
 #        or 'rotate_then_drive' (rotate-in-place, then drive straight).
+#        or 'trajopt' (MPC-based trajectory optimization)
 DRIVING_STRATEGY = 'rotate_then_drive'
 
 # Velocity caps.
@@ -152,3 +153,28 @@ PLANNER_RRT_GOAL_BIAS   = 0.10
 # Local planner substep [m] + greedy shortcut.
 PLANNER_CONNECT_STEP    = 0.05
 PLANNER_POSTPROCESS     = True
+
+
+# ---- Trajectory Optimization (MPC) Parameters ----------------------------
+
+# MPC horizon and timestep
+TRAJOPT_N            = 20       # steps
+TRAJOPT_DT           = 0.10    # s/step  (2s lookahead at 10 Hz)
+TRAJOPT_HZ           = 10.0    # MPC solve rate [Hz]
+TRAJOPT_SQP_ITERS    = 3       # SQP linearization iterations per solve
+
+# State cost (Q diagonal): position and heading weights.
+# R << Q ensures robot penalizes goal deviation more than control effort.
+TRAJOPT_Q_XY         = 10.0   # x, y cost weight
+TRAJOPT_Q_THETA      = 2.0    # heading cost weight
+
+# Control cost (R diagonal)
+TRAJOPT_R_V          = 0.05   # linear velocity cost
+TRAJOPT_R_W          = 0.05   # angular velocity cost
+
+# Constraints
+TRAJOPT_DSAFE        = 0.20   # min EDT distance to obstacle [m]
+TRAJOPT_D_ACCEPT     = 0.15   # waypoint acceptance radius [m]
+
+# Delay compensation: forward-predict state by this much before each solve
+TRAJOPT_DELAY_S      = 0.05   # s (accounts for network + solver latency)

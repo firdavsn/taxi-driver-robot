@@ -47,7 +47,8 @@ setup(
             'dashboard = project.dashboard.server:main',
             'plotwheeldata = project.scripts.plotwheeldata:main',
             'driver = project.drivesystem.driver:main',
-            'gyro = project.drivesystem.gyro:main'
+            'gyro = project.drivesystem.gyro:main',
+            'trajopt_node = project.planning.trajopt.trajopt_node:main',
         ],
     },
 )

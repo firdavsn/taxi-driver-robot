@@ -45,7 +45,7 @@ from rclpy.callback_groups      import MutuallyExclusiveCallbackGroup
 from geometry_msgs.msg          import Twist, PoseStamped
 from nav_msgs.msg               import Odometry, Path
 from sensor_msgs.msg            import LaserScan
-from std_msgs.msg               import Bool
+from std_msgs.msg               import Bool, Float64MultiArray
 from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
@@ -82,9 +82,9 @@ class AutoDriveNode(Node):
         super().__init__(name)
 
         # Sanity-check the strategy knob (see config.py).
-        assert DRIVING_STRATEGY in ("rotate_then_drive", "always_drive_cos_scale"), (
-            f"DRIVING_STRATEGY '{DRIVING_STRATEGY}' not supported yet"
-        )
+        assert DRIVING_STRATEGY in (
+            "rotate_then_drive", "always_drive_cos_scale", "trajopt"
+        ), f"DRIVING_STRATEGY '{DRIVING_STRATEGY}' not supported yet"
 
         # Pose (from /odom).
         self.x = 0.0
@@ -104,6 +104,12 @@ class AutoDriveNode(Node):
         # ALIGN phase completes (see _pop_path / compute_cmd_vel).
         self.path: deque[PlanarTransform] = deque()
         self.path_frame: str = 'map'
+
+        # Trajopt time-stamped trajectory (used when DRIVING_STRATEGY == 'trajopt').
+        # traj_states: [(t_abs_s, x, y, theta), ...] N+1 entries
+        # traj_controls: [(v, w), ...] N entries  (feedforward from MPC)
+        self.traj_states:   list | None = None
+        self.traj_controls: list | None = None
 
         # Corridor clearance (from /scan). Default True until 1st scan.
         # Dir-aware: fwd rect gates vx>0, rev rect gates vx<0.
@@ -143,6 +149,13 @@ class AutoDriveNode(Node):
         self.subscan = self.create_subscription(
             LaserScan, 'scan', self.cb_scan, 1,
             callback_group=slowgroup)
+
+        self.sub_traj_states = self.create_subscription(
+            Path, 'trajopt/traj_states', self.cb_traj_states, 1,
+            callback_group=fastgroup)
+        self.sub_traj_controls = self.create_subscription(
+            Float64MultiArray, 'trajopt/traj_controls', self.cb_traj_controls, 1,
+            callback_group=fastgroup)
 
         # TF listener (own thread) for goal-frame conversion.
         self.tfBuffer = tf2_ros.Buffer()
@@ -193,6 +206,9 @@ class AutoDriveNode(Node):
 
         Returns: (vx, wz) -- body fwd/spin vel [m/s, rad/s]. Zero if no goal.
         """
+        if DRIVING_STRATEGY == 'trajopt':
+            return self._compute_cmd_trajopt()
+
         if self.goal is None:
             self._set_phase(IDLE)
             return (0.0, 0.0)
@@ -418,6 +434,63 @@ class AutoDriveNode(Node):
             self.get_logger().info(f"[corridor rev] {state}")
 
         self._publish_corridor_marker(msg.header)
+
+    def cb_traj_states(self, msg: Path) -> None:
+        """/trajopt/traj_states cb: store time-stamped MPC reference states.
+
+        Each PoseStamped.header.stamp is the absolute ROS time of that step.
+        """
+        states = []
+        for ps in msg.poses:
+            t = ps.header.stamp.sec + ps.header.stamp.nanosec * 1e-9
+            x = ps.pose.position.x
+            y = ps.pose.position.y
+            theta = 2.0 * atan2(ps.pose.orientation.z, ps.pose.orientation.w)
+            states.append((t, x, y, theta))
+        self.traj_states = states
+
+    def cb_traj_controls(self, msg: Float64MultiArray) -> None:
+        """/trajopt/traj_controls cb: store MPC feedforward controls.
+
+        Data is interleaved [v0, w0, v1, w1, ..., v_{N-1}, w_{N-1}].
+        """
+        d = msg.data
+        self.traj_controls = [(d[2 * i], d[2 * i + 1]) for i in range(len(d) // 2)]
+
+    def _compute_cmd_trajopt(self) -> tuple[float, float]:
+        """Trajopt tracking: temporal interpolation over the MPC trajectory.
+
+        Finds the two trajectory steps whose timestamps bracket the current
+        time, then applies the feedforward control for that interval.
+        Returns (0, 0) when no valid trajectory is available.
+        """
+        if self.traj_states is None or self.traj_controls is None:
+            self._set_phase(IDLE)
+            return (0.0, 0.0)
+
+        t_now = self.get_clock().now().nanoseconds * 1e-9
+        times = [s[0] for s in self.traj_states]
+
+        if t_now < times[0]:
+            # Trajectory hasn't started yet; apply first control
+            i = 0
+        elif t_now >= times[-1]:
+            # Trajectory has expired; hold zero and signal done
+            self._set_phase(DONE)
+            return (0.0, 0.0)
+        else:
+            # Binary-search for bracketing index
+            i = next(
+                j for j in range(len(times) - 1)
+                if times[j] <= t_now < times[j + 1]
+            )
+
+        # Feedforward control for this interval (clamped to last valid step)
+        ci = min(i, len(self.traj_controls) - 1)
+        vx, wz = self.traj_controls[ci]
+
+        self._set_phase(DRIVE)
+        return (sat(vx, V_MAX_AUTO), sat(wz, WZ_MAX_AUTO))
 
     def _publish_corridor_marker(self, hdr) -> None:
         """Pub both corridor rects as a single MarkerArray of translucent CUBEs.
