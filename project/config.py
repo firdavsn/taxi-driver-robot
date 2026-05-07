@@ -73,7 +73,7 @@ GYRO_OFFSET_ALPHA            = 0.001
 # Strategy: 'always_drive_cos_scale' (vx scales by cos(theta_err))
 #        or 'rotate_then_drive' (rotate-in-place, then drive straight).
 #        or 'trajopt' (MPC-based trajectory optimization)
-DRIVING_STRATEGY = 'rotate_then_drive'
+DRIVING_STRATEGY = 'trajopt'
 
 # Velocity caps.
 V_MAX_AUTO         = 0.3    # fwd vel cap [m/s]
@@ -108,10 +108,10 @@ OBSTACLE_MAP_PUB_HZ        = 1.0    # /obstacle_map publish [Hz]
 # ---- Localization -----------------------------------------------
 # Occupancy threshold (0..100) above which a cell is considered a wall candidate.
 WALL_THRESHOLD = 50    # %
-OUTLIER_DIST_THRESHOLD_M = 0.3 # Outlier rejection distance threshold (m)
+OUTLIER_DIST_THRESHOLD_M = 0.3/2 # Outlier rejection distance threshold (m)
 # The higher the T_LOCALIZE, the more smoothing (less aggressive updates) in the map2odom during localization.
 T_LOCALIZE = 1.0 # Localization time constant to smooth map2odom updates (s) -- # dt ~ 0.13s typically
-SCAN_STRIDE = 2 # Process every Nth scan point (decimation knob; (f) in goals5.pdf 7)
+SCAN_STRIDE = 5 # Process every Nth scan point (decimation knob; (f) in goals5.pdf 7)
 WEIGHTED_SCAN = True # If True, weight scan points in the localization optimization by their distance to the robot
 DAMPEN_LOCALIZATION_WHEN_SPINNING = True # If True, increase T_LOCALIZE when angular velocity is high to dampen updates
 
@@ -158,9 +158,9 @@ PLANNER_POSTPROCESS     = True
 # ---- Trajectory Optimization (MPC) Parameters ----------------------------
 
 # MPC horizon and timestep
-TRAJOPT_N            = 20       # steps
-TRAJOPT_DT           = 0.10    # s/step  (2s lookahead at 10 Hz)
-TRAJOPT_HZ           = 10.0    # MPC solve rate [Hz]
+TRAJOPT_N            = 50       # steps
+TRAJOPT_DT           = 0.25    # s/step  Amount of time between control updates; also affects discretization of dynamics and cost. Lower => more accurate, but higher solve time.
+TRAJOPT_HZ           = 30.0    # MPC solve rate [Hz]
 TRAJOPT_SQP_ITERS    = 3       # SQP linearization iterations per solve
 
 # State cost (Q diagonal): position and heading weights.
@@ -170,11 +170,13 @@ TRAJOPT_Q_THETA      = 2.0    # heading cost weight
 
 # Control cost (R diagonal)
 TRAJOPT_R_V          = 0.05   # linear velocity cost
-TRAJOPT_R_W          = 0.05   # angular velocity cost
+TRAJOPT_R_W          = 0.07   # angular velocity cost
 
 # Constraints
-TRAJOPT_DSAFE        = 0.20   # min EDT distance to obstacle [m]
+TRAJOPT_DSAFE        = 0.20   # min EDT distance to obstacle -- used in distance constraint[m]
 TRAJOPT_D_ACCEPT     = 0.15   # waypoint acceptance radius [m]
 
 # Delay compensation: forward-predict state by this much before each solve
 TRAJOPT_DELAY_S      = 0.05   # s (accounts for network + solver latency)
+
+TRAJOPT_DEBUG_MODE = True # Adds extra logging

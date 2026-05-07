@@ -48,6 +48,7 @@ from project.config import (
     TRAJOPT_Q_XY, TRAJOPT_Q_THETA,
     TRAJOPT_R_V, TRAJOPT_R_W,
     TRAJOPT_DSAFE, TRAJOPT_D_ACCEPT, TRAJOPT_DELAY_S,
+    TRAJOPT_DEBUG_MODE,
 )
 
 
@@ -261,12 +262,15 @@ class TrajoptNode(Node):
         # 5. SQP solve
         Q      = np.diag([TRAJOPT_Q_XY, TRAJOPT_Q_XY, TRAJOPT_Q_THETA])
         R_ctrl = np.diag([TRAJOPT_R_V,  TRAJOPT_R_W])
+
+        if TRAJOPT_DEBUG_MODE:
+            self.get_logger().info(f'Solving SQP with x_init={x_init}, x_ref[0]={x_refs[0]}, u_ref[0]={u_refs[0]}')
         try:
             x_opt, u_opt = solve_sqp(
                 x_init, x_refs, x_nom, u_nom, self.world,
                 TRAJOPT_N, TRAJOPT_DT, Q, R_ctrl,
                 TRAJOPT_DSAFE, V_MAX_AUTO, WZ_MAX_AUTO,
-                TRAJOPT_SQP_ITERS)
+                TRAJOPT_SQP_ITERS, logger=self.get_logger())
         except Exception as ex:
             self.get_logger().error(f"SQP solve error: {ex}")
             traceback.print_exc()

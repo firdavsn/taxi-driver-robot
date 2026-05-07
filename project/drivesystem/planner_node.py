@@ -175,12 +175,15 @@ class PlannerNode(RclpyNode):
         if self.world is None:
             self.get_logger().warn("initialpose before /map; ignoring")
             return
-        pt = self._to_map(msg.pose, frame=msg.header.frame_id)
-        if pt is None:
+        base_in_map = self._to_map(msg.pose, frame=msg.header.frame_id)
+        if base_in_map is None:
             return
+        x, y = base_in_map.x(), base_in_map.y()
+        is_free = self.world.is_free(x, y)
         self.get_logger().info(
-            f"Init pose ({pt.x():.2f}, {pt.y():.2f}) is "
-            f"{'FREE' if self.world.is_free(pt.x(), pt.y()) else 'OCCUPIED'}")
+            f"Initial pose at ({x:.2f}, {y:.2f}) is "
+            f"{'FREE' if is_free else 'OCCUPIED'} in the world"
+        )
 
     # ---- Goal / planning ----------------------------------------------
 
@@ -198,7 +201,7 @@ class PlannerNode(RclpyNode):
             self.world.clear_obstacle_map()
         self.last_goal_msg = msg
 
-        goal_pt = self._to_map(msg)
+        goal_pt = self._to_map(msg, msg.header.frame_id)
         if goal_pt is None:
             self.get_logger().warn("Goal TF failed; cannot plan")
             return
@@ -303,28 +306,28 @@ class PlannerNode(RclpyNode):
 
     # ---- Helpers ------------------------------------------------------
 
-    def _to_map(self, msg, frame: str = None) -> PlanarTransform | None:
-        """PoseStamped (or geometry_msgs/Pose w/ explicit frame) -> map-frame
-        PlanarTransform via TF. None on TF failure.
+    def _to_map(self, msg: PoseStamped, frame: str = None) -> PlanarTransform | None:
+        """Convert a PoseStamped to PlanarTransform in 'map' frame.
+
+        Returns None on TF failure (logs a warn).
         """
-        if frame is None:
-            frame = msg.header.frame_id
-            pose = msg.pose
-        else:
-            pose = msg
         if not frame:
-            self.get_logger().warn("Pose has empty frame_id -- dropping")
+            frame = msg.header.frame_id
+        if not frame:
             return None
         if frame == 'map':
-            return PlanarTransform.fromPose(pose)
+            return PlanarTransform.fromPose(msg.pose)
         try:
-            tf = self.tfBuffer.lookup_transform('map', frame, Time())
+            tf = self.tfBuffer.lookup_transform(
+                'map', frame, Time())
         except TransformException as ex:
-            self.get_logger().warn(f"Pose frame {frame!r} -> 'map' TF: {ex}")
+            self.get_logger().warn(
+                f"Pose frame {frame!r} -> 'map' TF unavailable: {ex}")
             return None
-        return PlanarTransform.fromTransform(tf.transform) * \
-               PlanarTransform.fromPose(pose)
+        map_from_frame = PlanarTransform.fromTransform(tf.transform)
+        return map_from_frame * PlanarTransform.fromPose(msg.pose)
 
+    
     def _fix_orientations(self, path: list[PNode], goal_theta: float) -> None:
         """Overwrite intermediate waypoint thetas w/ bearing-to-next; the
         final waypoint keeps the user-clicked goal heading.

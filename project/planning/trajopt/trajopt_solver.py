@@ -17,6 +17,11 @@ import numpy as np
 import scipy.sparse as sp
 import osqp
 
+from project.config import TRAJOPT_DEBUG_MODE
+
+import time
+prev_t = time.time()
+
 
 # ---------------------------------------------------------------------------
 # Kinematics
@@ -169,6 +174,7 @@ def _build_and_solve_qp(
         dsafe:   float,
         v_max:   float,
         wz_max:  float,
+        logger = None,
 ) -> tuple[np.ndarray | None, np.ndarray | None]:
     """Assemble and solve the linearized QP via OSQP (Eq. 8).
 
@@ -280,7 +286,14 @@ def _build_and_solve_qp(
     res = prob.solve()
 
     if res.info.status not in ('solved', 'solved_inaccurate'):
+        logger.warn(f"QP solve failed with status {res.info.status}; keeping nominal")
         return None, None
+
+    # Print osqp solve info for debugging
+    if TRAJOPT_DEBUG_MODE:
+        dt = prev_t - time.time()
+        prev_t = time.time()
+        logger.info(f"QP solve status: {res.info.status}, iter: {res.info.iter}, obj: {res.info.obj_val:.3f}, rho: {res.info.rho}, dt: {dt:.3f}s")
 
     z = res.x
     x_opt = z[: nx * (N + 1)].reshape(N + 1, nx)
@@ -306,6 +319,7 @@ def solve_sqp(
         v_max:      float,
         wz_max:     float,
         n_iters:    int,
+        logger = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Sequential Quadratic Programming loop.
 
