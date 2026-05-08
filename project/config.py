@@ -110,6 +110,10 @@ class TrajoptConsumerConfig:
     max_traj_age_s: float = 0.5    # times[0] vs t_now max age before bail [s]
     prestart_tol_s: float = 0.05   # tol on t_now < times[0] before zero [s]
     timeout_s:      float = 1.0    # /trajopt/traj_states silence -> fallback [s]
+    # Waypts to complete in fallback before forcing a trajopt retry. Lets a
+    # transient QP infeasibility (wild rolling path) self-heal once the bot
+    # has made progress, w/o waiting for the next goal_pose.
+    fallback_recovery_waypoints: int = 1
 
 
 class CorridorShape(Enum):

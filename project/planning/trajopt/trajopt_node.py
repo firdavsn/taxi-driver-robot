@@ -277,7 +277,9 @@ class TrajoptNode(Node):
                 x_init, x_refs, x_nom, u_nom, self.world,
                 tcfg.horizon_n, tcfg.dt_s, Q, R_ctrl,
                 tcfg.dsafe_m, v_max, wz_max,
-                tcfg.sqp_iters, logger=self.get_logger())
+                tcfg.sqp_iters, logger=self.get_logger(),
+                debug=tcfg.debug,
+                sqp_converge_tol=tcfg.sqp_converge_tol)
             if x_opt is None or u_opt is None:
                 self.get_logger().warn("QP infeasible -- publishing qp_infeasible flag")
                 self.pub_qp_infeasible.publish(Bool(data=True))
