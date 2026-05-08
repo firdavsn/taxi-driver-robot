@@ -16,7 +16,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass
 from heapq import heappush, heappop
-from math import pi, sin, cos, hypot, inf, ceil, exp
+from math import pi, sin, cos, hypot, inf, ceil, exp, atan2
 from typing import Protocol
 
 import numpy as np
@@ -66,6 +66,13 @@ class PlannerConfig:
     clearance_m:               float = 0.15  # must match world's clearance
     clearance_bias_alpha:      float = 1.5
     clearance_bias_scale:      float = 0.10  # [m]
+    # Stuck-recovery: when start is inside the inflation buffer, instead of
+    # snapping (replacing start), insert an escape waypoint at the nearest
+    # cell whose EDT distance >= escape_safety_dist_m, keeping the true
+    # start in the path. Lets the local planner drive the bot out of
+    # collision before it begins the real plan.
+    escape_when_stuck:         bool  = True
+    escape_safety_dist_m:      float = 0.25  # absolute EDT threshold [m]
     # Post-process.
     postprocess:         bool  = True        # greedy-shortcut the path
     # RNG.
@@ -168,21 +175,49 @@ class Planner:
         free cell within 2*clearance_m -- goals6 §6: planner must be able
         to drive away from marginal walls. Goal stays strict.
         """
-        # Snap illegal start to nearest free cell (don't mutate caller's Node).
+        # Handle illegal start (bot parked inside inflation buffer).
+        # Two recovery modes:
+        #  - escape_when_stuck: keep true start in path, prepend escape
+        #    waypoint sitting >= escape_safety_dist_m from any obstacle.
+        #  - else: legacy snap (replace start with nearest free cell).
+        true_start: Node | None = None
         if not self._is_free(start):
-            snap_fn = getattr(self.world, 'nearest_free', None)
-            snap = snap_fn(start.x, start.y, 2.0 * self.cfg.clearance_m) \
-                if snap_fn is not None else None
-            if snap is None:
+            if self.cfg.escape_when_stuck:
+                min_dist = self.cfg.escape_safety_dist_m
+                radius = max(2.0 * self.cfg.clearance_m,
+                             min_dist + self.cfg.clearance_m)
+                safe_fn = getattr(self.world, 'nearest_safe', None)
+                escape = safe_fn(start.x, start.y, min_dist, radius) \
+                    if safe_fn is not None else None
+                if escape is None:
+                    self.logger.warn(
+                        f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED + "
+                        f"no cell w/ EDT>={min_dist:.2f}m within {radius:.2f}m; "
+                        f"abort")
+                    return None
+                ex, ey = escape
+                escape_node = Node(ex, ey, atan2(ey - start.y, ex - start.x))
                 self.logger.warn(
-                    f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED + "
-                    f"no free cell w/in {2.0 * self.cfg.clearance_m:.2f}m; abort")
-                return None
-            sx, sy = snap
-            self.logger.warn(
-                f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED -> "
-                f"snapped to ({sx:.2f}, {sy:.2f})")
-            start = Node(sx, sy, start.theta)
+                    f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED -> "
+                    f"inserting escape waypoint at ({ex:.2f}, {ey:.2f}), "
+                    f"EDT>={min_dist:.2f}m")
+                true_start = start
+                start = escape_node
+            else:
+                snap_fn = getattr(self.world, 'nearest_free', None)
+                snap = snap_fn(start.x, start.y, 2.0 * self.cfg.clearance_m) \
+                    if snap_fn is not None else None
+                if snap is None:
+                    self.logger.warn(
+                        f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED + "
+                        f"no free cell w/in {2.0 * self.cfg.clearance_m:.2f}m; "
+                        f"abort")
+                    return None
+                sx, sy = snap
+                self.logger.warn(
+                    f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED -> "
+                    f"snapped to ({sx:.2f}, {sy:.2f})")
+                start = Node(sx, sy, start.theta)
 
         if not self._is_free(goal):
             self.logger.warn(
@@ -193,6 +228,8 @@ class Planner:
         if self._connects_line(start, goal):
             self.logger.info(
                 f"Start and goal directly connect; returning straight path")
+            if true_start is not None:
+                return [true_start, start, goal]
             return [start, goal]
 
         self.logger.info(
@@ -209,7 +246,11 @@ class Planner:
         fn = {"astar": self.plan_astar, "prm": self.plan_prm,
               "rrt":   self.plan_rrt,   "dualtree": self.plan_dualtree, "raw_local": self.plan_raw_local}[algorithm]
         path = fn(start, goal)
-        return self._shortcut(path) if path and self.cfg.postprocess else path
+        if path and self.cfg.postprocess:
+            path = self._shortcut(path)
+        if path and true_start is not None:
+            path = [true_start, *path]
+        return path
 
     # ---- Local planner / sampling ----------------------------------------
 

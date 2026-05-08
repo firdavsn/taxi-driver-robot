@@ -294,6 +294,8 @@ class PlannerNodeConfig:
         clearance_m          = 0.15 + 0.05,   # AutoDriveCorridorConfig.halfwidth_m + 0.05
         clearance_bias_alpha = 1.5,
         clearance_bias_scale = 0.10,
+        escape_when_stuck    = True,
+        escape_safety_dist_m = 0.2,
         postprocess          = True,
         seed                 = None,
     ))

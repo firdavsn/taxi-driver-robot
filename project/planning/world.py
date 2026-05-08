@@ -137,6 +137,37 @@ class OccupancyGridWorld:
         return ((u + 0.5) * self.res + self.ox,
                 (v + 0.5) * self.res + self.oy)
 
+    def nearest_safe(self, x: float, y: float, min_dist_m: float,
+                     max_radius_m: float) -> tuple[float, float] | None:
+        """Nearest cell whose EDT distance >= min_dist_m, within max_radius_m.
+
+        Used for stuck-recovery: when the bot is parked inside the inflation
+        buffer, finds the closest cell that is genuinely past min_dist_m of
+        clearance (not just barely on the free-mask boundary) so it can be
+        used as an escape waypoint.
+        """
+        u0 = int((x - self.ox) / self.res)
+        v0 = int((y - self.oy) / self.res)
+        r = int(max_radius_m / self.res) + 1
+        u_lo, u_hi = max(0, u0 - r), min(self.W, u0 + r + 1)
+        v_lo, v_hi = max(0, v0 - r), min(self.H, v0 + r + 1)
+        sub = self.dist[v_lo:v_hi, u_lo:u_hi] >= min_dist_m
+        if not sub.any():
+            return None
+        vs, us = np.where(sub)
+        us = us + u_lo
+        vs = vs + v_lo
+        du = us - u0
+        dv = vs - v0
+        d2 = du * du + dv * dv
+        k = int(d2.argmin())
+        dist_m = float(np.sqrt(d2[k])) * self.res
+        if dist_m > max_radius_m:
+            return None
+        u, v = int(us[k]), int(vs[k])
+        return ((u + 0.5) * self.res + self.ox,
+                (v + 0.5) * self.res + self.oy)
+
     def version(self) -> int:
         """Mutation counter. PRM lazy-edge cache invalidates on bump."""
         return int(self._version)
