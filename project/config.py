@@ -317,7 +317,7 @@ class TrajoptNodeConfig:
     # Mirror autodrive caps so MPC respects same envelope.
     v_max_auto:  float = 0.3
     wz_max_auto: float = 2.5
-    t_drive_s:   float = 1.0
+    t_drive_s:   float = 2.0
     clearance_m: float = 0.15 + 0.05    # = planner clearance
 
 
