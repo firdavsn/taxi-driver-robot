@@ -77,7 +77,7 @@ class ObstacleMapConfig:
     scan_count:         int   = 5       # scans / replan window
     logodds_hit:        float = 0.85    # per-beam increment
     logodds_threshold:  float = 1.70    # mark-blocked thresh
-    wall_margin_m:      float = 0.10    # min EDT dist from static wall
+    wall_margin_m:      float = 0.0    # min EDT dist from static wall
     scan_max_range_m:   float = 1.5     # max lidar range
     pub_hz:             float = 1.0     # /obstacle_map pub rate
 
@@ -233,7 +233,7 @@ class OdometryNodeConfig:
 class AutoDriveNodeConfig:
     """Autonomous goal-tracking node."""
     # Strategy
-    driving_strategy: str = 'rotate_then_drive'
+    driving_strategy: str = 'trajopt'
     # ^ 'always_drive_cos_scale' (vx scales by cos(theta_err))
     #   'rotate_then_drive'      (rotate-in-place, then drive straight)
     #   'trajopt'                (MPC tracking)
@@ -273,7 +273,9 @@ class PlannerNodeConfig:
     map:      MapConfig         = field(default_factory=MapConfig)
     obstacle: ObstacleMapConfig = field(default_factory=ObstacleMapConfig)
     # Algorithm
-    algorithm: str = 'prm'      # 'astar' | 'prm' | 'rrt' | 'dualtree'
+    algorithm: str = 'raw_local'      # 'astar' | 'prm' | 'rrt' | 'dualtree' | 'raw_local'
+    # raw_local mode simply connects the start to goal and lets the local planner handle collisions
+    # it is primarily useful for debugging the trajopt without a high level planner
     # Decoupled lib config (project.planning.planner.PlannerConfig).
     # clearance_m must exceed AutoDriveCorridorConfig.halfwidth_m so
     # autodrive fwd corridor doesn't trip on walls flanking body-clear path.

@@ -116,9 +116,9 @@ class Planner:
     """Multi-algorithm planner.
 
     Public:  plan(start, goal, algorithm) -> list[Node] | None
-             plan_astar / plan_prm / plan_rrt / plan_dualtree
+             plan_astar / plan_prm / plan_rrt / plan_dualtree / plan_raw_local
     """
-    ALGORITHMS = ("astar", "prm", "rrt", "dualtree")
+    ALGORITHMS = ("astar", "prm", "rrt", "dualtree", "raw_local")
 
     def __init__(self, world: World, logger: object,
                  cfg: PlannerConfig | None = None) -> None:
@@ -207,7 +207,7 @@ class Planner:
         self._rng = random.Random(self.cfg.seed)
         self._npr = np.random.default_rng(self.cfg.seed)
         fn = {"astar": self.plan_astar, "prm": self.plan_prm,
-              "rrt":   self.plan_rrt,   "dualtree": self.plan_dualtree}[algorithm]
+              "rrt":   self.plan_rrt,   "dualtree": self.plan_dualtree, "raw_local": self.plan_raw_local}[algorithm]
         path = fn(start, goal)
         return self._shortcut(path) if path and self.cfg.postprocess else path
 
@@ -417,6 +417,13 @@ class Planner:
                     heappush(on_deck, (creach + slot.togo, tie, slot)); tie += 1
 
         return None
+
+    def plan_raw_local(self, start: Node, goal: Node) -> list[Node] | None:
+        """Raw local planner: just connect start to goal and let the local
+        planner handle any collisions. Useful for debugging the trajopt
+        without a high level planner.
+        """
+        return [start, goal]
 
     def plan_prm(self, start: Node, goal: Node) -> list[Node] | None:
         """Lazy PRM. Caches graph topology (nodes + KDTree + which edges

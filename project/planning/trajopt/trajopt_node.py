@@ -79,8 +79,16 @@ def _dummy_rollout(
                 dx, dy = wx - x[0], wy - x[1]
                 d = hypot(dx, dy)
             th_tgt = atan2(dy, dx)
-            v  = _sat(d / t_drive, v_max)
-            wz = _sat(_wrap(th_tgt - x[2]) / t_drive, wz_max)
+            heading_err = _wrap(th_tgt - x[2])
+            # Waypoint behind the bot: back up instead of doing a 180. Keeps
+            # the SQP warm start out of the "spin-then-drive" local minimum.
+            if abs(heading_err) > pi / 2:
+                heading_err = _wrap(heading_err + pi)
+                v_signed = -d
+            else:
+                v_signed = d
+            v  = _sat(v_signed / t_drive, v_max)
+            wz = _sat(heading_err / t_drive, wz_max)
         else:
             v = wz = 0.0
 
@@ -173,8 +181,8 @@ class TrajoptNode(Node):
             resolution=info.resolution,
             origin_xy=(info.origin.position.x, info.origin.position.y),
             clearance_m=PLANNER_CONFIG.planner.clearance_m)
-        self.get_logger().info(
-            f"Map loaded: {W}x{H} @ {info.resolution:.4f} m/cell")
+        # self.get_logger().info(
+        #     f"Map loaded: {W}x{H} @ {info.resolution:.4f} m/cell")
 
     def cb_pose(self, msg: PoseStamped) -> None:
         """Map-frame pose from the localize node."""
