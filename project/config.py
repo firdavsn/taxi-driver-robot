@@ -158,10 +158,10 @@ PLANNER_POSTPROCESS     = True
 # ---- Trajectory Optimization (MPC) Parameters ----------------------------
 
 # MPC horizon and timestep
-TRAJOPT_N            = 50       # steps
+TRAJOPT_N            = 30       # steps
 TRAJOPT_DT           = 0.25    # s/step  Amount of time between control updates; also affects discretization of dynamics and cost. Lower => more accurate, but higher solve time.
-TRAJOPT_HZ           = 30.0    # MPC solve rate [Hz]
-TRAJOPT_SQP_ITERS    = 3       # SQP linearization iterations per solve
+TRAJOPT_HZ           = 50.0    # MPC solve rate [Hz]
+TRAJOPT_SQP_ITERS    = 4       # SQP linearization iterations per solve
 
 # State cost (Q diagonal): position and heading weights.
 # R << Q ensures robot penalizes goal deviation more than control effort.

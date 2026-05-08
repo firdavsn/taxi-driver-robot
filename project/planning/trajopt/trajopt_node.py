@@ -16,6 +16,7 @@ Publish:      /trajopt/traj_states   nav_msgs/Path
               /trajopt/traj_controls std_msgs/Float64MultiArray
                   N controls interleaved: [v0, w0, v1, w1, ..., v_{N-1}, w_{N-1}]
               /trajopt/markers       visualization_msgs/MarkerArray  (RViz debug)
+              /trajopt/qp_infeasible std_msgs/Bool  (True when QP is infeasible)
 TF Listen:    map -> <path_frame>    (waypoint frame conversion)
 """
 import traceback
@@ -32,7 +33,7 @@ from rclpy.time import Time
 
 from geometry_msgs.msg import Point, PoseStamped, Quaternion, Vector3
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
-from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Float64MultiArray, Bool
 from visualization_msgs.msg import Marker, MarkerArray
 
 from shared169.planartransform import PlanarTransform
@@ -149,6 +150,8 @@ class TrajoptNode(Node):
             Float64MultiArray,  'trajopt/traj_controls', 1)
         self.pub_markers  = self.create_publisher(
             MarkerArray,        'trajopt/markers',        1)
+        self.pub_qp_infeasible = self.create_publisher(
+            Bool,               'trajopt/qp_infeasible',  1)
 
         # Subscriptions
         self.create_subscription(OccupancyGrid, 'map',           self.cb_map,   latched_qos)
@@ -271,6 +274,10 @@ class TrajoptNode(Node):
                 TRAJOPT_N, TRAJOPT_DT, Q, R_ctrl,
                 TRAJOPT_DSAFE, V_MAX_AUTO, WZ_MAX_AUTO,
                 TRAJOPT_SQP_ITERS, logger=self.get_logger())
+            if x_opt is None or u_opt is None:
+                self.get_logger().warn("QP infeasible — publishing qp_infeasible flag")
+                self.pub_qp_infeasible.publish(Bool(data=True))
+                return
         except Exception as ex:
             self.get_logger().error(f"SQP solve error: {ex}")
             traceback.print_exc()
@@ -280,6 +287,7 @@ class TrajoptNode(Node):
         self.x_nom = x_opt
         self.u_nom = u_opt
 
+        self.pub_qp_infeasible.publish(Bool(data=False))
         t_gen = self.get_clock().now()
         self._publish_trajectory(x_opt, u_opt, t_gen)
         self._publish_markers(x_opt, t_gen)

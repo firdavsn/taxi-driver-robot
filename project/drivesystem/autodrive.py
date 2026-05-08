@@ -110,6 +110,7 @@ class AutoDriveNode(Node):
         # traj_controls: [(v, w), ...] N entries  (feedforward from MPC)
         self.traj_states:   list | None = None
         self.traj_controls: list | None = None
+        self.qp_infeasible: bool = False # Whether the trajopt failed (if True, fallback on rotate_then_drive)
 
         # Corridor clearance (from /scan). Default True until 1st scan.
         # Dir-aware: fwd rect gates vx>0, rev rect gates vx<0.
@@ -155,6 +156,9 @@ class AutoDriveNode(Node):
             callback_group=fastgroup)
         self.sub_traj_controls = self.create_subscription(
             Float64MultiArray, 'trajopt/traj_controls', self.cb_traj_controls, 1,
+            callback_group=fastgroup)
+        self.sub_qp_infeasible = self.create_subscription(
+            Bool, 'trajopt/qp_infeasible', self.cb_qp_infeasible, 1,
             callback_group=fastgroup)
 
         # TF listener (own thread) for goal-frame conversion.
@@ -206,7 +210,7 @@ class AutoDriveNode(Node):
 
         Returns: (vx, wz) -- body fwd/spin vel [m/s, rad/s]. Zero if no goal.
         """
-        if DRIVING_STRATEGY == 'trajopt':
+        if DRIVING_STRATEGY == 'trajopt' and not self.qp_infeasible:
             return self._compute_cmd_trajopt()
 
         if self.goal is None:
@@ -228,10 +232,8 @@ class AutoDriveNode(Node):
             
             if DRIVING_STRATEGY == "always_drive_cos_scale":
                 vx, wz = self._compute_cmd_always_drive(d, theta_err)
-            elif DRIVING_STRATEGY == "rotate_then_drive":
+            else:  # rotate_then_drive, or trajopt falling back on QP infeasibility
                 vx, wz = self._compute_cmd_rotate_first(d, theta_err)
-            else:
-                raise ValueError(f"Unknown driving strategy: {DRIVING_STRATEGY}")
 
         else:
             # At target position. cos_scale skips intermediate ALIGN: the
@@ -456,6 +458,16 @@ class AutoDriveNode(Node):
         """
         d = msg.data
         self.traj_controls = [(d[2 * i], d[2 * i + 1]) for i in range(len(d) // 2)]
+
+    def cb_qp_infeasible(self, msg: Bool) -> None:
+        """/trajopt/qp_infeasible cb: switch to rotate_then_drive when QP fails."""
+        if msg.data and not self.qp_infeasible:
+            self.get_logger().warn("QP infeasible — switching to rotate_then_drive fallback")
+            self.traj_states = None
+            self.traj_controls = None
+        elif not msg.data and self.qp_infeasible:
+            self.get_logger().info("QP feasible again — resuming trajopt tracking")
+        self.qp_infeasible = msg.data
 
     def _compute_cmd_trajopt(self) -> tuple[float, float]:
         """Trajopt tracking: temporal interpolation over the MPC trajectory.

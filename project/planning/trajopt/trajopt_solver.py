@@ -19,9 +19,6 @@ import osqp
 
 from project.config import TRAJOPT_DEBUG_MODE
 
-import time
-prev_t = time.time()
-
 
 # ---------------------------------------------------------------------------
 # Kinematics
@@ -174,7 +171,7 @@ def _build_and_solve_qp(
         dsafe:   float,
         v_max:   float,
         wz_max:  float,
-        logger = None,
+        logger,
 ) -> tuple[np.ndarray | None, np.ndarray | None]:
     """Assemble and solve the linearized QP via OSQP (Eq. 8).
 
@@ -291,9 +288,7 @@ def _build_and_solve_qp(
 
     # Print osqp solve info for debugging
     if TRAJOPT_DEBUG_MODE:
-        dt = prev_t - time.time()
-        prev_t = time.time()
-        logger.info(f"QP solve status: {res.info.status}, iter: {res.info.iter}, obj: {res.info.obj_val:.3f}, rho: {res.info.rho}, dt: {dt:.3f}s")
+        logger.info(f"QP solve status: {res.info.status}, iter: {res.info.iter}, obj: {res.info.obj_val:.3f}, time: {res.info.solve_time:.3f}s")
 
     z = res.x
     x_opt = z[: nx * (N + 1)].reshape(N + 1, nx)
@@ -319,7 +314,7 @@ def solve_sqp(
         v_max:      float,
         wz_max:     float,
         n_iters:    int,
-        logger = None,
+        logger,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Sequential Quadratic Programming loop.
 
@@ -362,11 +357,11 @@ def solve_sqp(
             x_init, x_ref_traj,
             Aks, Bks, Fks,
             Cks, Dks,
-            N, Q, R_ctrl, dsafe, v_max, wz_max,
+            N, Q, R_ctrl, dsafe, v_max, wz_max, logger
         )
 
         if x_opt is None:
-            break  # solver failed; keep current nominal
+            return None, None  # QP solve failed; give up on SQP
 
         x_nom, u_nom = x_opt, u_opt
 

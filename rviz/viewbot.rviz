@@ -244,7 +244,7 @@ Visualization Manager:
       Enabled: true
       Name: Marker
       Namespaces:
-        {}
+        autodrive_goal: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -300,7 +300,7 @@ Visualization Manager:
       Enabled: true
       Name: MarkerArray
       Namespaces:
-        {}
+        planner_path: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -321,6 +321,19 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /visualization_marker_array
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: MarkerArray
+      Namespaces:
+        trajopt: true
+        trajopt_heading: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /trajopt/markers
       Value: true
   Enabled: true
   Global Options:
@@ -429,5 +442,5 @@ Window Geometry:
   Views:
     collapsed: false
   Width: 1516
-  X: 338
-  Y: 129
+  X: 284
+  Y: 74
