@@ -62,6 +62,7 @@ from project.config import (
     PLANNER_RRT_DSTEP, PLANNER_RRT_MAX_NODES, PLANNER_RRT_GOAL_BIAS,
     PLANNER_CONNECT_STEP, PLANNER_POSTPROCESS,
     WALL_THRESHOLD,
+    ALLOW_REPLAN,
     OBSTACLE_SCAN_COUNT, OBSTACLE_LOGODDS_HIT, OBSTACLE_LOGODDS_THRESHOLD,
     OBSTACLE_WALL_MARGIN, OBSTACLE_SCAN_MAX_RANGE, OBSTACLE_MAP_PUB_HZ,
 )
@@ -197,7 +198,10 @@ class PlannerNode(RclpyNode):
             self.get_logger().warn("Goal before /map or /pose; ignoring")
             return
 
-        if msg is not self.last_goal_msg and self.world is not None:
+        # Fresh goal -> clear any accumulated dyn obstacles. Skip when
+        # ALLOW_REPLAN is False (the dyn map never accumulates anyway).
+        if (ALLOW_REPLAN and msg is not self.last_goal_msg
+                and self.world is not None):
             self.world.clear_obstacle_map()
         self.last_goal_msg = msg
 
@@ -231,8 +235,11 @@ class PlannerNode(RclpyNode):
     def cb_path_blocked(self, msg: Bool) -> None:
         """/path_blocked cb: True transitions IDLE -> COLLECTING (clears
         the obstacle map and starts a fresh accumulation window). Already-
-        running events ignore further True signals.
+        running events ignore further True signals. No-op when ALLOW_REPLAN
+        is False (master toggle for the entire dyn-obstacle flow).
         """
+        if not ALLOW_REPLAN:
+            return
         if not msg.data or self._state != IDLE:
             return
         if self.last_goal_msg is None or self.world is None:

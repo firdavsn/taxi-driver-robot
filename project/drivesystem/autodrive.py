@@ -27,6 +27,7 @@ fwd (0 < xL < CORRIDOR_STOP_DIST) and rev (-CORRIDOR_STOP_DIST < xL < 0),
 both |yL| < CORRIDOR_HALFWIDTH. cb_odom zeros vx in the cmded dir if
 that dir's rect is obstructed (spin always allowed). 
 """
+import bisect
 import traceback
 
 from math import pi, atan2, hypot
@@ -57,6 +58,7 @@ from project.config import (
     THETA_CLOSE, D_CLOSE, D_CLOSE_WAYPOINT, THETA_DONE,
     CORRIDOR_HALFWIDTH, CORRIDOR_STOP_DIST,
     STUCK_DEBOUNCE_S,
+    TRAJOPT_MAX_TRAJ_AGE_S, TRAJOPT_PRESTART_TOL_S, TRAJOPT_TIMEOUT_S,
 )
 
 
@@ -111,6 +113,10 @@ class AutoDriveNode(Node):
         self.traj_states:   list | None = None
         self.traj_controls: list | None = None
         self.qp_infeasible: bool = False # Whether the trajopt failed (if True, fallback on rotate_then_drive)
+        # Watchdog: last time a /trajopt/traj_states msg arrived.
+        self._traj_last_t: Time | None = None
+        # Latched warn so timeout-trip log fires at most once per outage.
+        self._traj_timeout_warned: bool = False
 
         # Corridor clearance (from /scan). Default True until 1st scan.
         # Dir-aware: fwd rect gates vx>0, rev rect gates vx<0.
@@ -441,6 +447,7 @@ class AutoDriveNode(Node):
         """/trajopt/traj_states cb: store time-stamped MPC reference states.
 
         Each PoseStamped.header.stamp is the absolute ROS time of that step.
+        Refreshes the watchdog timer used in _compute_cmd_trajopt.
         """
         states = []
         for ps in msg.poses:
@@ -450,54 +457,110 @@ class AutoDriveNode(Node):
             theta = 2.0 * atan2(ps.pose.orientation.z, ps.pose.orientation.w)
             states.append((t, x, y, theta))
         self.traj_states = states
+        self._traj_last_t = self.get_clock().now()
+        self._traj_timeout_warned = False
 
     def cb_traj_controls(self, msg: Float64MultiArray) -> None:
         """/trajopt/traj_controls cb: store MPC feedforward controls.
 
         Data is interleaved [v0, w0, v1, w1, ..., v_{N-1}, w_{N-1}].
+        If self.traj_states is set, controls must be one shorter (N vs N+1);
+        a mismatch indicates topic skew so we drop the controls msg rather
+        than overwriting good state data with stale controls.
         """
         d = msg.data
-        self.traj_controls = [(d[2 * i], d[2 * i + 1]) for i in range(len(d) // 2)]
+        parsed = [(d[2 * i], d[2 * i + 1]) for i in range(len(d) // 2)]
+        if self.traj_states is not None and len(parsed) != len(self.traj_states) - 1:
+            self.get_logger().warn(
+                f"traj_controls len={len(parsed)} != traj_states-1="
+                f"{len(self.traj_states) - 1}; ignoring this msg")
+            return
+        self.traj_controls = parsed
 
     def cb_qp_infeasible(self, msg: Bool) -> None:
         """/trajopt/qp_infeasible cb: switch to rotate_then_drive when QP fails."""
         if msg.data and not self.qp_infeasible:
-            self.get_logger().warn("QP infeasible — switching to rotate_then_drive fallback")
+            self.get_logger().warn("QP infeasible -- switching to rotate_then_drive fallback")
             self.traj_states = None
             self.traj_controls = None
         elif not msg.data and self.qp_infeasible:
-            self.get_logger().info("QP feasible again — resuming trajopt tracking")
+            self.get_logger().info("QP feasible again -- resuming trajopt tracking")
+        # A False msg is a sign the trajopt node is alive; refresh watchdog
+        # so the timeout path doesn't trip while the solver is healthy.
+        if not msg.data:
+            self._traj_last_t = self.get_clock().now()
+            self._traj_timeout_warned = False
         self.qp_infeasible = msg.data
 
     def _compute_cmd_trajopt(self) -> tuple[float, float]:
         """Trajopt tracking: temporal interpolation over the MPC trajectory.
 
-        Finds the two trajectory steps whose timestamps bracket the current
-        time, then applies the feedforward control for that interval.
+        bisects times[] for the bracketing index, then applies the
+        feedforward control for that interval. Several guard rails:
+          * /trajopt/traj_states silence > TRAJOPT_TIMEOUT_S -- trip
+            self.qp_infeasible so the next tick falls through to
+            rotate_then_drive.
+          * times[0] older than TRAJOPT_MAX_TRAJ_AGE_S -- bail to IDLE.
+          * t_now noticeably before times[0] -- emit zero (clock drift).
+        Also keeps self.goal current via _pop_path() so a fallback to
+        rotate_then_drive uses the right waypoint.
         Returns (0, 0) when no valid trajectory is available.
         """
+        # Watchdog: trajopt node silent for too long => fallback.
+        now = self.get_clock().now()
+        if (self._traj_last_t is None
+                or (now - self._traj_last_t).nanoseconds * 1e-9 > TRAJOPT_TIMEOUT_S):
+            if not self._traj_timeout_warned:
+                self.get_logger().warn(
+                    f"No /trajopt/traj_states for >{TRAJOPT_TIMEOUT_S:.1f}s; "
+                    "falling back to rotate_then_drive")
+                self._traj_timeout_warned = True
+            # One-shot trip: next compute_cmd_vel call routes around trajopt.
+            self.qp_infeasible = True
+            return (0.0, 0.0)
+
+        # Keep self.goal in sync w/ bot progress so the fallback path's
+        # rotate_then_drive controller uses a current waypoint, not a stale
+        # one left behind when trajopt was driving.
+        while (self.path and self.goal is not None and
+               hypot(self.goal.x() - self.x, self.goal.y() - self.y)
+               <= D_CLOSE_WAYPOINT):
+            self._pop_path()  # may set self.goal = None when path runs out
+            if self.goal is None:
+                break
+
         if self.traj_states is None or self.traj_controls is None:
             self._set_phase(IDLE)
             return (0.0, 0.0)
 
-        t_now = self.get_clock().now().nanoseconds * 1e-9
+        t_now = now.nanoseconds * 1e-9
         times = [s[0] for s in self.traj_states]
 
+        # Bail if entire traj is too old (e.g. trajopt hung mid-publish).
+        if t_now - times[0] > TRAJOPT_MAX_TRAJ_AGE_S:
+            self.get_logger().warn(
+                f"trajopt traj stale: age={t_now - times[0]:.2f}s "
+                f"> {TRAJOPT_MAX_TRAJ_AGE_S:.2f}s; holding zero",
+                throttle_duration_sec=1.0)
+            self._set_phase(IDLE)
+            return (0.0, 0.0)
+
+        if times[0] - t_now > TRAJOPT_PRESTART_TOL_S:
+            # Clock drift: traj is too far in the future to be meaningful.
+            return (0.0, 0.0)
+
         if t_now < times[0]:
-            # Trajectory hasn't started yet; apply first control
+            # Pre-start (within tolerance): apply first control.
             i = 0
         elif t_now >= times[-1]:
-            # Trajectory has expired; hold zero and signal done
+            # Trajectory has expired; hold zero and signal done.
             self._set_phase(DONE)
             return (0.0, 0.0)
         else:
-            # Binary-search for bracketing index
-            i = next(
-                j for j in range(len(times) - 1)
-                if times[j] <= t_now < times[j + 1]
-            )
+            # bisect_right gives idx s.t. times[i] <= t_now < times[i+1].
+            i = bisect.bisect_right(times, t_now) - 1
 
-        # Feedforward control for this interval (clamped to last valid step)
+        # Feedforward control for this interval (clamped to last valid step).
         ci = min(i, len(self.traj_controls) - 1)
         vx, wz = self.traj_controls[ci]
 

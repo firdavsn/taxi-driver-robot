@@ -92,6 +92,11 @@ THETA_DONE       = 0.05   # rad, ALIGN -> DONE
 CORRIDOR_HALFWIDTH = 0.15   # [m] robot halfwidth + margin
 CORRIDOR_STOP_DIST = 0.40   # [m] stop-margin ahead of bot
 
+# Master toggle for the replan + dynamic-obstacle-map flow. When False,
+# /path_blocked is still published (diagnostic) but planner_node ignores
+# it and the obstacle map stays static-only.
+ALLOW_REPLAN       = True
+
 # /path_blocked = True iff corridor suppresses vx > STUCK_DEBOUNCE_S.
 STUCK_DEBOUNCE_S   = 1.5    # s
 
@@ -160,7 +165,7 @@ PLANNER_POSTPROCESS     = True
 # MPC horizon and timestep
 TRAJOPT_N            = 30       # steps
 TRAJOPT_DT           = 0.25    # s/step  Amount of time between control updates; also affects discretization of dynamics and cost. Lower => more accurate, but higher solve time.
-TRAJOPT_HZ           = 50.0    # MPC solve rate [Hz]
+TRAJOPT_HZ           = 10.0    # MPC solve rate [Hz]
 TRAJOPT_SQP_ITERS    = 4       # SQP linearization iterations per solve
 
 # State cost (Q diagonal): position and heading weights.
@@ -178,5 +183,13 @@ TRAJOPT_D_ACCEPT     = 0.15   # waypoint acceptance radius [m]
 
 # Delay compensation: forward-predict state by this much before each solve
 TRAJOPT_DELAY_S      = 0.05   # s (accounts for network + solver latency)
+
+# Staleness / watchdog tolerances for autodrive consumer side.
+TRAJOPT_MAX_TRAJ_AGE_S = 0.5  # max age of times[0] vs t_now before bailing [s]
+TRAJOPT_PRESTART_TOL_S = 0.05 # tolerance on t_now < times[0] before zero out [s]
+TRAJOPT_TIMEOUT_S      = 1.0  # silence on /trajopt/traj_states before fallback [s]
+
+# SQP early-exit tolerance (avg per-cell state delta btwn iters).
+TRAJOPT_SQP_CONVERGE_TOL = 1e-3
 
 TRAJOPT_DEBUG_MODE = True # Adds extra logging

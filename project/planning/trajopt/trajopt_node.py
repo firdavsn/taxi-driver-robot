@@ -33,7 +33,7 @@ from rclpy.time import Time
 
 from geometry_msgs.msg import Point, PoseStamped, Quaternion, Vector3
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
-from std_msgs.msg import Float64MultiArray, Bool
+from std_msgs.msg import Float64MultiArray, Bool, MultiArrayDimension
 from visualization_msgs.msg import Marker, MarkerArray
 
 from shared169.planartransform import PlanarTransform
@@ -95,8 +95,9 @@ def _dummy_rollout(
             wx, wy, _ = waypoints[wi]
             dx, dy = wx - x[0], wy - x[1]
             d = hypot(dx, dy)
-            # Advance waypoint index if inside acceptance radius
-            if d < TRAJOPT_D_ACCEPT and wi + 1 < len(waypoints):
+            # Advance waypoint index while inside acceptance radius. Loop
+            # (not single bump) so clustered waypoints can be skipped per step.
+            while d < TRAJOPT_D_ACCEPT and wi + 1 < len(waypoints):
                 wi += 1
                 wx, wy, _ = waypoints[wi]
                 dx, dy = wx - x[0], wy - x[1]
@@ -139,6 +140,9 @@ class TrajoptNode(Node):
         # Warm-start nominal trajectory from previous solve
         self.x_nom: np.ndarray | None = None
         self.u_nom: np.ndarray | None = None
+
+        # Whether we have already warned that obstacle constraints are off.
+        self._warned_no_world: bool = False
 
         latched_qos = QoSProfile(
             durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
@@ -196,8 +200,8 @@ class TrajoptNode(Node):
         """Map-frame pose from the localize node."""
         self.x     = msg.pose.position.x
         self.y     = msg.pose.position.y
-        self.theta = 2.0 * atan2(
-            msg.pose.orientation.z, msg.pose.orientation.w)
+        self.theta = _wrap(2.0 * atan2(
+            msg.pose.orientation.z, msg.pose.orientation.w))
         self.pose_received = True
 
     def cb_odom(self, msg: Odometry) -> None:
@@ -236,11 +240,15 @@ class TrajoptNode(Node):
             np.array([self.v_cur, self.w_cur]),
             TRAJOPT_DELAY_S)
 
-        # 2. Greedy waypoint advancement
-        while self.waypoints:
+        # 2. Greedy waypoint advancement. Pop while inside D_ACCEPT, but cap
+        # at 3 pops/tick so dense waypoints don't get race-skipped past the
+        # bot's actual progress in a single solve cycle.
+        max_pops = 3
+        while self.waypoints and max_pops > 0:
             wx, wy, _ = self.waypoints[0]
             if hypot(x_init[0] - wx, x_init[1] - wy) <= TRAJOPT_D_ACCEPT:
                 self.waypoints.popleft()
+                max_pops -= 1
             else:
                 break
         if not self.waypoints:
@@ -268,6 +276,11 @@ class TrajoptNode(Node):
 
         if TRAJOPT_DEBUG_MODE:
             self.get_logger().info(f'Solving SQP with x_init={x_init}, x_ref[0]={x_refs[0]}, u_ref[0]={u_refs[0]}')
+        if self.world is None and not self._warned_no_world:
+            self.get_logger().warn(
+                "Obstacle constraints DISABLED (no /map yet); "
+                "trajectory may clip walls until map arrives")
+            self._warned_no_world = True
         try:
             x_opt, u_opt = solve_sqp(
                 x_init, x_refs, x_nom, u_nom, self.world,
@@ -275,7 +288,7 @@ class TrajoptNode(Node):
                 TRAJOPT_DSAFE, V_MAX_AUTO, WZ_MAX_AUTO,
                 TRAJOPT_SQP_ITERS, logger=self.get_logger())
             if x_opt is None or u_opt is None:
-                self.get_logger().warn("QP infeasible — publishing qp_infeasible flag")
+                self.get_logger().warn("QP infeasible -- publishing qp_infeasible flag")
                 self.pub_qp_infeasible.publish(Bool(data=True))
                 return
         except Exception as ex:
@@ -320,6 +333,8 @@ class TrajoptNode(Node):
 
         # Float64MultiArray: [v0, w0, v1, w1, ..., v_{N-1}, w_{N-1}]
         ctrl_msg = Float64MultiArray()
+        ctrl_msg.layout.dim.append(MultiArrayDimension(
+            label='vw', size=2 * TRAJOPT_N, stride=2 * TRAJOPT_N))
         ctrl_msg.data = u_opt.flatten().tolist()
         self.pub_controls.publish(ctrl_msg)
 

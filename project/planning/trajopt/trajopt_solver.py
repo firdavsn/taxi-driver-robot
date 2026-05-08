@@ -17,7 +17,7 @@ import numpy as np
 import scipy.sparse as sp
 import osqp
 
-from project.config import TRAJOPT_DEBUG_MODE
+from project.config import TRAJOPT_DEBUG_MODE, TRAJOPT_SQP_CONVERGE_TOL
 
 
 # ---------------------------------------------------------------------------
@@ -36,9 +36,13 @@ def _sinc_unnorm(z: float) -> float:
 def _dsinc_unnorm(z: float) -> float:
     """Derivative of unnormalized sinc w.r.t. z: (z*cos(z)-sin(z))/z^2.
     Approaches 0 as z -> 0 (L'Hopital).
+
+    For |z| < 1e-3 use the Taylor expansion -z/3 + z^3/30 to avoid
+    catastrophic cancellation in (z*cos(z) - sin(z)).
     """
-    if abs(z) < 1e-8:
-        return 0.0
+    if abs(z) < 1e-3:
+        z2 = z * z
+        return -z / 3.0 + z * z2 / 30.0
     return (z * np.cos(z) - np.sin(z)) / (z * z)
 
 
@@ -136,15 +140,11 @@ def obstacle_constraint(
     px, py = float(x_bar[0]), float(x_bar[1])
     R = world.res
 
-    def _d(ex: float, ey: float) -> float:
-        return float(world.dist_at_batch(np.array([px + ex]),
-                                         np.array([py + ey]))[0])
-
-    d_c  = _d(0,  0)
-    d_xp = _d(R,  0)
-    d_xm = _d(-R, 0)
-    d_yp = _d(0,  R)
-    d_ym = _d(0, -R)
+    # One batched EDT call over 5 stacked stencil pts (center + 4 neighbors).
+    xs = np.array([px, px + R, px - R, px,     px    ], dtype=np.float32)
+    ys = np.array([py, py,     py,     py + R, py - R], dtype=np.float32)
+    d_arr = world.dist_at_batch(xs, ys)
+    d_c, d_xp, d_xm, d_yp, d_ym = (float(v) for v in d_arr)
 
     grad = np.array([
         (d_xp - d_xm) / (2.0 * R),
@@ -183,6 +183,14 @@ def _build_and_solve_qp(
         (8c) Obstacle:  Ck @ xk + Dk >= dsafe           (inequality)
         (8d) Control:   -[v_max, wz_max] <= uk <= [v_max, wz_max]
         (8e) IC:        x0 = x_init                     (equality)
+
+    Note on warm-starting: a fresh OSQP problem is built and setup() is called
+    every solve, so OSQP-internal warm start has nothing to warm from. The
+    *real* warm start happens at the Python level in trajopt_node.cb_solve,
+    which shifts the previous x_nom/u_nom forward one step before the SQP
+    linearization. True OSQP-internal warm start would require keeping a
+    persistent prob and using prob.update(...) instead of setup(...) -- not
+    implemented.
 
     Returns (x_opt (N+1,3), u_opt (N,2)) or (None, None) on solver failure.
     """
@@ -273,7 +281,6 @@ def _build_and_solve_qp(
     prob = osqp.OSQP()
     prob.setup(
         P, q_vec, A_con, l_vec, u_vec,
-        warm_starting=True,
         verbose=False,
         eps_abs=1e-4, eps_rel=1e-4,
         max_iter=2000,
@@ -285,6 +292,10 @@ def _build_and_solve_qp(
     if res.info.status not in ('solved', 'solved_inaccurate'):
         logger.warn(f"QP solve failed with status {res.info.status}; keeping nominal")
         return None, None
+    if res.info.status == 'solved_inaccurate':
+        logger.warn(
+            f"QP solved_inaccurate (iter={res.info.iter}, "
+            f"obj={res.info.obj_val:.3f}); accepting but tracking may degrade")
 
     # Print osqp solve info for debugging
     if TRAJOPT_DEBUG_MODE:
@@ -332,10 +343,16 @@ def solve_sqp(
         n_iters:    number of SQP iterations
 
     Returns:
-        (x_opt (N+1,3), u_opt (N,2)) -- last successful QP solution,
-        or (x_nom, u_nom) unchanged if all solves fail.
+        (x_opt (N+1,3), u_opt (N,2)) -- last successful QP solution.
+        On inner-QP failure: returns the most recent successful iter if any,
+        else (None, None).
     """
+    last_good: tuple[np.ndarray, np.ndarray] | None = None
+    converge_thresh = TRAJOPT_SQP_CONVERGE_TOL * np.sqrt(N + 1)
+
     for _ in range(n_iters):
+        prev_x_nom = x_nom
+
         # Linearize dynamics at each step of the current nominal
         Aks, Bks, Fks = [], [], []
         for k in range(N):
@@ -361,8 +378,16 @@ def solve_sqp(
         )
 
         if x_opt is None:
-            return None, None  # QP solve failed; give up on SQP
+            # Inner QP failed -- fall back to last successful iter if any.
+            if last_good is not None:
+                return last_good
+            return None, None
 
+        last_good = (x_opt, u_opt)
         x_nom, u_nom = x_opt, u_opt
+
+        # Early-exit: avg per-cell change btwn nominals below tol.
+        if float(np.linalg.norm(x_nom - prev_x_nom)) < converge_thresh:
+            break
 
     return x_nom, u_nom
