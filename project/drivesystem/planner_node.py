@@ -50,48 +50,13 @@ from visualization_msgs.msg       import Marker, MarkerArray
 
 from shared169.planartransform    import PlanarTransform
 
-from project.planning.planner     import Node as PNode, Planner, PlannerConfig
+from project.planning.planner     import Node as PNode, Planner
 from project.planning.world       import OccupancyGridWorld
-from project.config import (
-    PLANNER_ALGORITHM,
-    PLANNER_CLEARANCE_M,
-    PLANNER_CLEARANCE_BIAS_ALPHA, PLANNER_CLEARANCE_BIAS_SCALE,
-    PLANNER_DSTEP, PLANNER_THETA_STEP, PLANNER_ALLOW_REVERSE,
-    PLANNER_ASTAR_XY_RES, PLANNER_ASTAR_THETA_LEVELS,
-    PLANNER_PRM_N_SAMPLES, PLANNER_PRM_K_NEIGHBORS,
-    PLANNER_RRT_DSTEP, PLANNER_RRT_MAX_NODES, PLANNER_RRT_GOAL_BIAS,
-    PLANNER_CONNECT_STEP, PLANNER_POSTPROCESS,
-    WALL_THRESHOLD,
-    ALLOW_REPLAN,
-    OBSTACLE_SCAN_COUNT, OBSTACLE_LOGODDS_HIT, OBSTACLE_LOGODDS_THRESHOLD,
-    OBSTACLE_WALL_MARGIN, OBSTACLE_SCAN_MAX_RANGE, OBSTACLE_MAP_PUB_HZ,
-)
+from project.config import PLANNER_CONFIG
 
 
 # Replan-event states.
 IDLE, COLLECTING, PLANNING = 'IDLE', 'COLLECTING', 'PLANNING'
-
-
-def _planner_cfg_from_project() -> PlannerConfig:
-    """Translate project.config constants -> decoupled PlannerConfig."""
-    return PlannerConfig(
-        dstep                = PLANNER_DSTEP,
-        theta_step           = PLANNER_THETA_STEP,
-        allow_reverse        = PLANNER_ALLOW_REVERSE,
-        astar_xy_res         = PLANNER_ASTAR_XY_RES,
-        astar_theta_levels   = PLANNER_ASTAR_THETA_LEVELS,
-        prm_n_samples        = PLANNER_PRM_N_SAMPLES,
-        prm_k_neighbors      = PLANNER_PRM_K_NEIGHBORS,
-        rrt_dstep            = PLANNER_RRT_DSTEP,
-        rrt_max_nodes        = PLANNER_RRT_MAX_NODES,
-        rrt_goal_bias        = PLANNER_RRT_GOAL_BIAS,
-        connect_step         = PLANNER_CONNECT_STEP,
-        clearance_m          = PLANNER_CLEARANCE_M,
-        clearance_bias_alpha = PLANNER_CLEARANCE_BIAS_ALPHA,
-        clearance_bias_scale = PLANNER_CLEARANCE_BIAS_SCALE,
-        postprocess          = PLANNER_POSTPROCESS,
-        seed                 = None,
-    )
 
 
 class PlannerNode(RclpyNode):
@@ -111,8 +76,8 @@ class PlannerNode(RclpyNode):
         self._state: str = IDLE
         self._scans_collected: int = 0
 
-        self.cfg = _planner_cfg_from_project()
-        self.algorithm = PLANNER_ALGORITHM
+        self.cfg = PLANNER_CONFIG.planner
+        self.algorithm = PLANNER_CONFIG.algorithm
 
         latched_qos = QoSProfile(
             durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
@@ -130,7 +95,7 @@ class PlannerNode(RclpyNode):
         self.create_subscription(Bool, 'path_blocked', self.cb_path_blocked, 1)
         self.create_subscription(LaserScan, 'scan', self.cb_scan, 1)
 
-        self.create_timer(1.0 / float(OBSTACLE_MAP_PUB_HZ),
+        self.create_timer(1.0 / float(PLANNER_CONFIG.obstacle.pub_hz),
                           self.cb_pub_obstacle_map)
 
         self.tfBuffer = tf2_ros.Buffer()
@@ -139,8 +104,8 @@ class PlannerNode(RclpyNode):
 
         self.get_logger().info(
             f"Planner running (algorithm={self.algorithm!r}, "
-            f"clearance={PLANNER_CLEARANCE_M:.2f}m, "
-            f"obstacle scans={OBSTACLE_SCAN_COUNT})")
+            f"clearance={self.cfg.clearance_m:.2f}m, "
+            f"obstacle scans={PLANNER_CONFIG.obstacle.scan_count})")
 
     def shutdown(self) -> None:
         self.destroy_node()
@@ -154,13 +119,13 @@ class PlannerNode(RclpyNode):
         info = msg.info
         H, W = info.height, info.width
         data = np.asarray(msg.data, dtype=np.int16).reshape(H, W)
-        # Treat unknown (-1) as occupied; >= WALL_THRESHOLD is wall.
-        occupied = (data < 0) | (data >= WALL_THRESHOLD)
+        # Treat unknown (-1) as occupied; >= wall_threshold_pct is wall.
+        occupied = (data < 0) | (data >= PLANNER_CONFIG.map.wall_threshold_pct)
         self.map_origin = (info.origin.position.x, info.origin.position.y)
         self.map_resolution = info.resolution
         self.world = OccupancyGridWorld.build(
             occupied=occupied, resolution=info.resolution,
-            origin_xy=self.map_origin, clearance_m=PLANNER_CLEARANCE_M)
+            origin_xy=self.map_origin, clearance_m=self.cfg.clearance_m)
         self.planner = Planner(self.world, self.get_logger(), self.cfg)
         self.get_logger().info(
             f"Map loaded: {W}x{H} @ {info.resolution:.4f} m/cell, "
@@ -199,8 +164,8 @@ class PlannerNode(RclpyNode):
             return
 
         # Fresh goal -> clear any accumulated dyn obstacles. Skip when
-        # ALLOW_REPLAN is False (the dyn map never accumulates anyway).
-        if (ALLOW_REPLAN and msg is not self.last_goal_msg
+        # allow_replan is False (the dyn map never accumulates anyway).
+        if (PLANNER_CONFIG.allow_replan and msg is not self.last_goal_msg
                 and self.world is not None):
             self.world.clear_obstacle_map()
         self.last_goal_msg = msg
@@ -235,10 +200,10 @@ class PlannerNode(RclpyNode):
     def cb_path_blocked(self, msg: Bool) -> None:
         """/path_blocked cb: True transitions IDLE -> COLLECTING (clears
         the obstacle map and starts a fresh accumulation window). Already-
-        running events ignore further True signals. No-op when ALLOW_REPLAN
+        running events ignore further True signals. No-op when allow_replan
         is False (master toggle for the entire dyn-obstacle flow).
         """
-        if not ALLOW_REPLAN:
+        if not PLANNER_CONFIG.allow_replan:
             return
         if not msg.data or self._state != IDLE:
             return
@@ -248,22 +213,22 @@ class PlannerNode(RclpyNode):
         self._state = COLLECTING
         self._scans_collected = 0
         self.get_logger().info(
-            f"[replan] path blocked -- collecting {OBSTACLE_SCAN_COUNT} scans")
+            f"[replan] path blocked -- collecting {PLANNER_CONFIG.obstacle.scan_count} scans")
 
     def cb_scan(self, msg: LaserScan) -> None:
         """/scan cb: log-odds-accumulate when COLLECTING; trigger commit +
-        plan + IDLE transition once OBSTACLE_SCAN_COUNT scans are gathered.
+        plan + IDLE transition once obstacle.scan_count scans are gathered.
         """
         if self._state != COLLECTING:
             return
         n = self._accumulate_scan(msg)
         self._scans_collected += 1
         self.get_logger().debug(
-            f"[replan] scan {self._scans_collected}/{OBSTACLE_SCAN_COUNT} "
+            f"[replan] scan {self._scans_collected}/{PLANNER_CONFIG.obstacle.scan_count} "
             f"({n} hits accumulated)")
-        if self._scans_collected >= OBSTACLE_SCAN_COUNT:
+        if self._scans_collected >= PLANNER_CONFIG.obstacle.scan_count:
             self._state = PLANNING
-            blocked = self.world.commit_obstacles(OBSTACLE_LOGODDS_THRESHOLD)
+            blocked = self.world.commit_obstacles(PLANNER_CONFIG.obstacle.logodds_threshold)
             self.get_logger().info(
                 f"[replan] {blocked} cells blocked -> replanning")
             self.cb_goal(self.last_goal_msg)
@@ -279,7 +244,8 @@ class PlannerNode(RclpyNode):
         r = np.asarray(scan.ranges, dtype=np.float32)
         phi = scan.angle_min + np.arange(r.size, dtype=np.float32) * scan.angle_increment
         valid = (np.isfinite(r) & (r >= scan.range_min)
-                 & (r <= scan.range_max) & (r < OBSTACLE_SCAN_MAX_RANGE))
+                 & (r <= scan.range_max)
+                 & (r < PLANNER_CONFIG.obstacle.scan_max_range_m))
         xb = r[valid] * np.cos(phi[valid])
         yb = r[valid] * np.sin(phi[valid])
         c, s = np.cos(self.start_pt.theta()), np.sin(self.start_pt.theta())
@@ -289,9 +255,9 @@ class PlannerNode(RclpyNode):
         # static wall (rejects localization noise on walls).
         free = self.world.is_free_batch(xm, ym)
         wall_dist = self.world.dist_at_batch(xm, ym)
-        keep = free & (wall_dist >= OBSTACLE_WALL_MARGIN)
+        keep = free & (wall_dist >= PLANNER_CONFIG.obstacle.wall_margin_m)
         return self.world.accumulate_scan_logodds(
-            xm[keep], ym[keep], OBSTACLE_LOGODDS_HIT)
+            xm[keep], ym[keep], PLANNER_CONFIG.obstacle.logodds_hit)
 
     # ---- Obstacle-map publish ------------------------------------------
 

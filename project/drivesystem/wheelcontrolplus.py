@@ -34,15 +34,7 @@ from rclpy.node         import Node
 from sensor_msgs.msg    import JointState
 from std_msgs.msg       import Bool
 
-from project.config import (
-    T_FBK, T_FILTER, V_MAX, PWM_MAX, A_MAX, ERROR_MAX,
-    PWM_PER_RADS_LEFT, PWM_PER_RADS_RIGHT, PWM_OFFSET_LEFT, PWM_OFFSET_RIGHT,
-    FILTER_VEL, APPLY_FEEDBACK, FLIP_OVERFLOW,
-    SERVORATE, PUBLISHRATE, PUBLISHCYCLE, EXPECTED_COMMAND_RATE,
-    MOTOR_ALWAYS_ON, PWM_KEEPALIVE,
-    STATIONARY_GYRO_OFFSET_RECAL, STATIONARY_VEL_THRESH, STATIONARY_HOLD_SEC,
-    GYRO_OFFSET_ALPHA,
-)
+from project.config import WHEEL_CONTROL_PLUS_CONFIG, ENCODER_CONFIG
 from project.drivesystem.gyro import Gyro
 
 
@@ -59,10 +51,6 @@ RIGHTNAME = 'rightwheel'
 GYRONAME  = 'gyro'
 MOTORNUM  = {LEFTNAME:LEFT, RIGHTNAME:RIGHT}
 assert MOTORS == len(MOTORNUM)
-
-COUNTS_PER_REV = 16     # magnetic disk (not wheel)
-L_GEAR_RATIO   = 49.0   # gear ratio of the motor -- small disk : wheel
-R_GEAR_RATIO   = 49.0
 
 
 
@@ -138,18 +126,20 @@ class WheelControlNode(Node):
 
         # Create the timer to drive the node.
         self.lastnow = self.get_clock().now()
-        self.timer   = self.create_timer(1/SERVORATE, self.cb_timer)
+        self.timer   = self.create_timer(
+            1/WHEEL_CONTROL_PLUS_CONFIG.servo_rate_hz, self.cb_timer)
         rate         = 1e9 / self.timer.timer_period_ns
         self.dt      = None
 
         # Report and return.
         self.logger = self.get_logger()
-        
+
         self.logger.info("Wheel control running at %fHz" % rate)
         self.logger.info(
-            f"Fusion cfg: STATIONARY_VEL_THRESH={STATIONARY_VEL_THRESH} rad/s, "
-            f"HOLD={STATIONARY_HOLD_SEC}s, OFFSET_RECAL={STATIONARY_GYRO_OFFSET_RECAL}, "
-            f"ALPHA={GYRO_OFFSET_ALPHA}"
+            f"Fusion cfg: vel_thresh={WHEEL_CONTROL_PLUS_CONFIG.stationary.vel_thresh_rads} rad/s, "
+            f"hold={WHEEL_CONTROL_PLUS_CONFIG.stationary.hold_sec}s, "
+            f"offset_recal={WHEEL_CONTROL_PLUS_CONFIG.stationary_gyro_offset_recal}, "
+            f"alpha={WHEEL_CONTROL_PLUS_CONFIG.gyro_offset_alpha}"
         )
         self.logger.info(f"Initial gyro offset: {self.gyro.offset:.5f} rad/s")
         
@@ -191,22 +181,23 @@ class WheelControlNode(Node):
     def _calc_mtr_pos(self, mtr: int) -> float:
         """Convert raw encoder tick count to wheel angle in radians."""
         count = self.encoder.left() if mtr == LEFT else self.encoder.right()
-        gear_ratio = L_GEAR_RATIO if mtr == LEFT else R_GEAR_RATIO
-        return count * (2 * pi / (COUNTS_PER_REV * gear_ratio))
+        gear_ratio = (ENCODER_CONFIG.l_gear_ratio if mtr == LEFT
+                      else ENCODER_CONFIG.r_gear_ratio)
+        return count * (2 * pi / (ENCODER_CONFIG.counts_per_rev * gear_ratio))
 
     def _calc_mtr_vel(self, mtr: int) -> float:
         """
         Estimate wheel velocity (rad/s) from the position derivative.
 
-        If FILTER_VEL is enabled, applies a first-order low-pass filter with
-        time constant T_FILTER to reduce noise.
+        If filter_vel is enabled, applies a first-order low-pass filter with
+        time constant t_filter_s to reduce noise.
         """
         pos = self.pos[mtr]
         pos_prev = self.pos_prev[mtr]
         vel = (pos - pos_prev) / self.dt
-        if FILTER_VEL:
+        if WHEEL_CONTROL_PLUS_CONFIG.filter_vel:
             vel_prev = self.vel_prev[mtr]
-            vel = vel_prev + self.dt / T_FILTER * (vel - vel_prev)
+            vel = vel_prev + self.dt / WHEEL_CONTROL_PLUS_CONFIG.t_filter_s * (vel - vel_prev)
         return vel
 
     def update_pos(self):
@@ -226,11 +217,12 @@ class WheelControlNode(Node):
         Integrate the desired velocity by the loop timestep to update desired position using
         a first order Euler method.
         """
+        emax = WHEEL_CONTROL_PLUS_CONFIG.error_max_rad
         for mtr in (LEFT, RIGHT):
             p = self.pos[mtr]
             p_des = self.pos_des[mtr]
             p_des += self.vel_des[mtr] * self.dt
-            p_des = min(max(p_des, p - ERROR_MAX), p + ERROR_MAX)
+            p_des = min(max(p_des, p - emax), p + emax)
             self.pos_des[mtr] = p_des
     
     def update_vel_des(self):
@@ -238,31 +230,36 @@ class WheelControlNode(Node):
         Get the command velocity and clamp it to the max velocity and acceleration bounds to
         update the internal desired velocity attribute.
         """
+        v_max = WHEEL_CONTROL_PLUS_CONFIG.v_max_rads
+        a_max = WHEEL_CONTROL_PLUS_CONFIG.a_max_rads2
+        cmd_timeout = 1 / WHEEL_CONTROL_PLUS_CONFIG.expected_cmd_rate_hz
         for mtr in (LEFT, RIGHT):
             # Timeout: stop if no recent command
             age = (self.lastnow - self.cmdtime[mtr]).nanoseconds * 1e-9
-            if age > 1 / EXPECTED_COMMAND_RATE:
+            if age > cmd_timeout:
                 self.cmdvel[mtr] = 0.0
 
             # 1. Clamp the command velocity to the max velocity.
-            v_des = sat(self.cmdvel[mtr], V_MAX)
+            v_des = sat(self.cmdvel[mtr], v_max)
 
-            # 2. Clamp acceleration to A_MAX.
+            # 2. Clamp acceleration to a_max.
             dv = v_des - self.vel_des[mtr]
-            max_dv = A_MAX * self.dt
+            max_dv = a_max * self.dt
             dv = sat(dv, max_dv)
-            
+
             # 3. Update the desired velocity.
             self.vel_des[mtr] = self.vel_des[mtr] + dv
-            
+
     def compute_feedback_vel(self):
-        """Compute feedback vel from pos error: v_fbk = error / T_FBK."""
+        """Compute feedback vel from pos error: v_fbk = error / t_fbk_s."""
         v_fbk = [0.0, 0.0]
-        if APPLY_FEEDBACK:
+        if WHEEL_CONTROL_PLUS_CONFIG.apply_feedback:
+            emax = WHEEL_CONTROL_PLUS_CONFIG.error_max_rad
+            t_fbk = WHEEL_CONTROL_PLUS_CONFIG.t_fbk_s
             for mtr in (LEFT, RIGHT):
                 error = self.pos_des[mtr] - self.pos[mtr]
-                error = sat(error, ERROR_MAX)  # limit the error to prevent extreme feedback
-                v_fbk[mtr] = error / T_FBK
+                error = sat(error, emax)  # limit the error to prevent extreme feedback
+                v_fbk[mtr] = error / t_fbk
         return v_fbk
     
     def update_pwm_des(self, vel):
@@ -279,29 +276,30 @@ class WheelControlNode(Node):
         Final values are clamped
         to +/-PWM_MAX and stored in self.pwm_des.
         """
+        pwm_max = WHEEL_CONTROL_PLUS_CONFIG.pwm_max
         raw = [0.0, 0.0]
         for mtr in (LEFT, RIGHT):
-            pwm_per_rads = PWM_PER_RADS_LEFT if mtr == LEFT else PWM_PER_RADS_RIGHT
-            pwm = vel[mtr] * pwm_per_rads
-            pwm_offset = PWM_OFFSET_LEFT if mtr == LEFT else PWM_OFFSET_RIGHT
-            raw[mtr] = inflate(pwm, pwm_offset)
+            mc = (WHEEL_CONTROL_PLUS_CONFIG.left if mtr == LEFT
+                  else WHEEL_CONTROL_PLUS_CONFIG.right)
+            pwm = vel[mtr] * mc.pwm_per_rads
+            raw[mtr] = inflate(pwm, mc.pwm_offset)
 
 
-        # If either motor exceeds PWM_MAX, slow the other to preserve the difference.
-        if FLIP_OVERFLOW:
+        # If either motor exceeds pwm_max, slow the other to preserve the difference.
+        if WHEEL_CONTROL_PLUS_CONFIG.flip_overflow:
             abs_pwm = [abs(raw[LEFT]), abs(raw[RIGHT])]
-            if abs_pwm[LEFT] > PWM_MAX or abs_pwm[RIGHT] > PWM_MAX:
+            if abs_pwm[LEFT] > pwm_max or abs_pwm[RIGHT] > pwm_max:
                 if abs_pwm[LEFT] >= abs_pwm[RIGHT]:
-                    overflow = abs_pwm[LEFT] - PWM_MAX
-                    raw[LEFT] = PWM_MAX * (1 if raw[LEFT] > 0 else -1)
+                    overflow = abs_pwm[LEFT] - pwm_max
+                    raw[LEFT] = pwm_max * (1 if raw[LEFT] > 0 else -1)
                     raw[RIGHT] -= overflow * (1 if raw[RIGHT] > 0 else -1)
                 else:
-                    overflow = abs_pwm[RIGHT] - PWM_MAX
-                    raw[RIGHT] = PWM_MAX * (1 if raw[RIGHT] > 0 else -1)
+                    overflow = abs_pwm[RIGHT] - pwm_max
+                    raw[RIGHT] = pwm_max * (1 if raw[RIGHT] > 0 else -1)
                     raw[LEFT] -= overflow * (1 if raw[LEFT] > 0 else -1)
 
         for mtr in (LEFT, RIGHT):
-            self.pwm_des[mtr] = sat(raw[mtr], PWM_MAX)
+            self.pwm_des[mtr] = sat(raw[mtr], pwm_max)
             
         # self.logger.info(f"Input vel into PWM mapping: {vel}, raw PWM before saturation: {str(raw)}, final PWM after saturation: {str(self.pwm_des)}")
 
@@ -337,9 +335,10 @@ class WheelControlNode(Node):
         try:
             pwmL = self.pwm_des[LEFT]
             pwmR = self.pwm_des[RIGHT]
-            if MOTOR_ALWAYS_ON:
-                if abs(pwmL) < PWM_KEEPALIVE: pwmL = PWM_KEEPALIVE
-                if abs(pwmR) < PWM_KEEPALIVE: pwmR = PWM_KEEPALIVE
+            if WHEEL_CONTROL_PLUS_CONFIG.motor_always_on:
+                ka = WHEEL_CONTROL_PLUS_CONFIG.pwm_keepalive
+                if abs(pwmL) < ka: pwmL = ka
+                if abs(pwmR) < ka: pwmR = ka
             self.driver.pwm(pwmL, pwmR)
         except:
             self.logger.warn(f"Unable to command PWM of {self.pwm_des[LEFT]}, {self.pwm_des[RIGHT]} to the driver.")
@@ -349,13 +348,13 @@ class WheelControlNode(Node):
         self.phi += self.dt * self.omega
 
         # Detect stationary via filtered wheel vels (dwell-gated).
-        below = (abs(self.vel[LEFT])  < STATIONARY_VEL_THRESH and
-                 abs(self.vel[RIGHT]) < STATIONARY_VEL_THRESH)
+        vthr = WHEEL_CONTROL_PLUS_CONFIG.stationary.vel_thresh_rads
+        below = (abs(self.vel[LEFT]) < vthr and abs(self.vel[RIGHT]) < vthr)
         if below:
             if self.stationary_since is None:
                 self.stationary_since = now
             elapsed = (now - self.stationary_since).nanoseconds * 1e-9
-            self.stationary = elapsed >= STATIONARY_HOLD_SEC
+            self.stationary = elapsed >= WHEEL_CONTROL_PLUS_CONFIG.stationary.hold_sec
         else:
             self.stationary_since = None
             self.stationary = False
@@ -363,7 +362,7 @@ class WheelControlNode(Node):
         # Edge-triggered logs on stationary transitions.
         if self.stationary and not self.stationary_prev:
             self.offset_at_entry = self.gyro.offset
-            if STATIONARY_GYRO_OFFSET_RECAL:
+            if WHEEL_CONTROL_PLUS_CONFIG.stationary_gyro_offset_recal:
                 self.logger.debug(
                     f"[stationary] recal ON "
                     f"(offset={self.gyro.offset:.5f} rad/s)"
@@ -382,8 +381,8 @@ class WheelControlNode(Node):
         # When truly stationary, residual = offset error (EMA over runs)
         # offset_new = offset_old + alpha * (omegaraw - offset_old)
         # = (1 - alpha) * offset_old + alpha * omegaraw
-        if STATIONARY_GYRO_OFFSET_RECAL and self.stationary:
-            self.gyro.offset += GYRO_OFFSET_ALPHA * self.omega
+        if WHEEL_CONTROL_PLUS_CONFIG.stationary_gyro_offset_recal and self.stationary:
+            self.gyro.offset += WHEEL_CONTROL_PLUS_CONFIG.gyro_offset_alpha * self.omega
             self.logger.debug(f"gyro.offset: {self.gyro.offset}")
 
         # Publish /stationary.
@@ -394,7 +393,7 @@ class WheelControlNode(Node):
         # Publish the actual and desired wheel states.  The number
         # position/velocity/efforts elements should either match the
         # number of names or be zero.
-        self.pubcount = (self.pubcount + 1) % PUBLISHCYCLE
+        self.pubcount = (self.pubcount + 1) % WHEEL_CONTROL_PLUS_CONFIG.publish_cycle
         if not self.pubcount:
             msg = JointState()
             msg.header.stamp = now.to_msg()

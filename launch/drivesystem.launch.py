@@ -22,6 +22,8 @@ from launch             import LaunchDescription
 from launch.actions     import Shutdown
 from launch_ros.actions import Node
 
+from project.config import MAP_CONFIG
+
 OFFLOAD = True # Whether to offload to external laptop
 # Additional nodes launched when not offloading:
 #   - rviz2
@@ -99,7 +101,8 @@ def generate_launch_description():
             on_exit    = Shutdown())
         ####### Map Server and Lifecycle Manager #############################
 
-        mapfile = os.path.join(pkgdir('shared169'), 'maps/churchsideroom.yaml')
+        # Single source of truth: edit MAP_CONFIG.map_file in project/config.py.
+        mapfile = os.path.join(pkgdir('shared169'), MAP_CONFIG.map_file)
 
         # The map server publishes an existing map.  It is part of the
         # navigation stack, which requires a lifecycle manager to start.

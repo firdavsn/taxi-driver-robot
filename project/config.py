@@ -1,195 +1,322 @@
 """
 config.py
 
-This file contains the configuration parameters for the project.
+Modular project config. Each registered node has *NodeConfig dataclass;
+big subsystems (planner lib, trajopt MPC, gyro calib, dyn obstacle map)
+get own *Config dataclass embedded in matching *NodeConfig. Cross-cutting
+facts (robot dims, map file + occupancy threshold) live in RobotConfig /
+MapConfig, referenced wherever needed.
 
-There are several sections in this file corresponding to different components of the project.
-The sections are as follows:
-1. Wheel Control: Parameters for the wheel control system, including time constants and settings
-2. Odometry: Configuration settings for the odometry fusion
+Usage:
+    from project.config import WHEEL_CONTROL_PLUS_CONFIG
+    t = WHEEL_CONTROL_PLUS_CONFIG.t_fbk_s
 """
-# ---- LIDAR Parameters ------------------------------------------------
+from __future__ import annotations
 
-# T_SHIFT = 0.027 # Time shift to apply to lidar scans (s) -- hand-tuned to align with IMU (MUST SET IN LIDAR.LAUNCH.PY and )
+from dataclasses import dataclass, field
+from math import pi
 
-
-# ---- Wheel Control Parameters ----------------------------------------
-
-# Time constants for position feedback and velocity filtering (seconds)
-T_FBK          = 0.05
-T_FILTER       = 0.2
-
-# Slopes and deadband offsets for converting from desired velocity to PWM
-PWM_PER_RADS_LEFT   = 1/(0.02055*4)
-PWM_PER_RADS_RIGHT  = 1/(0.0231*4)
-# PWM_OFFSET_LEFT     = 74.675
-PWM_OFFSET_LEFT     = 40
-# PWM_OFFSET_RIGHT    = 67.575
-PWM_OFFSET_RIGHT    = 40
-
-# Limits imposed in desired velocity
-PWM_MAX             = 250
-PWM_MAX_V           = 225 # for velocity commands
-V_MAX_LEFT          = (PWM_MAX_V-PWM_OFFSET_LEFT)/PWM_PER_RADS_LEFT # rad/s
-V_MAX_RIGHT         = (PWM_MAX_V-PWM_OFFSET_RIGHT)/PWM_PER_RADS_RIGHT # rad/s
-V_MAX               = min(V_MAX_LEFT, V_MAX_RIGHT) # rad/s
-A_MAX               = V_MAX # going from 0 to v_max in 1 second (rad/s^2)
-ERROR_MAX           = 1 # max position error for feedback (rad)
-MOTOR_ALWAYS_ON     = True
-PWM_KEEPALIVE       = 25 # |pwm| floor when MOTOR_ALWAYS_ON; below PWM_OFFSET so motor stays still, but high enough to draw current and keep the battery's BMS from auto-cutting
-
-# Control settings
-FILTER_VEL = True  # low-pass filter velocity 
-APPLY_FEEDBACK = True  # apply position feedback
-FLIP_OVERFLOW = False # manage overflows in commands by shifting the overflow to the other wheel
-
-# Desired loop rates
-SERVORATE    = 200.0 # wheel control loop  (Hz)
-PUBLISHRATE  =  50.0 # wheel control node publishing (Hz)
-PUBLISHCYCLE = int(SERVORATE / PUBLISHRATE) # num control cycles between publishes
-EXPECTED_COMMAND_RATE = 4.0 # expected rate of incoming velocity commands (Hz) (used for timeout)
+from project.planning.planner import PlannerConfig
 
 
-# ---- Odometry Parameters ---------------------------------------------
+# =============================================================================
+# Cross-cutting sub-configs
+# =============================================================================
 
-USE_GYRO_FOR_HEADING = True # True => only gyro heading; False => Ooly encoders
+@dataclass
+class RobotConfig:
+    """Physical bot dims. Used by odometry, autodrive corridor, planner.
 
-# Zero-motion gating: dtheta = 0 (not dphi_gyro) when stationary + USE_GYRO_FOR_HEADING
-ZERO_MOTION_GYRO_GATING      = True
-
-# EMA-reestimate gyro offset while stationary (in wheelcontrolplus)
-STATIONARY_GYRO_OFFSET_RECAL = False
-
-# Stationary detection
-STATIONARY_VEL_THRESH        = 0.05   # per-wheel |vel| threshold (rad/s)
-STATIONARY_HOLD_SEC          = 0.5    # dwell before "stationary" detected (s)
-
-# EMA alpha for gyro offset update @ SERVORATE (200 Hz); ~5s time const
-GYRO_OFFSET_ALPHA            = 0.001
+    halfwidth_m = wheel-track halfwidth (encoder math).
+    body_halfwidth_m = outer halfwidth for clearance + corridor sizing.
+    """
+    wheel_radius_m:    float = 0.0325                       # R [m]
+    halfwidth_m:       float = (0.257 - 0.037) / 2          # d [m]; ~0.110
+    body_halfwidth_m:  float = 0.15                         # outer hw + margin [m]
 
 
-# ---- Autonomous Driving Parameters -----------------------------------
+@dataclass
+class MapConfig:
+    """Static occupancy map: file + interp threshold.
 
-# Strategy: 'always_drive_cos_scale' (vx scales by cos(theta_err))
-#        or 'rotate_then_drive' (rotate-in-place, then drive straight).
-#        or 'trajopt' (MPC-based trajectory optimization)
-DRIVING_STRATEGY = 'trajopt'
-
-# Velocity caps.
-V_MAX_AUTO         = 0.3    # fwd vel cap [m/s]
-WZ_MAX_AUTO        = 2.5    # spin vel cap [rad/s]
-
-T_DRIVE            = 1.0    # control time const [s]
-
-# Phase thresholds. D_CLOSE_WAYPOINT > D_CLOSE so the bot rolls through
-# intermediate waypoints; final goal still uses the tight D_CLOSE.
-THETA_CLOSE      = 0.10   # rad, ROTATE -> DRIVE
-D_CLOSE          = 0.05   # [m] -- final-goal arrival
-D_CLOSE_WAYPOINT = 0.10   # [m] -- intermediate-waypoint advance
-THETA_DONE       = 0.05   # rad, ALIGN -> DONE
-
-# Lidar corridor (front rect in lidar frame).
-CORRIDOR_HALFWIDTH = 0.15   # [m] robot halfwidth + margin
-CORRIDOR_STOP_DIST = 0.40   # [m] stop-margin ahead of bot
-
-# Master toggle for the replan + dynamic-obstacle-map flow. When False,
-# /path_blocked is still published (diagnostic) but planner_node ignores
-# it and the obstacle map stays static-only.
-ALLOW_REPLAN       = True
-
-# /path_blocked = True iff corridor suppresses vx > STUCK_DEBOUNCE_S.
-STUCK_DEBOUNCE_S   = 1.5    # s
-
-# Obstacle map: on /path_blocked, accumulate log-odds from N scans
-# (hits in free cells >= margin from static walls), threshold to mark,
-# replan, brute-force reset on next event.
-OBSTACLE_SCAN_COUNT        = 5      # scans per replan window
-OBSTACLE_LOGODDS_HIT       = 0.85   # per-beam increment
-OBSTACLE_LOGODDS_THRESHOLD = 1.70   # mark-blocked threshold
-OBSTACLE_WALL_MARGIN       = 0.10   # [m] min EDT dist from static wall
-OBSTACLE_SCAN_MAX_RANGE    = 1.5    # [m] max lidar range
-OBSTACLE_MAP_PUB_HZ        = 1.0    # /obstacle_map publish [Hz]
-
-# ---- Localization -----------------------------------------------
-# Occupancy threshold (0..100) above which a cell is considered a wall candidate.
-WALL_THRESHOLD = 50    # %
-OUTLIER_DIST_THRESHOLD_M = 0.3/2 # Outlier rejection distance threshold (m)
-# The higher the T_LOCALIZE, the more smoothing (less aggressive updates) in the map2odom during localization.
-T_LOCALIZE = 1.0 # Localization time constant to smooth map2odom updates (s) -- # dt ~ 0.13s typically
-SCAN_STRIDE = 5 # Process every Nth scan point (decimation knob; (f) in goals5.pdf 7)
-WEIGHTED_SCAN = True # If True, weight scan points in the localization optimization by their distance to the robot
-DAMPEN_LOCALIZATION_WHEN_SPINNING = True # If True, increase T_LOCALIZE when angular velocity is high to dampen updates
+    map_file rel to shared169 `share/.../maps/`; launch files resolve via
+    pkgdir('shared169'). Single source of truth -- both
+    drivesystem.launch.py + offload.launch.py read it.
+    """
+    map_file:           str = 'maps/churchsidemaze1.yaml'
+    wall_threshold_pct: int = 50    # cell > this -> wall
 
 
-# ---- Planner Parameters ----------------------------------------------
-
-import math as _math
-
-# Algorithm: 'astar' | 'prm' | 'rrt' | 'dualtree'.
-PLANNER_ALGORITHM      = 'prm'
-
-# Robot inflation [m]. Must exceed CORRIDOR_HALFWIDTH so the runtime fwd
-# corridor gate doesn't trip on walls flanking a body-clear path.
-PLANNER_CLEARANCE_M    = CORRIDOR_HALFWIDTH + 0.05
-
-# Wall-repulsion edge-cost bias: factor = 1 + alpha*exp(-(d-clearance)/scale).
-# alpha=0 disables. A*/PRM only.
-PLANNER_CLEARANCE_BIAS_ALPHA = 1.5
-PLANNER_CLEARANCE_BIAS_SCALE = 0.10  # [m]
-
-# Motion primitives.
-PLANNER_DSTEP          = 0.10           # arc len / primitive [m]
-PLANNER_THETA_STEP     = _math.pi / 8   # turn step [rad]
-PLANNER_ALLOW_REVERSE  = True
-
-# A* grid.
-PLANNER_ASTAR_XY_RES       = 0.10
-PLANNER_ASTAR_THETA_LEVELS = 16
-
-# PRM.
-PLANNER_PRM_N_SAMPLES   = 500
-PLANNER_PRM_K_NEIGHBORS = 15
-
-# RRT / Dual Tree.
-PLANNER_RRT_DSTEP       = 0.20
-PLANNER_RRT_MAX_NODES   = 1500
-PLANNER_RRT_GOAL_BIAS   = 0.10
-
-# Local planner substep [m] + greedy shortcut.
-PLANNER_CONNECT_STEP    = 0.05
-PLANNER_POSTPROCESS     = True
+@dataclass
+class MotorCalibConfig:
+    """Per-wheel desired-vel -> PWM calib."""
+    pwm_per_rads: float
+    pwm_offset:   float = 40.0
 
 
-# ---- Trajectory Optimization (MPC) Parameters ----------------------------
+@dataclass
+class StationaryDetectConfig:
+    """Zero-motion detect (per-wheel |vel| thresh + dwell)."""
+    vel_thresh_rads: float = 0.05
+    hold_sec:        float = 0.5
 
-# MPC horizon and timestep
-TRAJOPT_N            = 30       # steps
-TRAJOPT_DT           = 0.25    # s/step  Amount of time between control updates; also affects discretization of dynamics and cost. Lower => more accurate, but higher solve time.
-TRAJOPT_HZ           = 10.0    # MPC solve rate [Hz]
-TRAJOPT_SQP_ITERS    = 4       # SQP linearization iterations per solve
 
-# State cost (Q diagonal): position and heading weights.
-# R << Q ensures robot penalizes goal deviation more than control effort.
-TRAJOPT_Q_XY         = 10.0   # x, y cost weight
-TRAJOPT_Q_THETA      = 2.0    # heading cost weight
+@dataclass
+class GyroCalibConfig:
+    """L3GD20H gyro calib."""
+    scale_adjustment:  float = 3600 / 3537      # mult scale
+    cal_std_threshold: float = 0.01             # STD thresh for cal pass
+    cal_samples:       int   = 400              # cal samples
+    cal_dt_s:          float = 0.005            # sample dt (200 Hz)
 
-# Control cost (R diagonal)
-TRAJOPT_R_V          = 0.05   # linear velocity cost
-TRAJOPT_R_W          = 0.07   # angular velocity cost
 
-# Constraints
-TRAJOPT_DSAFE        = 0.20   # min EDT distance to obstacle -- used in distance constraint[m]
-TRAJOPT_D_ACCEPT     = 0.15   # waypoint acceptance radius [m]
+@dataclass
+class ObstacleMapConfig:
+    """Dyn log-odds obstacle layer (planner_node)."""
+    scan_count:         int   = 5       # scans / replan window
+    logodds_hit:        float = 0.85    # per-beam increment
+    logodds_threshold:  float = 1.70    # mark-blocked thresh
+    wall_margin_m:      float = 0.10    # min EDT dist from static wall
+    scan_max_range_m:   float = 1.5     # max lidar range
+    pub_hz:             float = 1.0     # /obstacle_map pub rate
 
-# Delay compensation: forward-predict state by this much before each solve
-TRAJOPT_DELAY_S      = 0.05   # s (accounts for network + solver latency)
 
-# Staleness / watchdog tolerances for autodrive consumer side.
-TRAJOPT_MAX_TRAJ_AGE_S = 0.5  # max age of times[0] vs t_now before bailing [s]
-TRAJOPT_PRESTART_TOL_S = 0.05 # tolerance on t_now < times[0] before zero out [s]
-TRAJOPT_TIMEOUT_S      = 1.0  # silence on /trajopt/traj_states before fallback [s]
+@dataclass
+class TrajoptConfig:
+    """MPC traj optimizer (trajopt_solver + trajopt_node)."""
+    # Horizon + rate
+    horizon_n:        int   = 30
+    dt_s:             float = 0.25      # s/step (also discretizes dynamics)
+    solve_hz:         float = 10.0      # MPC re-solve rate
+    sqp_iters:        int   = 4         # SQP linearizations / solve
+    # Costs (Q diag = state, R diag = control)
+    q_xy:             float = 10.0
+    q_theta:          float = 2.0
+    r_v:              float = 0.05
+    r_w:              float = 0.07
+    # Constraints
+    dsafe_m:          float = 0.20      # min EDT dist for dist constraint
+    d_accept_m:       float = 0.15      # waypt accept radius
+    # Other
+    delay_s:          float = 0.05      # fwd-predict before each solve
+    sqp_converge_tol: float = 1e-3      # avg per-cell state delta early-exit
+    debug:            bool  = True      # extra logging
 
-# SQP early-exit tolerance (avg per-cell state delta btwn iters).
-TRAJOPT_SQP_CONVERGE_TOL = 1e-3
 
-TRAJOPT_DEBUG_MODE = True # Adds extra logging
+@dataclass
+class TrajoptConsumerConfig:
+    """Autodrive-side knobs for /trajopt/* (NOT solver)."""
+    max_traj_age_s: float = 0.5    # times[0] vs t_now max age before bail [s]
+    prestart_tol_s: float = 0.05   # tol on t_now < times[0] before zero [s]
+    timeout_s:      float = 1.0    # /trajopt/traj_states silence -> fallback [s]
+
+
+@dataclass
+class AutoDriveCorridorConfig:
+    """Front rect lidar corridor (lidar frame) used by autodrive."""
+    halfwidth_m:      float = 0.15      # bot halfwidth + margin
+    stop_dist_m:      float = 0.40      # stop margin ahead of bot
+    stuck_debounce_s: float = 1.5       # corridor-suppress dwell -> /path_blocked
+
+
+# =============================================================================
+# Per-node configs
+# =============================================================================
+
+@dataclass
+class EncoderNodeConfig:
+    """Encoder GPIO + gear ratios (HW; Pi only)."""
+    counts_per_rev: int   = 16          # magnetic disk (not wheel)
+    l_gear_ratio:   float = 49.0
+    r_gear_ratio:   float = 49.0
+    enc_cha_left:   int = 23
+    enc_chb_left:   int = 22
+    enc_cha_right:  int = 24
+    enc_chb_right:  int = 25
+
+
+@dataclass
+class DriverNodeConfig:
+    """Motor driver pins / dirs (HW; Pi only)."""
+    mtr_num_left:  int = 0
+    mtr_num_right: int = 1
+    mtr_dir_left:  int = 1
+    mtr_dir_right: int = 1
+
+
+@dataclass
+class GyroNodeConfig:
+    """L3GD20H gyro driver (HW; Pi only)."""
+    calib: GyroCalibConfig = field(default_factory=GyroCalibConfig)
+
+
+@dataclass
+class WheelControlNodeConfig:
+    """Wheel control loop. Covers BOTH wheelcontrol.py + wheelcontrolplus.py.
+
+    Fields below `# ---- Plus-only` divider used only by wheelcontrolplus
+    (gyro fusion + stationary detect + battery-keepalive). Legacy
+    wheelcontrol ignores them; one config covers both.
+    """
+    # Per-wheel calib
+    left:  MotorCalibConfig = field(
+        default_factory=lambda: MotorCalibConfig(pwm_per_rads=1 / (0.02055 * 4)))
+    right: MotorCalibConfig = field(
+        default_factory=lambda: MotorCalibConfig(pwm_per_rads=1 / (0.0231 * 4)))
+    # Time consts
+    t_fbk_s:    float = 0.05            # pos-fbk time const
+    t_filter_s: float = 0.20            # vel LPF time const
+    # Limits
+    pwm_max:       int   = 250
+    pwm_max_v:     int   = 225          # for vel cmds
+    error_max_rad: float = 1.0          # max pos error for fbk
+    # Switches
+    filter_vel:     bool = True         # LPF vel
+    apply_feedback: bool = True         # apply pos fbk
+    flip_overflow:  bool = False        # spill PWM overflow to other wheel
+    # Rates
+    servo_rate_hz:        float = 200.0
+    publish_rate_hz:      float = 50.0
+    expected_cmd_rate_hz: float = 4.0   # for stale-cmd timeout
+
+    # ---- Plus-only fields (ignored by legacy wheelcontrol.py) ---------------
+    motor_always_on:              bool  = True
+    pwm_keepalive:                int   = 25     # |pwm| floor when motor_always_on
+    stationary:                   StationaryDetectConfig = field(
+                                      default_factory=StationaryDetectConfig)
+    stationary_gyro_offset_recal: bool  = False  # EMA-recal gyro offset stationary
+    gyro_offset_alpha:            float = 0.001  # EMA alpha @ servo_rate_hz
+
+    # Derived rates
+    @property
+    def publish_cycle(self) -> int:
+        """Servo cycles btwn publishes."""
+        return int(self.servo_rate_hz / self.publish_rate_hz)
+
+    @property
+    def v_max_left_rads(self) -> float:
+        """Max L-wheel vel [rad/s]."""
+        return (self.pwm_max_v - self.left.pwm_offset) / self.left.pwm_per_rads
+
+    @property
+    def v_max_right_rads(self) -> float:
+        """Max R-wheel vel [rad/s]."""
+        return (self.pwm_max_v - self.right.pwm_offset) / self.right.pwm_per_rads
+
+    @property
+    def v_max_rads(self) -> float:
+        """Binding-wheel max vel [rad/s]."""
+        return min(self.v_max_left_rads, self.v_max_right_rads)
+
+    @property
+    def a_max_rads2(self) -> float:
+        """Max wheel accel: 0 -> v_max in 1 s."""
+        return self.v_max_rads
+
+
+@dataclass
+class OdometryNodeConfig:
+    """Odom fusion (pubs /odom + map<-odom TF source)."""
+    robot:                   RobotConfig = field(default_factory=RobotConfig)
+    use_gyro_for_heading:    bool = True   # True => gyro only; False => encoders
+    zero_motion_gyro_gating: bool = True   # dtheta=0 when stationary + gyro head
+
+
+@dataclass
+class AutoDriveNodeConfig:
+    """Autonomous goal-tracking node."""
+    # Strategy
+    driving_strategy: str = 'trajopt'
+    # ^ 'always_drive_cos_scale' (vx scales by cos(theta_err))
+    #   'rotate_then_drive'      (rotate-in-place, then drive straight)
+    #   'trajopt'                (MPC tracking)
+    # Vel caps (mirrored in TrajoptNodeConfig so solver respects same
+    # envelope; keep in sync)
+    v_max_auto:  float = 0.3
+    wz_max_auto: float = 2.5
+    t_drive_s:   float = 1.0    # control time const (slow down near goal)
+    # Phase thresholds
+    theta_close:        float = 0.10    # ROTATE -> DRIVE [rad]
+    theta_done:         float = 0.05    # ALIGN  -> DONE  [rad]
+    d_close_m:          float = 0.05    # final-goal arrival
+    d_close_waypoint_m: float = 0.10    # intermediate-waypt advance
+    # Subsystems
+    corridor:         AutoDriveCorridorConfig = field(default_factory=AutoDriveCorridorConfig)
+    trajopt_consumer: TrajoptConsumerConfig   = field(default_factory=TrajoptConsumerConfig)
+
+
+@dataclass
+class LocalizeNodeConfig:
+    """Map-based scan-matching localize."""
+    map: MapConfig = field(default_factory=MapConfig)
+    outlier_dist_m:        float = 0.15      # outlier rejection [m]
+    t_localize_s:          float = 1.0       # LPF time const on map->odom delta
+    scan_stride:           int   = 5         # process every Nth scan pt
+    weighted_scan:         bool  = True      # weight pts by range in LSQ
+    dampen_when_spinning:  bool  = True      # scale t_localize *= (1+|w|)
+
+
+@dataclass
+class PlannerNodeConfig:
+    """Path planner node (wraps decoupled planner lib)."""
+    # Map + dyn obstacle layer
+    map:      MapConfig         = field(default_factory=MapConfig)
+    obstacle: ObstacleMapConfig = field(default_factory=ObstacleMapConfig)
+    # Algorithm
+    algorithm: str = 'prm'      # 'astar' | 'prm' | 'rrt' | 'dualtree'
+    # Decoupled lib config (project.planning.planner.PlannerConfig).
+    # clearance_m must exceed AutoDriveCorridorConfig.halfwidth_m so
+    # autodrive fwd corridor doesn't trip on walls flanking body-clear path.
+    planner: PlannerConfig = field(default_factory=lambda: PlannerConfig(
+        dstep                = 0.10,
+        theta_step           = pi / 8,
+        allow_reverse        = True,
+        astar_xy_res         = 0.10,
+        astar_theta_levels   = 16,
+        prm_n_samples        = 500,
+        prm_k_neighbors      = 15,
+        rrt_dstep            = 0.20,
+        rrt_max_nodes        = 1500,
+        rrt_goal_bias        = 0.10,
+        connect_step         = 0.05,
+        clearance_m          = 0.15 + 0.05,   # AutoDriveCorridorConfig.halfwidth_m + 0.05
+        clearance_bias_alpha = 1.5,
+        clearance_bias_scale = 0.10,
+        postprocess          = True,
+        seed                 = None,
+    ))
+    # Master toggle for replan + dyn obstacle accum. False => /path_blocked
+    # still pubbed (diagnostic) but planner_node ignores it; obstacle map
+    # stays static-only.
+    allow_replan: bool = True
+
+
+@dataclass
+class TrajoptNodeConfig:
+    """Offboard traj opt node (MPC). Laptop-side."""
+    map:     MapConfig     = field(default_factory=MapConfig)
+    trajopt: TrajoptConfig = field(default_factory=TrajoptConfig)
+    # Mirror autodrive caps so MPC respects same envelope.
+    v_max_auto:  float = 0.3
+    wz_max_auto: float = 2.5
+    t_drive_s:   float = 1.0
+    clearance_m: float = 0.15 + 0.05    # = planner clearance
+
+
+# =============================================================================
+# Registry: module-level instances at current defaults.
+# Import from node files; don't construct ad-hoc instances.
+# =============================================================================
+
+ENCODER_CONFIG            = EncoderNodeConfig()
+DRIVER_CONFIG             = DriverNodeConfig()
+GYRO_CONFIG               = GyroNodeConfig()
+WHEEL_CONTROL_CONFIG      = WheelControlNodeConfig()    # legacy wheelcontrol.py
+WHEEL_CONTROL_PLUS_CONFIG = WheelControlNodeConfig()    # wheelcontrolplus.py
+ODOMETRY_CONFIG           = OdometryNodeConfig()
+AUTODRIVE_CONFIG          = AutoDriveNodeConfig()
+LOCALIZE_CONFIG           = LocalizeNodeConfig()
+PLANNER_CONFIG            = PlannerNodeConfig()
+TRAJOPT_CONFIG            = TrajoptNodeConfig()
+# Cross-cutting MapConfig alias (launch files use this).
+MAP_CONFIG                = LOCALIZE_CONFIG.map

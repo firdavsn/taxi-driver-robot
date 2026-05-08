@@ -51,15 +51,7 @@ from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
 
-from project.config import (
-    DRIVING_STRATEGY,
-    V_MAX_AUTO, WZ_MAX_AUTO,
-    T_DRIVE,
-    THETA_CLOSE, D_CLOSE, D_CLOSE_WAYPOINT, THETA_DONE,
-    CORRIDOR_HALFWIDTH, CORRIDOR_STOP_DIST,
-    STUCK_DEBOUNCE_S,
-    TRAJOPT_MAX_TRAJ_AGE_S, TRAJOPT_PRESTART_TOL_S, TRAJOPT_TIMEOUT_S,
-)
+from project.config import AUTODRIVE_CONFIG
 
 
 # Phase tags (str so they log nicely).
@@ -84,9 +76,9 @@ class AutoDriveNode(Node):
         super().__init__(name)
 
         # Sanity-check the strategy knob (see config.py).
-        assert DRIVING_STRATEGY in (
+        assert AUTODRIVE_CONFIG.driving_strategy in (
             "rotate_then_drive", "always_drive_cos_scale", "trajopt"
-        ), f"DRIVING_STRATEGY '{DRIVING_STRATEGY}' not supported yet"
+        ), f"driving_strategy '{AUTODRIVE_CONFIG.driving_strategy}' not supported yet"
 
         # Pose (from /odom).
         self.x = 0.0
@@ -174,8 +166,10 @@ class AutoDriveNode(Node):
 
         self.get_logger().info("AutoDrive running")
         self.get_logger().info(
-            f"Strategy={DRIVING_STRATEGY}, V_MAX={V_MAX_AUTO:.2f} m/s, "
-            f"WZ_MAX={WZ_MAX_AUTO:.2f} rad/s, T_DRIVE={T_DRIVE:.2f} s"
+            f"Strategy={AUTODRIVE_CONFIG.driving_strategy}, "
+            f"V_MAX={AUTODRIVE_CONFIG.v_max_auto:.2f} m/s, "
+            f"WZ_MAX={AUTODRIVE_CONFIG.wz_max_auto:.2f} rad/s, "
+            f"T_DRIVE={AUTODRIVE_CONFIG.t_drive_s:.2f} s"
         )
 
     def shutdown(self) -> None:
@@ -190,24 +184,25 @@ class AutoDriveNode(Node):
 
     def _compute_cmd_w(self, theta_err: float) -> float:
         """Compute angular velocity command to get to goal based on heading error."""
-        return sat(theta_err / T_DRIVE, WZ_MAX_AUTO)
+        return sat(theta_err / AUTODRIVE_CONFIG.t_drive_s, AUTODRIVE_CONFIG.wz_max_auto)
 
     def _compute_cmd_rotate_first(self, d: float, theta_err: float) -> tuple[float, float]:
         """Given distance and heading error to target, compute (vx, wz)."""
-        if abs(theta_err) > THETA_CLOSE:
+        if abs(theta_err) > AUTODRIVE_CONFIG.theta_close:
             self._set_phase(ROTATE)
             vx = 0.0
             wz = self._compute_cmd_w(theta_err)
         else:
             self._set_phase(DRIVE)
-            vx = sat(d / T_DRIVE, V_MAX_AUTO)
+            vx = sat(d / AUTODRIVE_CONFIG.t_drive_s, AUTODRIVE_CONFIG.v_max_auto)
             wz = self._compute_cmd_w(theta_err)
         return (vx, wz)
 
     def _compute_cmd_always_drive(self, d: float, theta_err: float) -> tuple[float, float]:
         """Given distance and heading error to target, compute (vx, wz)."""
         self._set_phase(DRIVE)
-        vx = sat(d / T_DRIVE * np.cos(theta_err), V_MAX_AUTO)
+        vx = sat(d / AUTODRIVE_CONFIG.t_drive_s * np.cos(theta_err),
+                 AUTODRIVE_CONFIG.v_max_auto)
         wz = self._compute_cmd_w(theta_err)
         return (vx, wz)
 
@@ -216,7 +211,7 @@ class AutoDriveNode(Node):
 
         Returns: (vx, wz) -- body fwd/spin vel [m/s, rad/s]. Zero if no goal.
         """
-        if DRIVING_STRATEGY == 'trajopt' and not self.qp_infeasible:
+        if AUTODRIVE_CONFIG.driving_strategy == 'trajopt' and not self.qp_infeasible:
             return self._compute_cmd_trajopt()
 
         if self.goal is None:
@@ -229,14 +224,15 @@ class AutoDriveNode(Node):
 
         # Looser arrival tol on intermediate waypoints so the bot rolls
         # through corners; tight tol on the final goal.
-        d_arrive = D_CLOSE_WAYPOINT if self.path else D_CLOSE
+        d_arrive = (AUTODRIVE_CONFIG.d_close_waypoint_m
+                    if self.path else AUTODRIVE_CONFIG.d_close_m)
 
         if d > d_arrive:
             # Not at target position yet -- ROTATE or DRIVE.
             theta_target = atan2(dy, dx)
             theta_err    = wrap(theta_target - self.theta)
-            
-            if DRIVING_STRATEGY == "always_drive_cos_scale":
+
+            if AUTODRIVE_CONFIG.driving_strategy == "always_drive_cos_scale":
                 vx, wz = self._compute_cmd_always_drive(d, theta_err)
             else:  # rotate_then_drive, or trajopt falling back on QP infeasibility
                 vx, wz = self._compute_cmd_rotate_first(d, theta_err)
@@ -248,12 +244,12 @@ class AutoDriveNode(Node):
             # at every waypoint kills that. rotate_then_drive keeps ALIGN
             # since explicit pre-rotation matches its philosophy.
             # Final waypoint always ALIGNs to the user-clicked goal heading.
-            if DRIVING_STRATEGY == "always_drive_cos_scale" and self.path:
+            if AUTODRIVE_CONFIG.driving_strategy == "always_drive_cos_scale" and self.path:
                 self._pop_path()
                 vx, wz = 0.0, 0.0
             else:
                 theta_err = wrap(self.goal.theta() - self.theta)
-                if abs(theta_err) > THETA_DONE:
+                if abs(theta_err) > AUTODRIVE_CONFIG.theta_done:
                     self._set_phase(ALIGN)
                     vx = 0.0
                     wz = self._compute_cmd_w(theta_err)
@@ -295,14 +291,14 @@ class AutoDriveNode(Node):
         self.pubcmd.publish(cmd)
 
         # /path_blocked = True iff gate has been suppressing a non-zero
-        # vx_des continuously > STUCK_DEBOUNCE_S. Planner subscribes and
+        # vx_des continuously > stuck_debounce_s. Planner subscribes and
         # owns the replan trigger.
         now = self.get_clock().now()
         if gate_blocked and abs(self.vx_des) > 0.0:
             if self.blocked_since is None:
                 self.blocked_since = now
             blocked_dur = (now - self.blocked_since).nanoseconds * 1e-9
-            new_blocked = blocked_dur > STUCK_DEBOUNCE_S
+            new_blocked = blocked_dur > AUTODRIVE_CONFIG.corridor.stuck_debounce_s
         else:
             self.blocked_since = None
             new_blocked = False
@@ -423,9 +419,9 @@ class AutoDriveNode(Node):
         xL    = r * np.cos(phi)
         yL    = r * np.sin(phi)
 
-        within_width = np.abs(yL) < CORRIDOR_HALFWIDTH
-        fwd_hit = valid & within_width & (xL > 0.0) & (xL <  CORRIDOR_STOP_DIST)
-        rev_hit = valid & within_width & (xL < 0.0) & (xL > -CORRIDOR_STOP_DIST)
+        within_width = np.abs(yL) < AUTODRIVE_CONFIG.corridor.halfwidth_m
+        fwd_hit = valid & within_width & (xL > 0.0) & (xL <  AUTODRIVE_CONFIG.corridor.stop_dist_m)
+        rev_hit = valid & within_width & (xL < 0.0) & (xL > -AUTODRIVE_CONFIG.corridor.stop_dist_m)
 
         fwd_prev, rev_prev = self.fwd_clear, self.rev_clear
         self.fwd_clear = not bool(fwd_hit.any())
@@ -508,11 +504,12 @@ class AutoDriveNode(Node):
         """
         # Watchdog: trajopt node silent for too long => fallback.
         now = self.get_clock().now()
+        timeout_s = AUTODRIVE_CONFIG.trajopt_consumer.timeout_s
         if (self._traj_last_t is None
-                or (now - self._traj_last_t).nanoseconds * 1e-9 > TRAJOPT_TIMEOUT_S):
+                or (now - self._traj_last_t).nanoseconds * 1e-9 > timeout_s):
             if not self._traj_timeout_warned:
                 self.get_logger().warn(
-                    f"No /trajopt/traj_states for >{TRAJOPT_TIMEOUT_S:.1f}s; "
+                    f"No /trajopt/traj_states for >{timeout_s:.1f}s; "
                     "falling back to rotate_then_drive")
                 self._traj_timeout_warned = True
             # One-shot trip: next compute_cmd_vel call routes around trajopt.
@@ -524,7 +521,7 @@ class AutoDriveNode(Node):
         # one left behind when trajopt was driving.
         while (self.path and self.goal is not None and
                hypot(self.goal.x() - self.x, self.goal.y() - self.y)
-               <= D_CLOSE_WAYPOINT):
+               <= AUTODRIVE_CONFIG.d_close_waypoint_m):
             self._pop_path()  # may set self.goal = None when path runs out
             if self.goal is None:
                 break
@@ -537,15 +534,16 @@ class AutoDriveNode(Node):
         times = [s[0] for s in self.traj_states]
 
         # Bail if entire traj is too old (e.g. trajopt hung mid-publish).
-        if t_now - times[0] > TRAJOPT_MAX_TRAJ_AGE_S:
+        max_age_s = AUTODRIVE_CONFIG.trajopt_consumer.max_traj_age_s
+        if t_now - times[0] > max_age_s:
             self.get_logger().warn(
                 f"trajopt traj stale: age={t_now - times[0]:.2f}s "
-                f"> {TRAJOPT_MAX_TRAJ_AGE_S:.2f}s; holding zero",
+                f"> {max_age_s:.2f}s; holding zero",
                 throttle_duration_sec=1.0)
             self._set_phase(IDLE)
             return (0.0, 0.0)
 
-        if times[0] - t_now > TRAJOPT_PRESTART_TOL_S:
+        if times[0] - t_now > AUTODRIVE_CONFIG.trajopt_consumer.prestart_tol_s:
             # Clock drift: traj is too far in the future to be meaningful.
             return (0.0, 0.0)
 
@@ -565,20 +563,23 @@ class AutoDriveNode(Node):
         vx, wz = self.traj_controls[ci]
 
         self._set_phase(DRIVE)
-        return (sat(vx, V_MAX_AUTO), sat(wz, WZ_MAX_AUTO))
+        return (sat(vx, AUTODRIVE_CONFIG.v_max_auto),
+                sat(wz, AUTODRIVE_CONFIG.wz_max_auto))
 
     def _publish_corridor_marker(self, hdr) -> None:
         """Pub both corridor rects as a single MarkerArray of translucent CUBEs.
 
-        fwd (id=0, +CORRIDOR_STOP_DIST/2): green if fwd_clear, red if blocked.
-        rev (id=1, -CORRIDOR_STOP_DIST/2): green if rev_clear, red if blocked.
+        fwd (id=0, +stop_dist/2): green if fwd_clear, red if blocked.
+        rev (id=1, -stop_dist/2): green if rev_clear, red if blocked.
 
         Args: hdr -- std_msgs/Header from the scan msg (frame + stamp reused).
         """
+        stop_dist = AUTODRIVE_CONFIG.corridor.stop_dist_m
+        halfwidth = AUTODRIVE_CONFIG.corridor.halfwidth_m
         arr = MarkerArray()
         for mid, cx, clear in (
-            (0,  0.5 * CORRIDOR_STOP_DIST, self.fwd_clear),
-            (1, -0.5 * CORRIDOR_STOP_DIST, self.rev_clear),
+            (0,  0.5 * stop_dist, self.fwd_clear),
+            (1, -0.5 * stop_dist, self.rev_clear),
         ):
             m = Marker()
             m.header = hdr
@@ -588,8 +589,8 @@ class AutoDriveNode(Node):
             m.action = Marker.ADD
             m.pose.position.x    = cx
             m.pose.orientation.w = 1.0
-            m.scale.x = CORRIDOR_STOP_DIST
-            m.scale.y = 2.0 * CORRIDOR_HALFWIDTH
+            m.scale.x = stop_dist
+            m.scale.y = 2.0 * halfwidth
             m.scale.z = 0.01
             m.color.r = 0.0 if clear else 1.0
             m.color.g = 1.0 if clear else 0.0

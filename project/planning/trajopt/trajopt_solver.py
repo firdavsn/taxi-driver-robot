@@ -17,7 +17,7 @@ import numpy as np
 import scipy.sparse as sp
 import osqp
 
-from project.config import TRAJOPT_DEBUG_MODE, TRAJOPT_SQP_CONVERGE_TOL
+from project.config import TRAJOPT_CONFIG
 
 
 # ---------------------------------------------------------------------------
@@ -298,7 +298,7 @@ def _build_and_solve_qp(
             f"obj={res.info.obj_val:.3f}); accepting but tracking may degrade")
 
     # Print osqp solve info for debugging
-    if TRAJOPT_DEBUG_MODE:
+    if TRAJOPT_CONFIG.trajopt.debug:
         logger.info(f"QP solve status: {res.info.status}, iter: {res.info.iter}, obj: {res.info.obj_val:.3f}, time: {res.info.solve_time:.3f}s")
 
     z = res.x
@@ -348,7 +348,7 @@ def solve_sqp(
         else (None, None).
     """
     last_good: tuple[np.ndarray, np.ndarray] | None = None
-    converge_thresh = TRAJOPT_SQP_CONVERGE_TOL * np.sqrt(N + 1)
+    converge_thresh = TRAJOPT_CONFIG.trajopt.sqp_converge_tol * np.sqrt(N + 1)
 
     for _ in range(n_iters):
         prev_x_nom = x_nom

@@ -14,14 +14,7 @@ import traceback
 
 from itertools import chain
 
-
-#
-#   Constants
-#
-MTR_NUM_LEFT  = 0               # Motor numbers 0, 1.
-MTR_NUM_RIGHT = 1
-MTR_DIR_LEFT  = 1               # Motor forward direction (0 or 1).
-MTR_DIR_RIGHT = 1
+from project.config import DRIVER_CONFIG
 
 
 #
@@ -53,8 +46,8 @@ class Driver:
         self.i2cbus.write_byte_data(self.I2C_ADDR, reg, byte)
 
     def __init__(self, i2cbus,
-                 motornumL  = MTR_NUM_LEFT,  directionL = MTR_DIR_LEFT,
-                 motornumR  = MTR_NUM_RIGHT, directionR = MTR_DIR_RIGHT):
+                 motornumL  = DRIVER_CONFIG.mtr_num_left,  directionL = DRIVER_CONFIG.mtr_dir_left,
+                 motornumR  = DRIVER_CONFIG.mtr_num_right, directionR = DRIVER_CONFIG.mtr_dir_right):
         """
         Connect to the motor driver and enable both motors.
 

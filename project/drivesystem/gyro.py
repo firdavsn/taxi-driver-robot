@@ -9,12 +9,7 @@ import math
 import smbus
 import time
 
-
-GYRO_SCALE_ADJUSTMENT = 3600/3537     # Multiplicative scale adjustment
-GYRO_CAL_STD_THRESHOLD = 0.01   # STD threshold for cal to pass
-
-GYRO_CAL_SAMPLES = 400          # num cal samples
-GYRO_CAL_DT      = 0.005        # sample dt [s] (200 Hz)
+from project.config import GYRO_CONFIG
 
 
 class Gyro:
@@ -76,7 +71,7 @@ class Gyro:
 
 
     def __init__(self, i2cbus: smbus.SMBus, range: float = math.radians(500.0),
-                 scale: float = GYRO_SCALE_ADJUSTMENT) -> None:
+                 scale: float = GYRO_CONFIG.calib.scale_adjustment) -> None:
         """Init I2C, configure IMU, set range, calibrate offset.
 
         Args: i2cbus -- open smbus.SMBus; range -- full-scale [rad/s];
@@ -133,12 +128,12 @@ class Gyro:
         print("Setting gyro full range to %.3f rad/sec (%.0f deg/sec)"
               % (self.range, math.degrees(self.range)))
 
-    def calibrate(self, N: int = GYRO_CAL_SAMPLES) -> float:
+    def calibrate(self, N: int = GYRO_CONFIG.calib.cal_samples) -> float:
         """Measure gyro offset over N stationary samples; fail if std > threshold.
 
         Args: N -- num samples.
         Returns: mean offset [rad/s].
-        Raises:  Exception if sample std > GYRO_CAL_STD_THRESHOLD (implies motion).
+        Raises:  Exception if sample std > GYRO_CONFIG.calib.cal_std_threshold (implies motion).
         """
         print("Measuring the gyro offset - please put down/don't move")
 
@@ -157,12 +152,12 @@ class Gyro:
                 print("Bad Gyro read during calibration.  Skipping.")
 
             # Next-sample delay.
-            time.sleep(GYRO_CAL_DT)
+            time.sleep(GYRO_CONFIG.calib.cal_dt_s)
         avg = sum/cnt
         std = math.sqrt((sum2 - cnt*avg**2)/(cnt-1))
 
         # Check std vs accept limit; excess implies motion.
-        stdlim = GYRO_CAL_STD_THRESHOLD
+        stdlim = GYRO_CONFIG.calib.cal_std_threshold
         print("Gyro offset %.3f rad/sec (std %.3f <= %.3f limit)"
               % (avg, std, stdlim))
         if (std > stdlim):

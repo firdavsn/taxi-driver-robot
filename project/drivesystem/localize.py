@@ -48,8 +48,7 @@ from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
 
-from project.config import WALL_THRESHOLD, OUTLIER_DIST_THRESHOLD_M, T_LOCALIZE, SCAN_STRIDE, \
-    DAMPEN_LOCALIZATION_WHEN_SPINNING, WEIGHTED_SCAN
+from project.config import LOCALIZE_CONFIG
 
 
 
@@ -175,15 +174,16 @@ class LocalizeNode(Node):
         self._publish_scan_viz(scan_good, wall_good, scan_bad, wall_bad, msg.header.stamp)
 
         # Compute delta shift for map->odom
-        delta = self._compute_localization_delta(scan_good, wall_good, weighted_scan=WEIGHTED_SCAN)
-        
-        # Scale the transform by an update fraction = dt/T_LOCALIZE
+        delta = self._compute_localization_delta(
+            scan_good, wall_good, weighted_scan=LOCALIZE_CONFIG.weighted_scan)
+
+        # Scale the transform by an update fraction = dt/t_localize_s
         full_delta_transform = PlanarTransform.basic(delta[0], delta[1], delta[2])
 
-        t_localize = T_LOCALIZE
-        if DAMPEN_LOCALIZATION_WHEN_SPINNING:
+        t_localize = LOCALIZE_CONFIG.t_localize_s
+        if LOCALIZE_CONFIG.dampen_when_spinning:
             # As w increases, dampen the update fraction
-            t_localize = T_LOCALIZE * (1 + abs(self.w))  # Increase time constant with angular velocity
+            t_localize = LOCALIZE_CONFIG.t_localize_s * (1 + abs(self.w))
         update_fraction = min(1.0, dt / t_localize)  # Cap at 1.0 to avoid overshooting
 
         delta_step = full_delta_transform.scale(update_fraction)
@@ -346,7 +346,7 @@ class LocalizeNode(Node):
                       ) -> np.ndarray | None:
         """Decimate, range-validate, polar -> lidar -> grid. Returns (N, 2) or None."""
         n_full = len(msg.ranges)
-        idx    = np.arange(0, n_full, SCAN_STRIDE)
+        idx    = np.arange(0, n_full, LOCALIZE_CONFIG.scan_stride)
         r      = np.asarray(msg.ranges, dtype=np.float64)[idx]
         a      = msg.angle_min + idx * msg.angle_increment
         valid  = np.isfinite(r) & (r >= msg.range_min) & (r <= msg.range_max)
@@ -399,7 +399,7 @@ class LocalizeNode(Node):
 
         # Outliers = scan pts whose nearest wall is too far away, or out of the grid
         # 1. Check distance threshold
-        in_threshold = dists <= OUTLIER_DIST_THRESHOLD_M
+        in_threshold = dists <= LOCALIZE_CONFIG.outlier_dist_m
 
         # 2. Check grid boundaries
         max_x = self.nearest_dist.shape[1] * self.map_res
@@ -420,7 +420,7 @@ class LocalizeNode(Node):
         """Wall mask: occupied cells adjacent to free space (4-connectivity)."""
         H, W = mapmsg.info.height, mapmsg.info.width
         grid = np.asarray(mapmsg.data, dtype=np.int8).reshape(H, W)
-        occupied = grid > WALL_THRESHOLD
+        occupied = grid > LOCALIZE_CONFIG.map.wall_threshold_pct
         free     = grid == 0
         # Vectorized 4-neighbor "has free neighbor" check via shifts.
         free_nbr = np.zeros_like(free)

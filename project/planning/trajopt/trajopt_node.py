@@ -40,17 +40,7 @@ from shared169.planartransform import PlanarTransform
 
 from project.planning.world import OccupancyGridWorld
 from project.planning.trajopt.trajopt_solver import robot_kinematics, solve_sqp
-from project.config import (
-    WALL_THRESHOLD,
-    V_MAX_AUTO, WZ_MAX_AUTO,
-    T_DRIVE,
-    PLANNER_CLEARANCE_M,
-    TRAJOPT_N, TRAJOPT_DT, TRAJOPT_HZ, TRAJOPT_SQP_ITERS,
-    TRAJOPT_Q_XY, TRAJOPT_Q_THETA,
-    TRAJOPT_R_V, TRAJOPT_R_W,
-    TRAJOPT_DSAFE, TRAJOPT_D_ACCEPT, TRAJOPT_DELAY_S,
-    TRAJOPT_DEBUG_MODE,
-)
+from project.config import TRAJOPT_CONFIG, AUTODRIVE_CONFIG, PLANNER_CONFIG
 
 
 def _wrap(a: float) -> float:
@@ -90,6 +80,8 @@ def _dummy_rollout(
     x_refs[0] = x
     wi = 0
 
+    d_accept = TRAJOPT_CONFIG.trajopt.d_accept_m
+    t_drive = AUTODRIVE_CONFIG.t_drive_s
     for k in range(N):
         if wi < len(waypoints):
             wx, wy, _ = waypoints[wi]
@@ -97,14 +89,14 @@ def _dummy_rollout(
             d = hypot(dx, dy)
             # Advance waypoint index while inside acceptance radius. Loop
             # (not single bump) so clustered waypoints can be skipped per step.
-            while d < TRAJOPT_D_ACCEPT and wi + 1 < len(waypoints):
+            while d < d_accept and wi + 1 < len(waypoints):
                 wi += 1
                 wx, wy, _ = waypoints[wi]
                 dx, dy = wx - x[0], wy - x[1]
                 d = hypot(dx, dy)
             th_tgt = atan2(dy, dx)
-            v  = _sat(d / T_DRIVE, v_max)
-            wz = _sat(_wrap(th_tgt - x[2]) / T_DRIVE, wz_max)
+            v  = _sat(d / t_drive, v_max)
+            wz = _sat(_wrap(th_tgt - x[2]) / t_drive, wz_max)
         else:
             v = wz = 0.0
 
@@ -169,12 +161,13 @@ class TrajoptNode(Node):
             self.tfBuffer, self, spin_thread=True)
 
         # MPC solve timer
-        self.create_timer(1.0 / TRAJOPT_HZ, self.cb_solve)
+        self.create_timer(1.0 / TRAJOPT_CONFIG.trajopt.solve_hz, self.cb_solve)
 
+        tcfg = TRAJOPT_CONFIG.trajopt
         self.get_logger().info(
-            f"TrajoptNode running: N={TRAJOPT_N}, dt={TRAJOPT_DT}s, "
-            f"hz={TRAJOPT_HZ}, sqp_iters={TRAJOPT_SQP_ITERS}, "
-            f"dsafe={TRAJOPT_DSAFE}m, delay={TRAJOPT_DELAY_S}s")
+            f"TrajoptNode running: N={tcfg.horizon_n}, dt={tcfg.dt_s}s, "
+            f"hz={tcfg.solve_hz}, sqp_iters={tcfg.sqp_iters}, "
+            f"dsafe={tcfg.dsafe_m}m, delay={tcfg.delay_s}s")
 
     def shutdown(self) -> None:
         self.destroy_node()
@@ -187,12 +180,12 @@ class TrajoptNode(Node):
         info = msg.info
         H, W = info.height, info.width
         data = np.asarray(msg.data, dtype=np.int16).reshape(H, W)
-        occupied = (data < 0) | (data >= WALL_THRESHOLD)
+        occupied = (data < 0) | (data >= TRAJOPT_CONFIG.map.wall_threshold_pct)
         self.world = OccupancyGridWorld.build(
             occupied=occupied,
             resolution=info.resolution,
             origin_xy=(info.origin.position.x, info.origin.position.y),
-            clearance_m=PLANNER_CLEARANCE_M)
+            clearance_m=PLANNER_CONFIG.planner.clearance_m)
         self.get_logger().info(
             f"Map loaded: {W}x{H} @ {info.resolution:.4f} m/cell")
 
@@ -234,19 +227,23 @@ class TrajoptNode(Node):
         if not self.waypoints or not self.pose_received:
             return
 
+        tcfg = TRAJOPT_CONFIG.trajopt
+        v_max  = AUTODRIVE_CONFIG.v_max_auto
+        wz_max = AUTODRIVE_CONFIG.wz_max_auto
+
         # 1. Delay compensation: forward-predict from current state+velocity
         x_init = robot_kinematics(
             np.array([self.x, self.y, self.theta]),
             np.array([self.v_cur, self.w_cur]),
-            TRAJOPT_DELAY_S)
+            tcfg.delay_s)
 
-        # 2. Greedy waypoint advancement. Pop while inside D_ACCEPT, but cap
+        # 2. Greedy waypoint advancement. Pop while inside d_accept_m, but cap
         # at 3 pops/tick so dense waypoints don't get race-skipped past the
         # bot's actual progress in a single solve cycle.
         max_pops = 3
         while self.waypoints and max_pops > 0:
             wx, wy, _ = self.waypoints[0]
-            if hypot(x_init[0] - wx, x_init[1] - wy) <= TRAJOPT_D_ACCEPT:
+            if hypot(x_init[0] - wx, x_init[1] - wy) <= tcfg.d_accept_m:
                 self.waypoints.popleft()
                 max_pops -= 1
             else:
@@ -258,8 +255,7 @@ class TrajoptNode(Node):
         # 3. Dummy-controller rollout -> kinematically feasible reference
         wp_list  = list(self.waypoints)
         x_refs, u_refs = _dummy_rollout(
-            x_init, wp_list, TRAJOPT_N, TRAJOPT_DT,
-            V_MAX_AUTO, WZ_MAX_AUTO)
+            x_init, wp_list, tcfg.horizon_n, tcfg.dt_s, v_max, wz_max)
 
         # 4. Warm start: shift previous solution forward one step if available
         if self.x_nom is not None and self.u_nom is not None:
@@ -271,10 +267,10 @@ class TrajoptNode(Node):
             x_nom, u_nom = x_refs.copy(), u_refs.copy()
 
         # 5. SQP solve
-        Q      = np.diag([TRAJOPT_Q_XY, TRAJOPT_Q_XY, TRAJOPT_Q_THETA])
-        R_ctrl = np.diag([TRAJOPT_R_V,  TRAJOPT_R_W])
+        Q      = np.diag([tcfg.q_xy, tcfg.q_xy, tcfg.q_theta])
+        R_ctrl = np.diag([tcfg.r_v,  tcfg.r_w])
 
-        if TRAJOPT_DEBUG_MODE:
+        if tcfg.debug:
             self.get_logger().info(f'Solving SQP with x_init={x_init}, x_ref[0]={x_refs[0]}, u_ref[0]={u_refs[0]}')
         if self.world is None and not self._warned_no_world:
             self.get_logger().warn(
@@ -284,9 +280,9 @@ class TrajoptNode(Node):
         try:
             x_opt, u_opt = solve_sqp(
                 x_init, x_refs, x_nom, u_nom, self.world,
-                TRAJOPT_N, TRAJOPT_DT, Q, R_ctrl,
-                TRAJOPT_DSAFE, V_MAX_AUTO, WZ_MAX_AUTO,
-                TRAJOPT_SQP_ITERS, logger=self.get_logger())
+                tcfg.horizon_n, tcfg.dt_s, Q, R_ctrl,
+                tcfg.dsafe_m, v_max, wz_max,
+                tcfg.sqp_iters, logger=self.get_logger())
             if x_opt is None or u_opt is None:
                 self.get_logger().warn("QP infeasible -- publishing qp_infeasible flag")
                 self.pub_qp_infeasible.publish(Bool(data=True))
@@ -311,13 +307,15 @@ class TrajoptNode(Node):
 
     def _publish_trajectory(
             self, x_opt: np.ndarray, u_opt: np.ndarray, t_gen) -> None:
-        # nav_msgs/Path: each pose stamp = t_gen + k * TRAJOPT_DT
+        # nav_msgs/Path: each pose stamp = t_gen + k * dt_s
+        N  = TRAJOPT_CONFIG.trajopt.horizon_n
+        dt = TRAJOPT_CONFIG.trajopt.dt_s
         path_msg = Path()
         path_msg.header.stamp    = t_gen.to_msg()
         path_msg.header.frame_id = 'map'
-        for k in range(TRAJOPT_N + 1):
+        for k in range(N + 1):
             t_k = Time(
-                nanoseconds=t_gen.nanoseconds + int(k * TRAJOPT_DT * 1e9))
+                nanoseconds=t_gen.nanoseconds + int(k * dt * 1e9))
             ps = PoseStamped()
             ps.header.stamp    = t_k.to_msg()
             ps.header.frame_id = 'map'
@@ -334,7 +332,7 @@ class TrajoptNode(Node):
         # Float64MultiArray: [v0, w0, v1, w1, ..., v_{N-1}, w_{N-1}]
         ctrl_msg = Float64MultiArray()
         ctrl_msg.layout.dim.append(MultiArrayDimension(
-            label='vw', size=2 * TRAJOPT_N, stride=2 * TRAJOPT_N))
+            label='vw', size=2 * N, stride=2 * N))
         ctrl_msg.data = u_opt.flatten().tolist()
         self.pub_controls.publish(ctrl_msg)
 
@@ -347,11 +345,12 @@ class TrajoptNode(Node):
         stamp    = t_gen.to_msg()
         frame_id = 'map'
         markers  = []
+        N = TRAJOPT_CONFIG.trajopt.horizon_n
 
         pts = [Point(x=float(x_opt[k, 0]),
                      y=float(x_opt[k, 1]),
                      z=0.0)
-               for k in range(TRAJOPT_N + 1)]
+               for k in range(N + 1)]
 
         # 1. LINE_STRIP
         line = Marker()
@@ -382,7 +381,7 @@ class TrajoptNode(Node):
         markers.append(spheres)
 
         # 3. ARROW per state (heading)
-        for k in range(TRAJOPT_N + 1):
+        for k in range(N + 1):
             px, py, th = (float(x_opt[k, 0]),
                           float(x_opt[k, 1]),
                           float(x_opt[k, 2]))
