@@ -45,7 +45,7 @@ from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
 
-from project.config import AUTODRIVE_CONFIG
+from project.config import AUTODRIVE_CONFIG, CorridorShape
 
 
 # Phase tags (str so they log nicely).
@@ -153,15 +153,16 @@ class AutoDriveNode(Node):
             LaserScan, 'scan', self.cb_scan, 1,
             callback_group=slowgroup)
 
-        self.sub_traj_states = self.create_subscription(
-            Path, 'trajopt/traj_states', self.cb_traj_states, 1,
-            callback_group=fastgroup)
-        self.sub_traj_controls = self.create_subscription(
-            Float64MultiArray, 'trajopt/traj_controls', self.cb_traj_controls, 1,
-            callback_group=fastgroup)
-        self.sub_qp_infeasible = self.create_subscription(
-            Bool, 'trajopt/qp_infeasible', self.cb_qp_infeasible, 1,
-            callback_group=fastgroup)
+        if AUTODRIVE_CONFIG.driving_strategy == 'trajopt':
+            self.sub_traj_states = self.create_subscription(
+                Path, 'trajopt/traj_states', self.cb_traj_states, 1,
+                callback_group=fastgroup)
+            self.sub_traj_controls = self.create_subscription(
+                Float64MultiArray, 'trajopt/traj_controls', self.cb_traj_controls, 1,
+                callback_group=fastgroup)
+            self.sub_qp_infeasible = self.create_subscription(
+                Bool, 'trajopt/qp_infeasible', self.cb_qp_infeasible, 1,
+                callback_group=fastgroup)
 
         # TF listener (own thread) for goal-frame conversion.
         self.tfBuffer = tf2_ros.Buffer()
@@ -389,6 +390,27 @@ class AutoDriveNode(Node):
         )
         self._pop_path()
 
+    def _check_collision_corridor(self, xL, yL, valid) -> bool:
+        """Check if any points in the lidar scan are within the collision corridor."""
+        within_width = np.abs(yL) < AUTODRIVE_CONFIG.corridor.halfwidth_m
+
+        if AUTODRIVE_CONFIG.corridor.corridor_shape == CorridorShape.ELLIPSE:
+            # For an elliptical corridor, also check if points are within the ellipse defined by (xL/stop_dist)^2 + (yL/halfwidth)^2 < 1
+            stop_dist = AUTODRIVE_CONFIG.corridor.stop_dist_m
+            halfwidth = AUTODRIVE_CONFIG.corridor.halfwidth_m
+            within_ellipse = (xL / stop_dist) ** 2 + (yL / halfwidth) ** 2 < 1
+            fwd_hit = valid & within_ellipse & (xL > 0.0)
+            rev_hit = valid & within_ellipse & (xL < 0.0)
+        else: # Default rectangular corridor
+            fwd_hit = valid & within_width & (xL > 0.0) & (xL <  AUTODRIVE_CONFIG.corridor.stop_dist_m)
+            rev_hit = valid & within_width & (xL < 0.0) & (xL > -AUTODRIVE_CONFIG.corridor.stop_dist_m)
+
+        fwd_clear = not bool(fwd_hit.any())
+        rev_clear = not bool(rev_hit.any())
+
+        return fwd_clear, rev_clear
+
+
     def cb_scan(self, msg: LaserScan) -> None:
         """/scan cb: update fwd/rev corridor flags; pub marker.
 
@@ -403,13 +425,9 @@ class AutoDriveNode(Node):
         xL    = r * np.cos(phi)
         yL    = r * np.sin(phi)
 
-        within_width = np.abs(yL) < AUTODRIVE_CONFIG.corridor.halfwidth_m
-        fwd_hit = valid & within_width & (xL > 0.0) & (xL <  AUTODRIVE_CONFIG.corridor.stop_dist_m)
-        rev_hit = valid & within_width & (xL < 0.0) & (xL > -AUTODRIVE_CONFIG.corridor.stop_dist_m)
-
         fwd_prev, rev_prev = self.fwd_clear, self.rev_clear
-        self.fwd_clear = not bool(fwd_hit.any())
-        self.rev_clear = not bool(rev_hit.any())
+        self.fwd_clear, self.rev_clear = self._check_collision_corridor(xL, yL, valid)
+        
 
         # Only log transitions on the currently-active side (avoid spam from
         # the idle side flickering btwn scans).
@@ -551,6 +569,25 @@ class AutoDriveNode(Node):
         stop_dist = AUTODRIVE_CONFIG.corridor.stop_dist_m
         halfwidth = AUTODRIVE_CONFIG.corridor.halfwidth_m
         arr = MarkerArray()
+        if AUTODRIVE_CONFIG.corridor.corridor_shape == CorridorShape.ELLIPSE:
+            # For an elliptical corridor, publish a single ellipse marker instead of separate fwd/rev rectangles
+            m = Marker()
+            m.header = hdr
+            m.ns = 'autodrive'
+            m.id = 2
+            m.type   = Marker.CYLINDER
+            m.action = Marker.ADD
+            m.pose.position.x    = 0.0
+            m.pose.orientation.w = 1.0
+            m.scale.x = 2.0 * stop_dist  # Diameter in x direction
+            m.scale.y = 2.0 * halfwidth   # Diameter in y direction
+            m.scale.z = 0.01              # Thin marker in z direction
+            clear = self.fwd_clear and self.rev_clear  # Both directions must be clear for the ellipse to be green
+            m.color.r = 0.0 if clear else 1.0
+            m.color.g = 1.0 if clear else 0.0
+            m.color.b = 0.0
+            m.color.a = 0.3
+            arr.markers.append(m)
         for mid, cx, clear in (
             (0,  0.5 * stop_dist, self.fwd_clear),
             (1, -0.5 * stop_dist, self.rev_clear),

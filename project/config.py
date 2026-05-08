@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from math import pi
+from enum import Enum
 
 from project.planning.planner import PlannerConfig
 
@@ -111,12 +112,18 @@ class TrajoptConsumerConfig:
     timeout_s:      float = 1.0    # /trajopt/traj_states silence -> fallback [s]
 
 
+class CorridorShape(Enum):
+    """Collision corridor shape enum for autodrive."""
+    RECTANGLE = 'rectangle'
+    ELLIPSE = 'ellipse'
+
 @dataclass
 class AutoDriveCorridorConfig:
-    """Front rect lidar corridor (lidar frame) used by autodrive."""
+    """Lidar corridor (lidar frame) used by autodrive for detecting collisions."""
+    corridor_shape:   CorridorShape = CorridorShape.ELLIPSE
     halfwidth_m:      float = 0.15      # bot halfwidth + margin
-    stop_dist_m:      float = 0.40      # stop margin ahead of bot
-    stuck_debounce_s: float = 1.5       # corridor-suppress dwell -> /path_blocked
+    stop_dist_m:      float = 0.35      # stop margin ahead of bot
+    stuck_debounce_s: float = 2.25       # corridor-suppress dwell -> /path_blocked
 
 
 # =============================================================================
@@ -226,7 +233,7 @@ class OdometryNodeConfig:
 class AutoDriveNodeConfig:
     """Autonomous goal-tracking node."""
     # Strategy
-    driving_strategy: str = 'trajopt'
+    driving_strategy: str = 'rotate_then_drive'
     # ^ 'always_drive_cos_scale' (vx scales by cos(theta_err))
     #   'rotate_then_drive'      (rotate-in-place, then drive straight)
     #   'trajopt'                (MPC tracking)
@@ -241,8 +248,8 @@ class AutoDriveNodeConfig:
     # Phase thresholds
     theta_close:        float = 0.10    # ROTATE -> DRIVE [rad]
     theta_done:         float = 0.05    # ALIGN  -> DONE  [rad]
-    d_close_m:          float = 0.05    # final-goal arrival
-    d_close_waypoint_m: float = 0.10    # intermediate-waypt advance
+    d_close_m:          float = 0.1    # final-goal arrival
+    d_close_waypoint_m: float = 0.15    # intermediate-waypt advance
     # Subsystems
     corridor:         AutoDriveCorridorConfig = field(default_factory=AutoDriveCorridorConfig)
     trajopt_consumer: TrajoptConsumerConfig   = field(default_factory=TrajoptConsumerConfig)
