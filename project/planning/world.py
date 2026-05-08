@@ -22,18 +22,13 @@ import scipy.ndimage as ndi
 
 
 class OccupancyGridWorld:
-    """is_free / bounds backed by a precomputed binary free-mask.
+    """Free-mask + EDT world (slots; hot-path).
 
-    World point (x, y) [m] -> grid index
-        col = int((x - ox) / res),   row = int((y - oy) / res)
-    Free iff free_mask[row, col] (which is dist >= clearance_m, folded
-    in at build time + each commit_obstacles call).
-
-    Plain __slots__ class for hot-path field access. Dyn obstacles live
-    in two layers: _logodds (float, accumulated per-scan) and _dyn_mask
-    (bool, set on commit). Both reset by clear_obstacle_map. _refresh
-    re-runs EDT over static | dyn so free_mask + dist reflect both.
-    _version bumps on commit / clear so the lazy PRM cache invalidates.
+    Invariants:
+    - free_mask[v, u] = (dist >= clearance_m); u = int((x-ox)/res), v = int((y-oy)/res).
+    - Dyn layer: _logodds (float, per-scan accum) + _dyn_mask (bool, set on commit);
+      both reset by clear_obstacle_map; _refresh re-runs EDT over static | dyn.
+    - _version bumps on commit/clear -> PRM lazy-edge cache invalidates.
     """
     __slots__ = ("free_mask", "dist", "res", "inv_res",
                  "ox", "oy", "H", "W", "clearance_m", "_bounds",

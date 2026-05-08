@@ -1,23 +1,16 @@
 """
 trajopt_node.py
 
-Offboard trajectory optimization node. Runs on the laptop at TRAJOPT_HZ (10 Hz).
-Receives the global path and odometry, solves a finite-horizon SQP/QP problem
-over a receding N-step horizon, and publishes a time-stamped trajectory for
-autodrive to track.
+Offboard MPC node. Solves SQP/QP over an N-step horizon at solve_hz, pubs
+time-stamped traj for autodrive to track.
 
 Node:         /trajopt_node
-Subscribe:    /odom                  nav_msgs/Odometry          (body velocities)
-              /pose_estimate         geometry_msgs/PoseStamped  (map-frame pose)
-              /path                  nav_msgs/Path              (global waypoints from planner)
-              /map                   nav_msgs/OccupancyGrid     (TRANSIENT_LOCAL)
-Publish:      /trajopt/traj_states   nav_msgs/Path
-                  N+1 states; poses[k].header.stamp = t_gen + k*TRAJOPT_DT
-              /trajopt/traj_controls std_msgs/Float64MultiArray
-                  N controls interleaved: [v0, w0, v1, w1, ..., v_{N-1}, w_{N-1}]
-              /trajopt/markers       visualization_msgs/MarkerArray  (RViz debug)
-              /trajopt/qp_infeasible std_msgs/Bool  (True when QP is infeasible)
-TF Listen:    map -> <path_frame>    (waypoint frame conversion)
+Subscribe:    /odom, /pose_estimate, /path,
+              /obstacle_map (TRANSIENT_LOCAL; static | dyn from planner)
+Publish:      /trajopt/traj_states (Path), /trajopt/traj_controls
+              (Float64MultiArray, [v0,w0,...,v_{N-1},w_{N-1}]),
+              /trajopt/markers, /trajopt/qp_infeasible
+TF Listen:    map -> <path_frame> (waypt frame conv)
 """
 import traceback
 from collections import deque
@@ -59,20 +52,11 @@ def _dummy_rollout(
         v_max: float,
         wz_max: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Generate a kinematically feasible reference trajectory via P-controller rollout.
+    """P-controller rollout -> kinematically feasible (x_refs, u_refs).
 
-    Simulates a proportional controller driving toward the nearest active waypoint
-    for N steps using the exact sinc kinematics.  The result feeds the QP cost
-    as x_ref_traj and serves as the initial nominal for SQP linearization.
-
-    Args:
-        x_init:    (3,) initial state [px, py, theta]
-        waypoints: list of (x, y, theta) tuples in map frame
-        N, dt:     horizon length and timestep
-        v_max, wz_max: velocity caps [m/s, rad/s]
-    Returns:
-        x_refs: (N+1, 3) reference states
-        u_refs: (N, 2)   reference controls
+    Args:    x_init -- (3,) [px, py, theta]; waypoints -- list of (x, y, theta)
+             in map frame; N, dt -- horizon + step [-, s]; v_max, wz_max [m/s, rad/s].
+    Returns: (x_refs (N+1, 3), u_refs (N, 2)) -- ref states + controls.
     """
     x = np.array(x_init, dtype=float)
     x_refs = np.zeros((N + 1, 3))
@@ -150,10 +134,12 @@ class TrajoptNode(Node):
             Bool,               'trajopt/qp_infeasible',  1)
 
         # Subscriptions
-        self.create_subscription(OccupancyGrid, 'map',           self.cb_map,   latched_qos)
+        # /obstacle_map = static | dyn so MPC sees dyn obstacles too;
+        # cb rebuilds EDT each receipt. /path also TRANSIENT_LOCAL for late join.
+        self.create_subscription(OccupancyGrid, 'obstacle_map',  self.cb_map,   latched_qos)
         self.create_subscription(Odometry,      'odom',          self.cb_odom,  10)
         self.create_subscription(PoseStamped,   'pose_estimate', self.cb_pose,  10)
-        self.create_subscription(Path,          'path',          self.cb_path,  1)
+        self.create_subscription(Path,          'path',          self.cb_path,  latched_qos)
 
         # TF for waypoint frame conversion
         self.tfBuffer = tf2_ros.Buffer()
@@ -177,6 +163,7 @@ class TrajoptNode(Node):
     # -----------------------------------------------------------------------
 
     def cb_map(self, msg: OccupancyGrid) -> None:
+        """Rebuild world + EDT from /obstacle_map (static | dyn)."""
         info = msg.info
         H, W = info.height, info.width
         data = np.asarray(msg.data, dtype=np.int16).reshape(H, W)

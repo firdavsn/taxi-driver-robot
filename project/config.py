@@ -230,6 +230,9 @@ class AutoDriveNodeConfig:
     # ^ 'always_drive_cos_scale' (vx scales by cos(theta_err))
     #   'rotate_then_drive'      (rotate-in-place, then drive straight)
     #   'trajopt'                (MPC tracking)
+    fallback_strategy: str = 'rotate_then_drive'
+    # ^ Used when driving_strategy == 'trajopt' AND qp_infeasible is True.
+    #   Allowed: 'rotate_then_drive' | 'always_drive_cos_scale'.
     # Vel caps (mirrored in TrajoptNodeConfig so solver respects same
     # envelope; keep in sync)
     v_max_auto:  float = 0.3

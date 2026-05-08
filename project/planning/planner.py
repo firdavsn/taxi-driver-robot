@@ -1,19 +1,15 @@
 """
 planner.py
 
-Decoupled multi-algorithm path planner. No rclpy / PlanarTransform /
-project.config imports -- pure library. The project's planner ROS node
-imports this and feeds it a World and a PlannerConfig.
+Decoupled multi-algo path planner. Pure lib (no rclpy / project.config).
+ROS node feeds World + PlannerConfig.
 
-State is 3D (x [m], y [m], theta [rad]). Edges are constant-curvature arcs
-from {fwd, rev} x {left-arc, straight, right-arc} primitives. The same
-primitives drive A*'s successors and RRT/DualTree's extension.
+State: 3D (x, y, theta) [m, m, rad]. Edges = const-curvature arcs from
+{fwd, rev} x {left, straight, right} prims; shared by A* successors +
+RRT/DualTree extension.
 
-Algorithms (algorithm kwarg of plan):
-    astar, prm, rrt, dualtree
-
-Robot is circular: world.is_free(x, y) suffices (theta-free) -- world
-inflates obstacles by clearance radius.
+Algos (plan kwarg): astar | prm | rrt | dualtree.
+Robot circular; world inflates by clearance radius.
 """
 from __future__ import annotations
 

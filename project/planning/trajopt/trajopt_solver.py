@@ -47,16 +47,10 @@ def _dsinc_unnorm(z: float) -> float:
 
 
 def robot_kinematics(x: np.ndarray, u: np.ndarray, dt: float) -> np.ndarray:
-    """Discrete-time unicycle kinematics using unnormalized sinc (Eq. 2).
+    """Discrete-time unicycle (Eq. 2). Sinc handles omega -> 0.
 
-    Avoids division-by-zero when omega -> 0.
-
-    Args:
-        x:  State  [px, py, theta]
-        u:  Control [v, omega]
-        dt: Timestep [s]
-    Returns:
-        Next state [px', py', theta']  (shape (3,))
+    Args:    x [px,py,theta]; u [v,omega]; dt [s].
+    Returns: next state (3,).
     """
     px, py, th = float(x[0]), float(x[1]), float(x[2])
     v,  w      = float(u[0]), float(u[1])
@@ -78,13 +72,11 @@ def robot_kinematics(x: np.ndarray, u: np.ndarray, dt: float) -> np.ndarray:
 def kinematics_jacobians(
         x: np.ndarray, u: np.ndarray, dt: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """First-order Taylor linearization of f(x, u) around (x, u).
+    """First-order Taylor lin of f(x, u) at (x, u).
 
-    Returns:
-        Ak: (3, 3) state Jacobian   (Eq. 3)
-        Bk: (3, 2) control Jacobian (Eq. 4 + page-3 partials)
-        Fk: (3,)   affine offset = f(x,u) - Ak@x - Bk@u
-            so that xk+1 = Ak*xk + Bk*uk + Fk  exactly at the linearization point.
+    Returns: Ak (3,3) state jac (Eq. 3); Bk (3,2) ctrl jac (Eq. 4);
+             Fk (3,) affine offset = f(x,u) - Ak@x - Bk@u
+             s.t. xk+1 = Ak*xk + Bk*uk + Fk at lin point.
     """
     th        = float(x[2])
     v, w      = float(u[0]), float(u[1])
@@ -128,14 +120,10 @@ def kinematics_jacobians(
 def obstacle_constraint(
         world, x_bar: np.ndarray
 ) -> tuple[np.ndarray, float]:
-    """Linearize the EDT distance constraint around nominal state x_bar (Eqs. 6, 7).
+    """Linearize EDT dist constraint at x_bar (Eqs. 6, 7).
+    Ck @ x + Dk >= dsafe. Grad via central finite diffs over world.res.
 
-    Returns (Ck, Dk) such that  Ck @ x + Dk >= dsafe  is the linearized constraint.
-    The gradient is computed via central finite differences over world.res.
-
-    Args:
-        world: OccupancyGridWorld (provides dist_at_batch)
-        x_bar: (3,) nominal state [px, py, theta]
+    Args: world (provides dist_at_batch); x_bar (3,) [px, py, theta].
     """
     px, py = float(x_bar[0]), float(x_bar[1])
     R = world.res
@@ -173,26 +161,19 @@ def _build_and_solve_qp(
         wz_max:  float,
         logger,
 ) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """Assemble and solve the linearized QP via OSQP (Eq. 8).
+    """Assemble + solve linearized QP via OSQP (Eq. 8).
 
-    Decision variable: z = [x0, x1, ..., xN, u0, ..., u_{N-1}]
-    Objective:         minimize  sum_k (1/2 xk'Qxk + qk'xk) + sum_k (1/2 uk'Ruk)
-                       where qk = -Q @ x_refs[k]  (tracking cost derivation, Eq. 1a)
-    Constraints:
-        (8b) Dynamics:  Ak*xk + Bk*uk - x_{k+1} = -Fk  (equality)
-        (8c) Obstacle:  Ck @ xk + Dk >= dsafe           (inequality)
-        (8d) Control:   -[v_max, wz_max] <= uk <= [v_max, wz_max]
-        (8e) IC:        x0 = x_init                     (equality)
+    z = [x0, ..., xN, u0, ..., u_{N-1}]
+    min  sum_k (1/2 xk'Qxk + qk'xk) + sum_k (1/2 uk'Ruk),  qk = -Q @ x_refs[k]
+    s.t. (8b) Ak*xk + Bk*uk - x_{k+1} = -Fk     [dyn, eq]
+         (8c) Ck @ xk + Dk >= dsafe              [obs, ineq]
+         (8d) -[v_max, wz_max] <= uk <= [v_max, wz_max]
+         (8e) x0 = x_init                        [IC, eq]
 
-    Note on warm-starting: a fresh OSQP problem is built and setup() is called
-    every solve, so OSQP-internal warm start has nothing to warm from. The
-    *real* warm start happens at the Python level in trajopt_node.cb_solve,
-    which shifts the previous x_nom/u_nom forward one step before the SQP
-    linearization. True OSQP-internal warm start would require keeping a
-    persistent prob and using prob.update(...) instead of setup(...) -- not
-    implemented.
+    Warm-start: setup() rebuilt each call; OSQP-internal warm = no-op. Real
+    warm-start at Python level in trajopt_node.cb_solve.
 
-    Returns (x_opt (N+1,3), u_opt (N,2)) or (None, None) on solver failure.
+    Returns (x_opt (N+1,3), u_opt (N,2)) or (None, None) on failure.
     """
     nx, nu = 3, 2
     nz     = nx * (N + 1) + nu * N
@@ -327,25 +308,18 @@ def solve_sqp(
         n_iters:    int,
         logger,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Sequential Quadratic Programming loop.
-
-    At each iteration: linearize dynamics and obstacle constraints around
-    the current nominal trajectory (x_nom, u_nom), solve the resulting QP,
-    then update the nominal with the QP solution. The cost always tracks
-    x_ref_traj (fixed reference from dummy-controller rollout).
+    """SQP loop: linearize dyn + obs at (x_nom, u_nom), solve QP, update nom.
+    Cost always tracks x_ref_traj.
 
     Args:
-        x_init:     (3,)      delay-compensated initial state (hard constraint x0=x_init)
-        x_ref_traj: (N+1, 3)  kinematically feasible reference from dummy rollout
-        x_nom:      (N+1, 3)  initial nominal for linearization (warm start)
-        u_nom:      (N, 2)    initial control nominal (warm start)
-        world:      OccupancyGridWorld or None (obstacle constraints omitted if None)
-        n_iters:    number of SQP iterations
-
-    Returns:
-        (x_opt (N+1,3), u_opt (N,2)) -- last successful QP solution.
-        On inner-QP failure: returns the most recent successful iter if any,
-        else (None, None).
+        x_init      (3,)      delay-comp initial state (hard x0 = x_init)
+        x_ref_traj  (N+1, 3)  kin-feasible ref from dummy rollout
+        x_nom       (N+1, 3)  warm-start nominal for lin
+        u_nom       (N, 2)    warm-start ctrl nominal
+        world                 OccupancyGridWorld or None (no-obs if None)
+        n_iters               SQP iters
+    Returns: (x_opt, u_opt) -- last successful QP solution.
+        Inner QP fail => last good if any, else (None, None).
     """
     last_good: tuple[np.ndarray, np.ndarray] | None = None
     converge_thresh = TRAJOPT_CONFIG.trajopt.sqp_converge_tol * np.sqrt(N + 1)

@@ -353,19 +353,19 @@ PLANNING  --(plan published)-->  IDLE
     - Drop beams that are infinite, out of `[range_min, range_max]`, or
       beyond `OBSTACLE_SCAN_MAX_RANGE`.
     - Filter hits to cells that are (a) free in the static map and
-      (b) at least `OBSTACLE_WALL_MARGIN` from any static wall (via the
-      EDT). This is critical: lidar localization noise often lands on
-      walls, and without the margin filter every replan would lock walls
-      into the dyn layer and the world would slowly fill with fake
-      obstacles.
-    - `world.accumulate_scan_logodds(xm, ym, OBSTACLE_LOGODDS_HIT)` adds
+      (b) at least `obstacle.wall_margin_m` from any static wall (via
+      the EDT). This is critical: lidar localization noise often lands
+      on walls, and without the margin filter every replan would lock
+      walls into the dyn layer and the world would slowly fill with
+      fake obstacles.
+    - `world.accumulate_scan_logodds(xm, ym, obstacle.logodds_hit)` adds
       `l_hit` to each surviving hit cell. Multiple beams from a single
       scan and beams across scans both accumulate, so a cell needs
       consistent evidence to cross threshold.
 
-   After `OBSTACLE_SCAN_COUNT` scans, transition to `PLANNING`.
+   After `obstacle.scan_count` scans, transition to `PLANNING`.
 
-3. **`PLANNING`.** `world.commit_obstacles(OBSTACLE_LOGODDS_THRESHOLD)`
+3. **`PLANNING`.** `world.commit_obstacles(obstacle.logodds_threshold)`
    thresholds the log-odds into a fresh `_dyn_mask`, re-runs the EDT over
    `static | dyn`, and bumps `_version`. Then `cb_goal(self.last_goal_msg)`
    is invoked:

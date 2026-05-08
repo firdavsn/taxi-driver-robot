@@ -27,24 +27,16 @@ class Gyro:
     REG_ADDR     = 0x75         # Register reporting I2C address
 
     def readReg(self, reg: int) -> int:
-        """Read one I2C reg; retry on failure (init-time use only).
-
-        Args: reg -- register address.
-        Returns: byte value at reg.
-        """
+        """Read I2C reg w/ retry (init-time)."""
         while True:
             try:
-                result = self.i2cbus.read_byte_data(self.I2C_ADDR, reg)
-                return result
+                return self.i2cbus.read_byte_data(self.I2C_ADDR, reg)
             except:
                 print("Gyro ReadReg(0x%02x) failed.  Retrying..." % reg)
                 time.sleep(0.05)
 
     def writeReg(self, reg: int, byte: int) -> None:
-        """Write one I2C reg; retry on failure (init-time use only).
-
-        Args: reg -- register address; byte -- value to write.
-        """
+        """Write I2C reg w/ retry (init-time)."""
         while True:
             try:
                 self.i2cbus.write_byte_data(self.I2C_ADDR, reg, byte)
@@ -55,18 +47,11 @@ class Gyro:
                 time.sleep(0.05)
 
     def readRegList(self, reg: int, N: int) -> list[int]:
-        """Burst-read N I2C regs starting at reg; no retry.
-
-        Args: reg -- start addr; N -- num bytes.
-        Returns: list of N bytes.
-        """
+        """Burst-read N I2C regs from reg."""
         return self.i2cbus.read_i2c_block_data(self.I2C_ADDR, reg, N)
 
     def writeRegList(self, reg: int, bytelist: list[int]) -> None:
-        """Burst-write bytelist to I2C regs starting at reg; no retry.
-
-        Args: reg -- start addr; bytelist -- bytes to write.
-        """
+        """Burst-write bytelist to I2C regs from reg."""
         self.i2cbus.write_i2c_block_data(self.I2C_ADDR, reg, bytelist)
 
 

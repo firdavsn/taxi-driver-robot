@@ -2,23 +2,18 @@
 """
 localize.py
 
-Localization ROS2 node. Owns the map->odom frame transform; updates it from
-lidar scan matching. Currently still a constant -- Step 8 will fill in the
-delta computation.
+Localization node. Owns map->odom TF; updates from lidar scan-match.
 
 Node:         /localize
-Subscribe:    /odom                          nav_msgs/Odometry
-              /scan                          sensor_msgs/LaserScan
-              /initialpose                   geometry_msgs/PoseWithCovarianceStamped
-              /map                           nav_msgs/OccupancyGrid (Transient Local)
+Subscribe:    /odom         nav_msgs/Odometry
+              /scan         sensor_msgs/LaserScan
+              /initialpose  geometry_msgs/PoseWithCovarianceStamped
+              /map          nav_msgs/OccupancyGrid (Transient Local)
 TF Listen:    odom -> base, odom -> <lidar_frame>
-TF Broadcast: map -> odom                    geometry_msgs/TransformStamped
-              map -> grid (static)           geometry_msgs/TransformStamped
-Publish:      /visualization_marker_array    visualization_msgs/MarkerArray
+TF Broadcast: map -> odom; map -> grid (static)
+Publish:      /visualization_marker_array, /pose_estimate
 
-Callback groups:
-  - fastgroup (MutuallyExclusive): /odom (50 Hz, time-critical)
-  - slowgroup (MutuallyExclusive): /scan, /initialpose
+CB groups: fastgroup = /odom (50 Hz); slowgroup = /scan, /initialpose.
 """
 import traceback
 
@@ -132,8 +127,7 @@ class LocalizeNode(Node):
     # ---- Callbacks (high-level pipelines) ------------------------------------
 
     def cb_odom(self, msg: Odometry) -> None:
-        """/odom cb: stub for now (pose republish lands here in Step 9)."""
-        # For Step 9: republish the current pose estimate as a PoseStamped.
+        """/odom cb: republish pose in map frame as /pose_estimate."""
         pose_estimate = PoseStamped()
         pose_estimate.header.stamp    = msg.header.stamp
         pose_estimate.header.frame_id = 'map'
@@ -145,9 +139,7 @@ class LocalizeNode(Node):
 
 
     def cb_scan(self, msg: LaserScan) -> None:
-        """/scan cb (Step 7 a-e): match scan pts to walls, viz, broadcast."""
-        # (e) Always broadcast -- even if pairing fails.
-        # self._broadcast_map2odom(msg.header.stamp)
+        """/scan cb: match pts to walls, viz, broadcast map->odom."""
         current_time_s = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
         dt = current_time_s - self.lidar_scan_t # dt ~ 0.13s typically
         self.lidar_scan_t = current_time_s
@@ -196,13 +188,10 @@ class LocalizeNode(Node):
         # self.get_logger().info(f"dt: {dt}")
 
     def cb_initialpose(self, msg: PoseWithCovarianceStamped) -> None:
-        """/initialpose cb: reset map2odom so base in map matches the desired pose.
+        """/initialpose cb: reset map2odom so base-in-map matches desired pose.
 
-        Incoming pose may be in any frame (header.frame_id) -- convert to map
-        first (identity when frame == 'map'). Then back out map2odom from the
-        current odom->base:
-            base_in_map = map2odom * odom2base
-            => map2odom = base_in_map * odom2base.inv()
+        base_in_map = map2odom * odom2base => map2odom = base_in_map * odom2base.inv()
+        Incoming pose conv to map first (identity if frame == 'map').
         """
         frame = msg.header.frame_id
         if not frame:
@@ -369,13 +358,9 @@ class LocalizeNode(Node):
 
     def _lookup_nearest_walls(self, scan_xy: np.ndarray
                               ) -> tuple[np.ndarray, np.ndarray]:
-        """Vectorized nearest-wall lookup for (N, 2) grid-frame scan pts.
+        """Vectorized nearest-wall lookup; OOB clipped to map edge.
 
-        OOB scan pts are clipped to the nearest map-edge cell -- line direction
-        is roughly right; long lines visibly flag mismatches and the outlier
-        threshold prunes them out of the localization.
-
-        Returns: ((N, 2) wall xy in grid frame, (N,) distance [m])
+        Returns: ((N, 2) wall xy in grid frame, (N,) dist [m]).
         """
         res  = self.map_res
         H, W = self.nearest_dist.shape
@@ -386,14 +371,10 @@ class LocalizeNode(Node):
     def _pair_with_walls(self, scan_xy: np.ndarray
                          ) -> tuple[np.ndarray, np.ndarray,
                                     np.ndarray, np.ndarray]:
-        """Find nearest wall per scan pt; split into matched vs outliers.
+        """Nearest wall per scan pt; split matched vs outliers.
 
-        Determines outliers
-        Outlier criterion: 
-            1. wall distance > threshold.
-            2. scan pt outside the grid 
-
-        Returns: (scan_goodcan, wall_goodall, scan_badcan, wall_badall) -- each (M, 2).
+        Outlier iff wall dist > thresh OR scan pt OOB grid.
+        Returns: (scan_good, wall_good, scan_bad, wall_bad) -- each (M, 2).
         """
         wall_xy, dists = self._lookup_nearest_walls(scan_xy)
 
@@ -438,15 +419,10 @@ class LocalizeNode(Node):
         return np.column_stack(((u + 0.5) * res, (v + 0.5) * res))
 
     def _precompute_nearest_walls(self, walls: np.ndarray, res: float) -> None:
-        """Per-cell nearest-wall lookup. Sets self.nearest_walls and .nearest_dist.
+        """Per-cell nearest-wall LUT (sets self.nearest_walls + .nearest_dist).
 
-        For every grid cell, stores the grid-frame (x,y) of the closest wall
-        point and the euclidean distance to it [m].
-
-        Uses scipy.ndimage.distance_transform_edt with walls as background
-        (=0) and non-walls as foreground (=1). With sampling=res, the returned
-        distance is already in meters; indices are integer pixel coords (v,u).
-        For wall cells, distance=0 and indices point back to themselves.
+        Uses scipy EDT (sampling=res); dist already in m. Wall cells -> dist=0,
+        idx self-pointing.
         """
         if not walls.any():
             self.nearest_walls = None

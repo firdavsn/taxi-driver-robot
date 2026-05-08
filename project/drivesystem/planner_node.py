@@ -1,32 +1,22 @@
 """
 planner_node.py
 
-ROS2 wrapper around the decoupled project.planning.Planner library.
-Owns sub/pub plumbing, TF lookups, frame translation, and config
-translation; all algorithm work lives in project.planning.
+ROS2 wrapper around decoupled project.planning.Planner. Owns sub/pub +
+TF lookups + frame translation; algos live in project.planning.
 
-Replan flow:
-  /path_blocked (Bool) from autodrive triggers a replan event.
+Replan flow (driven by /path_blocked from autodrive):
   IDLE -> COLLECTING: clear obstacle log-odds + dyn_mask.
-  COLLECTING: log-odds-accumulate OBSTACLE_SCAN_COUNT subsequent /scan
-              messages (filtering hits to free cells >= OBSTACLE_WALL_MARGIN
-              from any static wall).
-  COLLECTING -> PLANNING: commit_obstacles(threshold) -> dyn_mask, refresh,
-              version++; planner re-validates lazy-PRM edges through new
-              obstacles and routes around. Publish path.
-  PLANNING -> IDLE: stay marked until next /path_blocked=True triggers a
-              fresh clear+collect cycle (brute-force reset).
+  COLLECTING: log-odds-accum N scans (hits filtered to free cells >=
+              wall_margin from static walls).
+  COLLECTING -> PLANNING: commit_obstacles -> dyn_mask, refresh, version++;
+              PRM re-validates lazy edges, routes around. Pub path.
+  PLANNING -> IDLE: hold until next /path_blocked=True (brute reset).
 
 Node:         /planner
-Subscribe:    /pose                 geometry_msgs/PoseStamped              (start)
-              /planner_goal_pose    geometry_msgs/PoseStamped              (goal)
-              /map                  nav_msgs/OccupancyGrid (TRANSIENT_LOCAL)
-              /initialpose          geometry_msgs/PoseWithCovarianceStamped (debug)
-              /path_blocked         std_msgs/Bool
-              /scan                 sensor_msgs/LaserScan
-Publish:      /path                 nav_msgs/Path                          (frame=map)
-              /obstacle_map         nav_msgs/OccupancyGrid (1 Hz, debug)
-TF Listen:    <any> -> map                                                 (goal-frame conv)
+Subscribe:    /pose, /planner_goal_pose, /map (TRANSIENT_LOCAL),
+              /initialpose (debug), /path_blocked, /scan
+Publish:      /path (map frame), /obstacle_map (1 Hz, debug)
+TF Listen:    <any> -> map (goal-frame conv)
 """
 import traceback
 from math import atan2, sin, cos
@@ -113,9 +103,7 @@ class PlannerNode(RclpyNode):
     # ---- Map -----------------------------------------------------------
 
     def cb_map(self, msg: OccupancyGrid) -> None:
-        """Build world + Planner from latched /map. Caches origin/res for
-        the obstacle-map publisher.
-        """
+        """Build world + Planner from latched /map; cache origin/res."""
         info = msg.info
         H, W = info.height, info.width
         data = np.asarray(msg.data, dtype=np.int16).reshape(H, W)
@@ -137,7 +125,7 @@ class PlannerNode(RclpyNode):
         self.start_pt = PlanarTransform.fromPose(msg.pose)
 
     def cb_initialpose(self, msg: PoseWithCovarianceStamped) -> None:
-        """Debug: log whether the clicked pose is free in the world."""
+        """Debug: log if clicked pose is free in world."""
         if self.world is None:
             self.get_logger().warn("initialpose before /map; ignoring")
             return
@@ -154,10 +142,10 @@ class PlannerNode(RclpyNode):
     # ---- Goal / planning ----------------------------------------------
 
     def cb_goal(self, msg: PoseStamped) -> None:
-        """Plan from latest /pose to msg, publish /path. A fresh msg
-        (identity-distinct from last_goal_msg) clears the obstacle map --
-        a new episode starts with no memory of prior obstacles. A replay
-        from the state machine reuses the just-committed obstacle map.
+        """Plan from /pose to msg, pub /path.
+
+        Fresh msg (id-distinct from last_goal_msg) clears obstacle map -- new
+        episode, no memory. State-machine replay reuses just-committed map.
         """
         if self.planner is None or self.start_pt is None:
             self.get_logger().warn("Goal before /map or /pose; ignoring")
@@ -198,10 +186,8 @@ class PlannerNode(RclpyNode):
     # ---- Replan flow --------------------------------------------------
 
     def cb_path_blocked(self, msg: Bool) -> None:
-        """/path_blocked cb: True transitions IDLE -> COLLECTING (clears
-        the obstacle map and starts a fresh accumulation window). Already-
-        running events ignore further True signals. No-op when allow_replan
-        is False (master toggle for the entire dyn-obstacle flow).
+        """/path_blocked cb: True => IDLE -> COLLECTING (clear + fresh accum).
+        Re-True during in-flight events ignored. No-op if allow_replan = False.
         """
         if not PLANNER_CONFIG.allow_replan:
             return
@@ -216,8 +202,8 @@ class PlannerNode(RclpyNode):
             f"[replan] path blocked -- collecting {PLANNER_CONFIG.obstacle.scan_count} scans")
 
     def cb_scan(self, msg: LaserScan) -> None:
-        """/scan cb: log-odds-accumulate when COLLECTING; trigger commit +
-        plan + IDLE transition once obstacle.scan_count scans are gathered.
+        """/scan cb: accum log-odds when COLLECTING; commit + plan + IDLE
+        once obstacle.scan_count scans gathered.
         """
         if self._state != COLLECTING:
             return
@@ -231,13 +217,15 @@ class PlannerNode(RclpyNode):
             blocked = self.world.commit_obstacles(PLANNER_CONFIG.obstacle.logodds_threshold)
             self.get_logger().info(
                 f"[replan] {blocked} cells blocked -> replanning")
+            # Push fresh /obstacle_map so trajopt sees new dyn cells in ~100ms
+            # (not 1Hz timer tick) -- keeps MPC + global plan in sync on commit.
+            self.cb_pub_obstacle_map()
             self.cb_goal(self.last_goal_msg)
             self._state = IDLE
 
     def _accumulate_scan(self, scan: LaserScan) -> int:
-        """Project scan -> map frame, filter (in-bounds, free, EDT-margin
-        from static wall), increment world log-odds at hit cells.
-        Returns count of hits actually accumulated.
+        """Project scan -> map, filter (in-bounds, free, EDT-margin),
+        increment world log-odds at hits. Returns hit count accum.
         """
         if self.start_pt is None or self.world is None:
             return 0
@@ -262,7 +250,7 @@ class PlannerNode(RclpyNode):
     # ---- Obstacle-map publish ------------------------------------------
 
     def cb_pub_obstacle_map(self) -> None:
-        """1 Hz timer: pub /obstacle_map (static OR dyn) for RVIZ."""
+        """1 Hz timer: pub /obstacle_map (static | dyn) for RVIZ."""
         if self.world is None:
             return
         msg = OccupancyGrid()
@@ -280,10 +268,7 @@ class PlannerNode(RclpyNode):
     # ---- Helpers ------------------------------------------------------
 
     def _to_map(self, msg: PoseStamped, frame: str = None) -> PlanarTransform | None:
-        """Convert a PoseStamped to PlanarTransform in 'map' frame.
-
-        Returns None on TF failure (logs a warn).
-        """
+        """PoseStamped -> PlanarTransform in 'map'. None on TF fail (warn)."""
         if not frame:
             frame = msg.header.frame_id
         if not frame:
@@ -302,9 +287,7 @@ class PlannerNode(RclpyNode):
 
     
     def _fix_orientations(self, path: list[PNode], goal_theta: float) -> None:
-        """Overwrite intermediate waypoint thetas w/ bearing-to-next; the
-        final waypoint keeps the user-clicked goal heading.
-        """
+        """Intermediate waypt thetas <- bearing-to-next; last keeps goal_theta."""
         for i in range(len(path) - 1):
             dx = path[i + 1].x - path[i].x
             dy = path[i + 1].y - path[i].y
