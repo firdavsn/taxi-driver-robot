@@ -162,13 +162,39 @@ class Planner:
 
     def plan(self, start: Node, goal: Node, algorithm: str = "rrt"
              ) -> list[Node] | None:
-        """Dispatch by algorithm name. Returns waypoint list or None."""
+        """Dispatch by algorithm name. Returns waypoint list or None.
+
+        Snaps illegal start (bot parked inside inflation buffer) to nearest
+        free cell within 2*clearance_m -- goals6 §6: planner must be able
+        to drive away from marginal walls. Goal stays strict.
+        """
+        # Snap illegal start to nearest free cell (don't mutate caller's Node).
+        if not self._is_free(start):
+            snap_fn = getattr(self.world, 'nearest_free', None)
+            snap = snap_fn(start.x, start.y, 2.0 * self.cfg.clearance_m) \
+                if snap_fn is not None else None
+            if snap is None:
+                self.logger.warn(
+                    f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED + "
+                    f"no free cell w/in {2.0 * self.cfg.clearance_m:.2f}m; abort")
+                return None
+            sx, sy = snap
+            self.logger.warn(
+                f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED -> "
+                f"snapped to ({sx:.2f}, {sy:.2f})")
+            start = Node(sx, sy, start.theta)
+
+        if not self._is_free(goal):
+            self.logger.warn(
+                f"Goal ({goal.x:.2f}, {goal.y:.2f}) OCCUPIED; abort")
+            return None
+
         # First check if they connect directly for debugging + PRM/shortcutting.
         if self._connects_line(start, goal):
             self.logger.info(
                 f"Start and goal directly connect; returning straight path")
             return [start, goal]
-        
+
         self.logger.info(
             f"Start & Goal do not connect; planning {algorithm!r} "
             f"({start.x:.2f},{start.y:.2f},{start.theta:+.2f}) "
