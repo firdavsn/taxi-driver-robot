@@ -72,7 +72,9 @@ class PlannerNode(RclpyNode):
         latched_qos = QoSProfile(
             durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
 
-        self.pubpath = self.create_publisher(Path, 'path', 1)
+        # TRANSIENT_LOCAL: late-joining autodrive gets latched current path on
+        # connect. MUST match autodrive.subpath's QoS or msgs are silently dropped.
+        self.pubpath = self.create_publisher(Path, 'path', latched_qos)
         self.pubmarker = self.create_publisher(MarkerArray, '/path_markers', 1)
         self.pubobsmap = self.create_publisher(
             OccupancyGrid, 'obstacle_map', latched_qos)
