@@ -122,8 +122,8 @@ class AutoDriveCorridorConfig:
     """Lidar corridor (lidar frame) used by autodrive for detecting collisions."""
     corridor_shape:   CorridorShape = CorridorShape.ELLIPSE
     halfwidth_m:      float = 0.15      # bot halfwidth + margin
-    stop_dist_m:      float = 0.35      # stop margin ahead of bot
-    stuck_debounce_s: float = 2.25       # corridor-suppress dwell -> /path_blocked
+    stop_dist_m:      float = 0.4      # stop margin ahead of bot
+    stuck_debounce_s: float = 1.5       # corridor-suppress dwell -> /path_blocked
 
 
 # =============================================================================
@@ -248,8 +248,8 @@ class AutoDriveNodeConfig:
     # Phase thresholds
     theta_close:        float = 0.10    # ROTATE -> DRIVE [rad]
     theta_done:         float = 0.05    # ALIGN  -> DONE  [rad]
-    d_close_m:          float = 0.1    # final-goal arrival
-    d_close_waypoint_m: float = 0.15    # intermediate-waypt advance
+    d_close_m:          float = 0.05    # final-goal arrival
+    d_close_waypoint_m: float = 0.10    # intermediate-waypt advance
     # Subsystems
     corridor:         AutoDriveCorridorConfig = field(default_factory=AutoDriveCorridorConfig)
     trajopt_consumer: TrajoptConsumerConfig   = field(default_factory=TrajoptConsumerConfig)
@@ -273,7 +273,7 @@ class PlannerNodeConfig:
     map:      MapConfig         = field(default_factory=MapConfig)
     obstacle: ObstacleMapConfig = field(default_factory=ObstacleMapConfig)
     # Algorithm
-    algorithm: str = 'raw_local'      # 'astar' | 'prm' | 'rrt' | 'dualtree' | 'raw_local'
+    algorithm: str = 'prm'      # 'astar' | 'prm' | 'rrt' | 'dualtree' | 'raw_local'
     # raw_local mode simply connects the start to goal and lets the local planner handle collisions
     # it is primarily useful for debugging the trajopt without a high level planner
     # Decoupled lib config (project.planning.planner.PlannerConfig).
