@@ -220,3 +220,47 @@ class OccupancyGridWorld:
         dist = ndi.distance_transform_edt(~eff_occ) * self.res
         self.free_mask = np.ascontiguousarray(dist >= self.clearance_m)
         self.dist = np.ascontiguousarray(dist.astype(np.float32))
+
+    def _bresenham(self, u_start: int, v_start: int, u_end: int, v_end: int) -> list[tuple[int, int]]:
+        """Bresenham's line algorithm: grid cells along ray from start to end (inclusive).
+        
+        Used for ray-casting in scan accumulation: all cells along the ray from
+        origin (u_start, v_start) to hit (u_end, v_end) are marked as free with
+        decayed log-odds (they were traversed by the laser beam).
+        
+        Args:
+            u_start, v_start: Origin cell (u, v) in grid coordinates
+            u_end, v_end: Hit cell (u, v) in grid coordinates
+            
+        Returns:
+            List of (u, v) grid cells along the ray, inclusive of start and end.
+        """
+        du = abs(u_end - u_start)
+        dv = abs(v_end - v_start)
+        u_step = 1 if u_end > u_start else -1
+        v_step = 1 if v_end > v_start else -1
+        
+        cells = []
+        
+        if du > dv:
+            # More horizontal: step in u direction
+            err = du / 2.0
+            v = v_start
+            for u in range(u_start, u_end + u_step, u_step):
+                cells.append((u, v))
+                err -= dv
+                if err < 0:
+                    v += v_step
+                    err += du
+        else:
+            # More vertical: step in v direction
+            err = dv / 2.0
+            u = u_start
+            for v in range(v_start, v_end + v_step, v_step):
+                cells.append((u, v))
+                err -= du
+                if err < 0:
+                    u += u_step
+                    err += dv
+        
+        return cells

@@ -78,6 +78,8 @@ class PlannerNode(RclpyNode):
         self.pubmarker = self.create_publisher(MarkerArray, '/path_markers', 1)
         self.pubobsmap = self.create_publisher(
             OccupancyGrid, 'obstacle_map', latched_qos)
+        self.pub_dyn_markers = self.create_publisher(
+            MarkerArray, '/dynamic_obstacles_markers', 1)
 
         self.create_subscription(OccupancyGrid, 'map', self.cb_map, latched_qos)
         self.create_subscription(PoseStamped, 'pose_estimate', self.cb_pose, 10)
@@ -89,6 +91,8 @@ class PlannerNode(RclpyNode):
 
         self.create_timer(1.0 / float(PLANNER_CONFIG.obstacle.pub_hz),
                           self.cb_pub_obstacle_map)
+        self.create_timer(1.0 / float(PLANNER_CONFIG.obstacle.pub_hz),
+                          self.cb_pub_dyn_obstacle_markers)
 
         self.tfBuffer = tf2_ros.Buffer()
         self.tflisten = tf2_ros.TransformListener(
@@ -160,30 +164,21 @@ class PlannerNode(RclpyNode):
             self.world.clear_obstacle_map()
         self.last_goal_msg = msg
 
-        goal_pt = self._to_map(msg, msg.header.frame_id)
-        if goal_pt is None:
-            self.get_logger().warn("Goal TF failed; cannot plan")
-            return
-
-        s = PNode(self.start_pt.x(), self.start_pt.y(), self.start_pt.theta())
-        g = PNode(goal_pt.x(), goal_pt.y(), goal_pt.theta())
-
-        try:
-            path = self.planner.plan(s, g, algorithm=self.algorithm)
-        except Exception as ex:
-            self.get_logger().error(f"Planner crashed: {ex}")
-            traceback.print_exc()
-            self._publish_empty_path(msg.header.stamp)
-            return
-
+        # Try planning with the new goal
+        path = self._try_plan(msg)
+        
         if path is None or len(path) < 2:
             self.get_logger().warn(f"No path ({self.algorithm!r}); empty Path")
             self._publish_empty_path(msg.header.stamp)
             return
 
-        self._fix_orientations(path, g.theta)
-        self._publish_path(path, msg.header.stamp)
-        self.get_logger().info(f"Path published: {len(path)} waypoints")
+        # Get goal point for orientation fixing
+        goal_pt = self._to_map(msg, msg.header.frame_id)
+        if goal_pt is None:
+            self._publish_empty_path(msg.header.stamp)
+            return
+        
+        self._publish_and_finalize_path(path, goal_pt, msg.header.stamp)
 
     # ---- Replan flow --------------------------------------------------
 
@@ -197,7 +192,7 @@ class PlannerNode(RclpyNode):
             return
         if self.last_goal_msg is None or self.world is None:
             return
-        self.world.clear_obstacle_map()
+        # self.world.clear_obstacle_map()
         self._state = COLLECTING
         self._scans_collected = 0
         self.get_logger().info(
@@ -214,6 +209,8 @@ class PlannerNode(RclpyNode):
         self.get_logger().debug(
             f"[replan] scan {self._scans_collected}/{PLANNER_CONFIG.obstacle.scan_count} "
             f"({n} hits accumulated)")
+
+        # Try Replanning after collected sufficient scans
         if self._scans_collected >= PLANNER_CONFIG.obstacle.scan_count:
             self._state = PLANNING
             blocked = self.world.commit_obstacles(PLANNER_CONFIG.obstacle.logodds_threshold)
@@ -222,8 +219,30 @@ class PlannerNode(RclpyNode):
             # Push fresh /obstacle_map so trajopt sees new dyn cells in ~100ms
             # (not 1Hz timer tick) -- keeps MPC + global plan in sync on commit.
             self.cb_pub_obstacle_map()
-            self.cb_goal(self.last_goal_msg)
-            self._state = IDLE
+            
+            # Try to plan with current (static + dynamic) obstacles
+            path = self._try_plan(self.last_goal_msg)
+            goal_pt = self._to_map(self.last_goal_msg, self.last_goal_msg.header.frame_id)
+            
+            if path is not None:
+                # Path found with current obstacles; publish and resume
+                self._publish_and_finalize_path(path, goal_pt, self.last_goal_msg.header.stamp)
+            else:
+                # No path found; Clear dynamic obstacles and retry.
+                self.get_logger().warn(
+                    "[replan] No path found to goal. "
+                    "Clearing dynamic obstacles and retrying.")
+                self.world.clear_obstacle_map()
+                path = self._try_plan(self.last_goal_msg)
+                if path is not None:
+                    self._publish_and_finalize_path(path, goal_pt, self.last_goal_msg.header.stamp)
+                else: # Cannot get to goal at all; Just Continue Collecting
+                    self.get_logger().error(
+                        "[replan] No path found even after clearing all dynamic obstacles. "
+                        "Goal or start position may be invalid.")
+                    self._publish_empty_path(self.last_goal_msg.header.stamp)
+                    self._state = COLLECTING
+                    self._scans_collected = 0
 
     def _accumulate_scan(self, scan: LaserScan) -> int:
         """Project scan -> map, filter (in-bounds, free, EDT-margin),
@@ -246,8 +265,56 @@ class PlannerNode(RclpyNode):
         free = self.world.is_free_batch(xm, ym)
         wall_dist = self.world.dist_at_batch(xm, ym)
         keep = free & (wall_dist >= PLANNER_CONFIG.obstacle.wall_margin_m)
+
+        # Decay free cells
+        ou = int((self.start_pt.x() - self.world.ox) / self.world.res)
+        ov = int((self.start_pt.y() - self.world.oy) / self.world.res)
+        hu = ((xm[keep] - self.world.ox) / self.world.res).astype(np.intp)
+        hv = ((ym[keep] - self.world.oy) / self.world.res).astype(np.intp)
+        free_us, free_vs = [], []
+        for hu_i, hv_i in zip(hu, hv):
+            # Bresenham ray from origin to hit, excluding the hit cell itself
+            # (hit is accumulated separately with obstacle log-odds)
+            for cu, cv in self.world._bresenham(ou, ov, hu_i, hv_i)[:-1]:
+                free_us.append(cu)
+                free_vs.append(cv)
+        free_xs = np.array(free_us) * self.world.res + self.world.ox
+        free_ys = np.array(free_vs) * self.world.res + self.world.oy
+        self.world.accumulate_scan_logodds(free_xs, free_ys, -PLANNER_CONFIG.obstacle.logodds_decay)
+
         return self.world.accumulate_scan_logodds(
             xm[keep], ym[keep], PLANNER_CONFIG.obstacle.logodds_hit)
+
+    def _try_plan(self, goal_msg: PoseStamped) -> list[PNode] | None:
+        """Attempt to plan from current start to goal. Returns path or None."""
+        if self.planner is None or self.start_pt is None:
+            return None
+        
+        goal_pt = self._to_map(goal_msg, goal_msg.header.frame_id)
+        if goal_pt is None:
+            self.get_logger().warn("Goal TF failed in _try_plan; cannot plan")
+            return None
+
+        s = PNode(self.start_pt.x(), self.start_pt.y(), self.start_pt.theta())
+        g = PNode(goal_pt.x(), goal_pt.y(), goal_pt.theta())
+
+        try:
+            path = self.planner.plan(s, g, algorithm=self.algorithm)
+            return path
+        except Exception as ex:
+            self.get_logger().error(f"Planner crashed in _try_plan: {ex}")
+            traceback.print_exc()
+            return None
+
+    def _publish_and_finalize_path(self, path: list[PNode], goal_pt: PlanarTransform, stamp) -> None:
+        """Align path orientations, publish, log, and mark replan complete.
+        
+        Sets state to IDLE to end the replan state machine.
+        """
+        self._fix_orientations(path, goal_pt.theta())
+        self._publish_path(path, stamp)
+        self.get_logger().info(f"Path published: {len(path)} waypoints")
+        self._state = IDLE
 
     # ---- Obstacle-map publish ------------------------------------------
 
@@ -266,6 +333,51 @@ class PlannerNode(RclpyNode):
         msg.info.origin.orientation.w = 1.0
         msg.data = self.world.occupancy_grid().reshape(-1).tolist()
         self.pubobsmap.publish(msg)
+
+    def cb_pub_dyn_obstacle_markers(self) -> None:
+        """1 Hz timer: pub dynamic obstacles as marker array for RVIZ visualization."""
+        if self.world is None:
+            return
+        
+        # Get all dynamic obstacle cells and convert to world coordinates
+        dyn_cells = np.where(self.world._dyn_mask)
+        
+        if len(dyn_cells[0]) == 0:
+            # No dynamic obstacles; publish empty marker array to clear previous markers
+            marker_array = MarkerArray()
+            self.pub_dyn_markers.publish(marker_array)
+            return
+        
+        markers = []
+        stamp = self.get_clock().now().to_msg()
+        
+        for idx, (v, u) in enumerate(zip(dyn_cells[0], dyn_cells[1])):
+            # Convert grid (u, v) to world (x, y)
+            x = self.map_origin[0] + u * self.map_resolution + self.map_resolution / 2.0
+            y = self.map_origin[1] + v * self.map_resolution + self.map_resolution / 2.0
+            
+            m = Marker()
+            m.header.stamp = stamp
+            m.header.frame_id = 'map'
+            m.ns = 'dynamic_obstacles'
+            m.id = idx
+            m.type = Marker.CUBE
+            m.action = Marker.ADD
+            m.pose.position.x = x
+            m.pose.position.y = y
+            m.pose.position.z = 0.0
+            m.pose.orientation.w = 1.0
+            m.scale.x = self.map_resolution
+            m.scale.y = self.map_resolution
+            m.scale.z = 0.01
+            m.color.r = 1.0  # Red for dynamic obstacles
+            m.color.g = 0.5
+            m.color.b = 0.0
+            m.color.a = 0.6
+            markers.append(m)
+        
+        marker_array = MarkerArray(markers=markers)
+        self.pub_dyn_markers.publish(marker_array)
 
     # ---- Helpers ------------------------------------------------------
 

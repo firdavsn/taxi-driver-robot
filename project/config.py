@@ -20,6 +20,8 @@ from enum import Enum
 from project.planning.planner import PlannerConfig
 
 
+# 0.17 for lidar timeshift
+
 # =============================================================================
 # Cross-cutting sub-configs
 # =============================================================================
@@ -76,6 +78,7 @@ class ObstacleMapConfig:
     """Dyn log-odds obstacle layer (planner_node)."""
     scan_count:         int   = 5       # scans / replan window
     logodds_hit:        float = 0.85    # per-beam increment
+    logodds_decay:      float = 0.10    # per-beam decay
     logodds_threshold:  float = 1.70    # mark-blocked thresh
     wall_margin_m:      float = 0.0    # min EDT dist from static wall
     scan_max_range_m:   float = 1.5     # max lidar range
@@ -237,7 +240,7 @@ class OdometryNodeConfig:
 class AutoDriveNodeConfig:
     """Autonomous goal-tracking node."""
     # Strategy
-    driving_strategy: str = 'trajopt'
+    driving_strategy: str = 'rotate_then_drive'
     # ^ 'always_drive_cos_scale' (vx scales by cos(theta_err))
     #   'rotate_then_drive'      (rotate-in-place, then drive straight)
     #   'trajopt'                (MPC tracking)
