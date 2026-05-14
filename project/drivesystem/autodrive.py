@@ -2,33 +2,29 @@
 """
 autodrive.py
 
-Autonomous driving ROS2 node. Local planner that drives the bot to a 2D
-goal pose (from RViz "2D Goal Pose"), with a final heading alignment.
-Publishes /cmd_vel at the /odom rate (one Twist per /odom msg)
+Autonomous driving node. Drives bot to 2D goal pose w/ final heading align.
+Pubs /cmd_vel at /odom rate.
 
 Node:         /autodrive
-Subscribe:    /odom                          nav_msgs/Odometry
-              /goal_pose                     geometry_msgs/PoseStamped   (RViz 2D Goal Pose)
-              /scan                          sensor_msgs/LaserScan
-Publish:      /cmd_vel                       geometry_msgs/Twist
-              /autodrive/corridor_marker     visualization_msgs/MarkerArray  (fwd+rev rects)
-              /autodrive/goal_marker         visualization_msgs/Marker       (goal arrow)
-TF Listen:    <any_frame> -> odom                                         (goal-frame conv)
+Subscribe:    /odom, /scan, /path, /goal_pose (disabled by default),
+              /trajopt/{traj_states, traj_controls, qp_infeasible}
+Publish:      /cmd_vel, /autodrive/{corridor_marker, goal_marker}, /path_blocked
+TF Listen:    <any> -> odom (goal-frame conv)
 
-Control law follows Driving.pdf:
-  ROTATE: spin in place until |theta_err to target pos| < THETA_CLOSE.
-  DRIVE:  vx = sat(d/T_drive, V_MAX); wz = sat(theta_err/T_drive, WZ_MAX).
-  ALIGN:  at target pos — spin to match goal heading.
+Control (Driving.pdf):
+  ROTATE: spin until |theta_err| < theta_close.
+  DRIVE:  vx = sat(d/t_drive, v_max); wz = sat(theta_err/t_drive, wz_max).
+  ALIGN:  spin to goal heading.
   DONE:   hold zero.
 
-Corridor: dir-aware lidar gate. Two rects in lidar frame —
-fwd (0 < xL < CORRIDOR_STOP_DIST) and rev (-CORRIDOR_STOP_DIST < xL < 0),
-both |yL| < CORRIDOR_HALFWIDTH. cb_odom zeros vx in the cmded dir if
-that dir's rect is obstructed (spin always allowed). 
+Corridor: dir-aware lidar gate. Fwd/rev rects in lidar frame, both
+|yL| < halfwidth; cb_odom zeros vx in cmded dir if that rect's blocked.
 """
+import bisect
 import traceback
 
 from math import pi, atan2, hypot
+from collections import deque
 
 import numpy as np
 
@@ -39,21 +35,17 @@ from rclpy.node                 import Node
 from rclpy.time                 import Time
 from rclpy.executors            import MultiThreadedExecutor
 from rclpy.callback_groups      import MutuallyExclusiveCallbackGroup
+from rclpy.qos                  import QoSProfile, DurabilityPolicy
 
 from geometry_msgs.msg          import Twist, PoseStamped
-from nav_msgs.msg               import Odometry
+from nav_msgs.msg               import Odometry, Path
 from sensor_msgs.msg            import LaserScan
+from std_msgs.msg               import Bool, Float64MultiArray
 from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
 
-from project.config import (
-    DRIVING_STRATEGY,
-    V_MAX_AUTO, WZ_MAX_AUTO,
-    T_DRIVE,
-    THETA_CLOSE, D_CLOSE, THETA_DONE,
-    CORRIDOR_HALFWIDTH, CORRIDOR_STOP_DIST,
-)
+from project.config import AUTODRIVE_CONFIG, CorridorShape
 
 
 # Phase tags (str so they log nicely).
@@ -77,16 +69,19 @@ class AutoDriveNode(Node):
         """Init pubs/subs, TF listener, callback groups, and state."""
         super().__init__(name)
 
-        # Sanity-check the strategy knob (see config.py).
-        assert DRIVING_STRATEGY in ("rotate_then_drive", "always_drive_cos_scale"), (
-            f"DRIVING_STRATEGY '{DRIVING_STRATEGY}' not supported yet"
-        )
+        # Sanity-check strategy knobs (see config.py).
+        assert AUTODRIVE_CONFIG.driving_strategy in (
+            "rotate_then_drive", "always_drive_cos_scale", "trajopt"
+        ), f"driving_strategy '{AUTODRIVE_CONFIG.driving_strategy}' not supported"
+        assert AUTODRIVE_CONFIG.fallback_strategy in (
+            "rotate_then_drive", "always_drive_cos_scale"
+        ), f"fallback_strategy '{AUTODRIVE_CONFIG.fallback_strategy}' not supported"
 
         # Pose (from /odom).
         self.x = 0.0
         self.y = 0.0
         self.theta = 0.0
-        
+
         # Velocities
         self.vx_des = 0.0
         self.wz_des = 0.0
@@ -95,30 +90,84 @@ class AutoDriveNode(Node):
         self.goal: PlanarTransform | None = None
         self.phase: str = IDLE
 
+        # Pending waypoints from /path (in their original frame, see self.path_frame).
+        # The next waypoint is popped into self.goal once the current goal's
+        # ALIGN phase completes (see _pop_path / compute_cmd_vel).
+        self.path: deque[PlanarTransform] = deque()
+        self.path_frame: str = 'map'
+
+        # Trajopt time-stamped trajectory (used when driving_strategy == 'trajopt').
+        # traj_states: [(t_abs_s, x, y, theta), ...] N+1 entries
+        # traj_controls: [(v, w), ...] N entries  (feedforward from MPC)
+        self.traj_states:   list | None = None
+        self.traj_controls: list | None = None
+        self.qp_infeasible: bool = False # Whether the trajopt failed (if True, fallback on rotate_then_drive)
+        # Waypts left to pop in fallback before force-retrying trajopt. Seeded
+        # on False->True edge w/ trajopt_consumer.fallback_recovery_waypoints.
+        # 0 means "not in a recovery countdown" (covers the !qp_infeasible case
+        # and the post-clear gap before trajopt confirms feas).
+        self._fallback_pops_remaining: int = 0
+        # Watchdog: last time a /trajopt/traj_states msg arrived.
+        self._traj_last_t: Time | None = None
+        # Latched warn so timeout-trip log fires at most once per outage.
+        self._traj_timeout_warned: bool = False
+        # Prestart drift tracker: when MPC traj starts > prestart_tol_s in the
+        # future, this records the first tick. Persistent drift => fallback.
+        self._prestart_since: Time | None = None
+
         # Corridor clearance (from /scan). Default True until 1st scan.
         # Dir-aware: fwd rect gates vx>0, rev rect gates vx<0.
         self.fwd_clear = True
         self.rev_clear = True
+
+        # Path-blocked state. blocked_since records the first /odom tick
+        # where the active-direction corridor gate suppressed a non-zero
+        # vx_des. /path_blocked = True iff the block has persisted
+        # continuously > AUTODRIVE_CONFIG.corridor.stuck_debounce_s (multi-cycle debounce avoids
+        # spurious replans on momentary lidar noise).
+        self.blocked_since: Time | None = None
+        self.path_blocked: bool = False
 
         # Callback groups: fast for /odom & /goal_pose; slow for /scan.
         # /scan can be a few hundred pts; keep it off the 50Hz control thread.
         fastgroup = MutuallyExclusiveCallbackGroup()
         slowgroup = MutuallyExclusiveCallbackGroup()
 
+        # TRANSIENT_LOCAL = late-joiner gets latched /path; pub side must match.
+        latched_qos = QoSProfile(
+            durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
+
         self.pubcmd    = self.create_publisher(Twist,       'cmd_vel', 10)
         self.pubmarker = self.create_publisher(MarkerArray, 'autodrive/corridor_marker', 1)
         self.pub_goal_marker = self.create_publisher(Marker, 'autodrive/goal_marker', 1)
+        self.pub_blocked = self.create_publisher(Bool,      'path_blocked', 1)
 
         self.subodom = self.create_subscription(
             Odometry, 'odom', self.cb_odom, 10,
             callback_group=fastgroup)
-        self.subgoal = self.create_subscription(
-            PoseStamped, 'goal_pose', self.cb_goal, 10,
+        # /goal_pose (RViz 2D Goal Pose) is currently disabled in favor of
+        # /path from planner_node. Re-enable by uncommenting if you want to
+        # drive directly to a single RViz-clicked pose (clears any path).
+        # self.subgoal = self.create_subscription(
+        #     PoseStamped, 'goal_pose', self.cb_goal, 10,
+        #     callback_group=fastgroup)
+        self.subpath = self.create_subscription(
+            Path, 'path', self.cb_path, latched_qos,
             callback_group=fastgroup)
         self.subscan = self.create_subscription(
             LaserScan, 'scan', self.cb_scan, 1,
             callback_group=slowgroup)
-            
+
+        if AUTODRIVE_CONFIG.driving_strategy == 'trajopt':
+            self.sub_traj_states = self.create_subscription(
+                Path, 'trajopt/traj_states', self.cb_traj_states, 1,
+                callback_group=fastgroup)
+            self.sub_traj_controls = self.create_subscription(
+                Float64MultiArray, 'trajopt/traj_controls', self.cb_traj_controls, 1,
+                callback_group=fastgroup)
+            self.sub_qp_infeasible = self.create_subscription(
+                Bool, 'trajopt/qp_infeasible', self.cb_qp_infeasible, 1,
+                callback_group=fastgroup)
 
         # TF listener (own thread) for goal-frame conversion.
         self.tfBuffer = tf2_ros.Buffer()
@@ -127,8 +176,11 @@ class AutoDriveNode(Node):
 
         self.get_logger().info("AutoDrive running")
         self.get_logger().info(
-            f"Strategy={DRIVING_STRATEGY}, V_MAX={V_MAX_AUTO:.2f} m/s, "
-            f"WZ_MAX={WZ_MAX_AUTO:.2f} rad/s, T_DRIVE={T_DRIVE:.2f} s"
+            f"Strategy={AUTODRIVE_CONFIG.driving_strategy} "
+            f"(fallback={AUTODRIVE_CONFIG.fallback_strategy}), "
+            f"V_MAX={AUTODRIVE_CONFIG.v_max_auto:.2f} m/s, "
+            f"WZ_MAX={AUTODRIVE_CONFIG.wz_max_auto:.2f} rad/s, "
+            f"T_DRIVE={AUTODRIVE_CONFIG.t_drive_s:.2f} s"
         )
 
     def shutdown(self) -> None:
@@ -141,69 +193,108 @@ class AutoDriveNode(Node):
             self.get_logger().info(f"[phase] {self.phase} -> {new}")
             self.phase = new
 
+    def _enter_fallback(self, reason: str) -> None:
+        """Flip qp_infeasible False->True; seed recovery counter (idempotent).
+
+        Args: reason -- short tag logged once per outage. No-op if already in
+        fallback (avoids resetting a partially-elapsed countdown when the
+        same trigger keeps firing).
+        """
+        if self.qp_infeasible:
+            return
+        self.qp_infeasible = True
+        self._fallback_pops_remaining = (
+            AUTODRIVE_CONFIG.trajopt_consumer.fallback_recovery_waypoints)
+        self.get_logger().warn(
+            f"[fallback] entered ({reason}) -> {AUTODRIVE_CONFIG.fallback_strategy}; "
+            f"will retry trajopt after {self._fallback_pops_remaining} waypt(s)")
+
+    def _exit_fallback(self, reason: str) -> None:
+        """Clear qp_infeasible + counter so next tick tries trajopt again."""
+        if not self.qp_infeasible:
+            return
+        self.qp_infeasible = False
+        self._fallback_pops_remaining = 0
+        self.get_logger().info(f"[fallback] exited ({reason}) -- resuming trajopt")
+
     def _compute_cmd_w(self, theta_err: float) -> float:
-        """Compute angular velocity command to get to goal based on heading error."""
-        return sat(theta_err / T_DRIVE, WZ_MAX_AUTO)
+        """Sat angular cmd from heading err."""
+        return sat(theta_err / AUTODRIVE_CONFIG.t_drive_s, AUTODRIVE_CONFIG.wz_max_auto)
 
     def _compute_cmd_rotate_first(self, d: float, theta_err: float) -> tuple[float, float]:
-        """Given distance and heading error to target, compute (vx, wz)."""
-        if abs(theta_err) > THETA_CLOSE:
+        """(d, theta_err) -> (vx, wz); rotate-in-place then drive."""
+        if abs(theta_err) > AUTODRIVE_CONFIG.theta_close:
             self._set_phase(ROTATE)
             vx = 0.0
             wz = self._compute_cmd_w(theta_err)
         else:
             self._set_phase(DRIVE)
-            vx = sat(d / T_DRIVE, V_MAX_AUTO)
+            vx = sat(d / AUTODRIVE_CONFIG.t_drive_s, AUTODRIVE_CONFIG.v_max_auto)
             wz = self._compute_cmd_w(theta_err)
-            
         return (vx, wz)
 
     def _compute_cmd_always_drive(self, d: float, theta_err: float) -> tuple[float, float]:
-        """Given distance and heading error to target, compute (vx, wz)."""
+        """(d, theta_err) -> (vx, wz); vx scales by cos(theta_err)."""
         self._set_phase(DRIVE)
-        vx = sat(d / T_DRIVE * np.cos(theta_err), V_MAX_AUTO)
+        vx = sat(d / AUTODRIVE_CONFIG.t_drive_s * np.cos(theta_err),
+                 AUTODRIVE_CONFIG.v_max_auto)
         wz = self._compute_cmd_w(theta_err)
-        
         return (vx, wz)
 
     def compute_cmd_vel(self) -> tuple[float, float]:
-        """Pick (vx, wz) from (pose, goal).
+        """Pick (vx, wz) from (pose, goal). Zero if no goal."""
+        if (AUTODRIVE_CONFIG.driving_strategy == 'trajopt'
+                and not self.qp_infeasible):
+            return self._compute_cmd_trajopt()
 
-        Returns: (vx, wz) — body fwd/spin vel [m/s, rad/s]. Zero if no goal.
-        """
         if self.goal is None:
             self._set_phase(IDLE)
             return (0.0, 0.0)
 
+        # On QP infeasibility, swap in the configured fallback strategy.
+        active_strategy = (
+            AUTODRIVE_CONFIG.fallback_strategy
+            if (AUTODRIVE_CONFIG.driving_strategy == 'trajopt'
+                and self.qp_infeasible)
+            else AUTODRIVE_CONFIG.driving_strategy)
+
         dx = self.goal.x() - self.x
         dy = self.goal.y() - self.y
         d  = hypot(dx, dy)
-        
 
-        if d > D_CLOSE:
-            # Not at target position yet — ROTATE or DRIVE.
+        # Looser tol on intermediate waypoints (roll through corners); tight on final.
+        d_arrive = (AUTODRIVE_CONFIG.d_close_waypoint_m
+                    if self.path else AUTODRIVE_CONFIG.d_close_m)
+
+        if d > d_arrive:
             theta_target = atan2(dy, dx)
             theta_err    = wrap(theta_target - self.theta)
-            
-            if DRIVING_STRATEGY == "always_drive_cos_scale":
+
+            if active_strategy == "always_drive_cos_scale":
                 vx, wz = self._compute_cmd_always_drive(d, theta_err)
-            elif DRIVING_STRATEGY == "rotate_then_drive":
-                vx, wz = self._compute_cmd_rotate_first(d, theta_err)
             else:
-                raise ValueError(f"Unknown driving strategy: {DRIVING_STRATEGY}")
+                vx, wz = self._compute_cmd_rotate_first(d, theta_err)
 
         else:
-            # At target position — final heading ALIGN (then DONE hold).
-            theta_err = wrap(self.goal.theta() - self.theta)
-            if abs(theta_err) > THETA_DONE:
-                self._set_phase(ALIGN)
-                vx = 0.0
-                wz = self._compute_cmd_w(theta_err)
+            # cos_scale skips intermediate ALIGN: theta_err fbk rolls through
+            # corners (cos<0 -> reverse J-turn). rotate_then_drive keeps ALIGN.
+            # Final waypoint always ALIGNs to user-clicked goal heading.
+            if active_strategy == "always_drive_cos_scale" and self.path:
+                self._pop_path()
+                vx, wz = 0.0, 0.0
             else:
-                self._set_phase(DONE)
-                vx = 0.0
-                wz = 0.0
-        
+                theta_err = wrap(self.goal.theta() - self.theta)
+                if abs(theta_err) > AUTODRIVE_CONFIG.theta_done:
+                    self._set_phase(ALIGN)
+                    vx = 0.0
+                    wz = self._compute_cmd_w(theta_err)
+                elif self.path:
+                    self._pop_path()
+                    vx, wz = 0.0, 0.0
+                else:
+                    self._set_phase(DONE)
+                    vx, wz = 0.0, 0.0
+
         return (vx, wz)
 
     def cb_odom(self, msg: Odometry) -> None:
@@ -220,39 +311,56 @@ class AutoDriveNode(Node):
         # Corridor gate (dir-aware): zero vx if the cmded-dir rect is blocked.
         # Spin always allowed. Needed because always_drive_cos_scale can cmd
         # vx<0 when cos(theta_err)<0 (goal behind bot).
+        gate_blocked = False
         if vx > 0.0 and not self.fwd_clear:
             vx = 0.0
+            gate_blocked = True
         elif vx < 0.0 and not self.rev_clear:
             vx = 0.0
+            gate_blocked = True
 
         cmd = Twist()
         cmd.linear.x  = vx
         cmd.angular.z = wz
         self.pubcmd.publish(cmd)
-        
+
+        # /path_blocked = True iff gate has been suppressing a non-zero
+        # vx_des continuously > stuck_debounce_s. Planner subscribes and
+        # owns the replan trigger.
+        now = self.get_clock().now()
+        if gate_blocked and abs(self.vx_des) > 0.0:
+            if self.blocked_since is None:
+                self.blocked_since = now
+            blocked_dur = (now - self.blocked_since).nanoseconds * 1e-9
+            new_blocked = blocked_dur > AUTODRIVE_CONFIG.corridor.stuck_debounce_s
+        else:
+            self.blocked_since = None
+            new_blocked = False
+
+        if new_blocked != self.path_blocked:
+            self.get_logger().warn(
+                f"[path_blocked] {self.path_blocked} -> {new_blocked}")
+            self.path_blocked = new_blocked
+        self.pub_blocked.publish(Bool(data=self.path_blocked))
 
     def cb_goal(self, msg: PoseStamped) -> None:
         """/goal_pose cb: stash goal (converted to odom frame via TF)."""
         frame = msg.header.frame_id
         if not frame:
-            self.get_logger().warn("Goal has empty frame_id — dropping")
+            self.get_logger().warn("Goal has empty frame_id -- dropping")
             return
 
-        if frame == 'odom':
-            self.goal = PlanarTransform.fromPose(msg.pose)
-        else:
-            # Latest transform (time=0) is enough.
-            try:
-                tfmsg = self.tfBuffer.lookup_transform(
-                    'odom', frame, Time())
-            except tf2_ros.TransformException as ex:
-                self.get_logger().warn(
-                    f"Goal frame '{frame}' -> 'odom' TF unavailable: {ex}"
-                )
-                return
-            odom_from_frame = PlanarTransform.fromTransform(tfmsg.transform)
-            goal_in_frame   = PlanarTransform.fromPose(msg.pose)
-            self.goal       = odom_from_frame * goal_in_frame
+        goal = self._conv_to_odom(PlanarTransform.fromPose(msg.pose), frame)
+        if goal is None:
+            self.get_logger().warn("Goal frame -> odom TF unavailable -- dropping goal")
+            return
+        self.goal = goal
+
+        # Clear the path
+        self.path.clear()
+
+        # Fresh goal -> drop any in-progress fallback so trajopt gets first shot.
+        self._exit_fallback("new goal_pose")
 
         self.get_logger().info(
             f"New goal (given in '{frame}', stored in 'odom'): "
@@ -262,14 +370,101 @@ class AutoDriveNode(Node):
 
         self._publish_goal_marker()
 
-    def cb_scan(self, msg: LaserScan) -> None:
-        """/scan cb: update fwd/rev corridor flags; pub active-dir marker.
+    def _conv_to_odom(self, pt: PlanarTransform, frame: str) -> PlanarTransform | None:
+        """Convert pt -> odom frame via TF; None on TF failure."""
+        if frame == 'odom':
+            return pt
+        try:
+            tfmsg = self.tfBuffer.lookup_transform(
+                'odom', frame, Time())
+        except tf2_ros.TransformException as ex:
+            self.get_logger().warn(
+                f"Path waypoint frame '{frame}' -> 'odom' TF unavailable: {ex}"
+            )
+            return None
+        odom_from_frame = PlanarTransform.fromTransform(tfmsg.transform)
+        return odom_from_frame * pt
 
-        Rects in lidar frame (both |yL| < CORRIDOR_HALFWIDTH):
-            fwd:  0 < xL < CORRIDOR_STOP_DIST
-            rev: -CORRIDOR_STOP_DIST < xL < 0
-        Vectorized w/ numpy; valid mask filters nan/inf and out-of-range samples
-        (angle_increment may be negative after rplidarfix — arange handles it).
+    def _pop_path(self) -> None:
+        """Advance to next waypt -> self.goal; DONE when empty.
+
+        While in fallback, decrements the recovery counter on each successful
+        pop; clears qp_infeasible when it reaches 0 so trajopt gets another
+        shot from the next waypt.
+        """
+        if self.path:
+            wp = self.path.popleft()
+            goal = self._conv_to_odom(wp, self.path_frame)
+            if goal is None:
+                self.get_logger().warn(
+                    f"Waypoint frame '{self.path_frame}' -> 'odom' TF unavailable -- skipping update"
+                )
+                # Maintain goal and phase until next pop attempt
+                self.path.appendleft(wp)  # Put the waypoint back for the next attempt
+                return
+            self.goal = goal
+            self._publish_goal_marker()
+
+            # Fallback recovery: count down per popped waypt, retry trajopt
+            # once counter hits 0. Don't decrement below zero (counter==0
+            # while !qp_infeasible just means "no countdown active").
+            if self.qp_infeasible and self._fallback_pops_remaining > 0:
+                self._fallback_pops_remaining -= 1
+                if self._fallback_pops_remaining == 0:
+                    self._exit_fallback("recovery waypts completed")
+            return
+
+        self.get_logger().info("Path completed -- no more waypoints")
+        self.goal = None
+        self._set_phase(DONE)
+
+    def cb_path(self, msg: Path) -> None:
+        """Load /path waypts (kept in src frame; lazy convert on pop)."""
+        if not msg.poses:
+            self.get_logger().warn("Received empty path -- ignoring")
+            return
+
+        frame = msg.header.frame_id or 'map'
+        self.path_frame = frame
+        self.path.clear()
+        for pose_stamped in msg.poses:
+            self.path.append(PlanarTransform.fromPose(pose_stamped.pose))
+
+        # Fresh path -> drop any in-progress fallback so trajopt gets first shot.
+        self._exit_fallback("new path")
+
+        self.get_logger().info(
+            f"Received path with {len(self.path)} waypoint(s) in '{frame}'"
+        )
+        self._pop_path()
+
+    def _check_collision_corridor(self, xL, yL, valid) -> bool:
+        """Check if any points in the lidar scan are within the collision corridor."""
+        within_width = np.abs(yL) < AUTODRIVE_CONFIG.corridor.halfwidth_m
+
+        if AUTODRIVE_CONFIG.corridor.corridor_shape == CorridorShape.ELLIPSE:
+            # For an elliptical corridor, also check if points are within the ellipse defined by (xL/stop_dist)^2 + (yL/halfwidth)^2 < 1
+            stop_dist = AUTODRIVE_CONFIG.corridor.stop_dist_m
+            halfwidth = AUTODRIVE_CONFIG.corridor.halfwidth_m
+            within_ellipse = (xL / stop_dist) ** 2 + (yL / halfwidth) ** 2 < 1
+            fwd_hit = valid & within_ellipse & (xL > 0.0)
+            rev_hit = valid & within_ellipse & (xL < 0.0)
+        else: # Default rectangular corridor
+            fwd_hit = valid & within_width & (xL > 0.0) & (xL <  AUTODRIVE_CONFIG.corridor.stop_dist_m)
+            rev_hit = valid & within_width & (xL < 0.0) & (xL > -AUTODRIVE_CONFIG.corridor.stop_dist_m)
+
+        fwd_clear = not bool(fwd_hit.any())
+        rev_clear = not bool(rev_hit.any())
+
+        return fwd_clear, rev_clear
+
+
+    def cb_scan(self, msg: LaserScan) -> None:
+        """/scan cb: update fwd/rev corridor flags; pub marker.
+
+        Rects (lidar frame, both |yL| < halfwidth):
+            fwd:  0 < xL < stop_dist;   rev: -stop_dist < xL < 0
+        Vectorized; valid mask drops nan/inf + out-of-range.
         """
         r   = np.asarray(msg.ranges)
         phi = msg.angle_min + np.arange(r.size) * msg.angle_increment
@@ -278,13 +473,9 @@ class AutoDriveNode(Node):
         xL    = r * np.cos(phi)
         yL    = r * np.sin(phi)
 
-        within_width = np.abs(yL) < CORRIDOR_HALFWIDTH
-        fwd_hit = valid & within_width & (xL > 0.0) & (xL <  CORRIDOR_STOP_DIST)
-        rev_hit = valid & within_width & (xL < 0.0) & (xL > -CORRIDOR_STOP_DIST)
-
         fwd_prev, rev_prev = self.fwd_clear, self.rev_clear
-        self.fwd_clear = not bool(fwd_hit.any())
-        self.rev_clear = not bool(rev_hit.any())
+        self.fwd_clear, self.rev_clear = self._check_collision_corridor(xL, yL, valid)
+        
 
         # Only log transitions on the currently-active side (avoid spam from
         # the idle side flickering btwn scans).
@@ -298,18 +489,154 @@ class AutoDriveNode(Node):
 
         self._publish_corridor_marker(msg.header)
 
-    def _publish_corridor_marker(self, hdr) -> None:
-        """Pub both corridor rects as a single MarkerArray of translucent CUBEs.
+    def cb_traj_states(self, msg: Path) -> None:
+        """Stash MPC ref states; refresh watchdog."""
+        states = []
+        for ps in msg.poses:
+            t = ps.header.stamp.sec + ps.header.stamp.nanosec * 1e-9
+            x = ps.pose.position.x
+            y = ps.pose.position.y
+            theta = 2.0 * atan2(ps.pose.orientation.z, ps.pose.orientation.w)
+            states.append((t, x, y, theta))
+        self.traj_states = states
+        self._traj_last_t = self.get_clock().now()
+        self._traj_timeout_warned = False
 
-        fwd (id=0, +CORRIDOR_STOP_DIST/2): green if fwd_clear, red if blocked.
-        rev (id=1, -CORRIDOR_STOP_DIST/2): green if rev_clear, red if blocked.
+    def cb_traj_controls(self, msg: Float64MultiArray) -> None:
+        """Stash MPC fwd controls [v0,w0,...,v_{N-1},w_{N-1}]; drop on skew."""
+        d = msg.data
+        parsed = [(d[2 * i], d[2 * i + 1]) for i in range(len(d) // 2)]
+        # Controls must be N = states-1; mismatch => topic skew, drop.
+        if self.traj_states is not None and len(parsed) != len(self.traj_states) - 1:
+            self.get_logger().warn(
+                f"traj_controls len={len(parsed)} != traj_states-1="
+                f"{len(self.traj_states) - 1}; ignoring this msg")
+            return
+        self.traj_controls = parsed
 
-        Args: hdr — std_msgs/Header from the scan msg (frame + stamp reused).
+    def cb_qp_infeasible(self, msg: Bool) -> None:
+        """Track QP feasibility; False also refreshes watchdog (solver alive)."""
+        if msg.data:
+            if not self.qp_infeasible:
+                self.traj_states = None
+                self.traj_controls = None
+                self._enter_fallback("QP infeasible")
+        else:
+            self._traj_last_t = self.get_clock().now()
+            self._traj_timeout_warned = False
+            if self.qp_infeasible:
+                self._exit_fallback("QP feasible again")
+
+    def _compute_cmd_trajopt(self) -> tuple[float, float]:
+        """Track MPC traj via temporal interpolation; fall back on guard fails.
+
+        Guards: solver-silence timeout, stale-traj age bail, prestart clock-
+        drift (transient => zero, persistent => fallback). Keeps self.goal
+        current so fallback uses the right waypoint.
         """
+        # Watchdog: trajopt node silent for too long => fallback.
+        now = self.get_clock().now()
+        timeout_s = AUTODRIVE_CONFIG.trajopt_consumer.timeout_s
+        if (self._traj_last_t is None
+                or (now - self._traj_last_t).nanoseconds * 1e-9 > timeout_s):
+            if not self._traj_timeout_warned:
+                self.get_logger().warn(
+                    f"No /trajopt/traj_states for >{timeout_s:.1f}s")
+                self._traj_timeout_warned = True
+            self._enter_fallback("traj_states watchdog timeout")
+            return (0.0, 0.0)
+
+        # Sync self.goal w/ bot progress so fallback uses fresh waypoint.
+        while (self.path and self.goal is not None and
+               hypot(self.goal.x() - self.x, self.goal.y() - self.y)
+               <= AUTODRIVE_CONFIG.d_close_waypoint_m):
+            self._pop_path()
+            if self.goal is None:
+                break
+
+        if self.traj_states is None or self.traj_controls is None:
+            self._set_phase(IDLE)
+            return (0.0, 0.0)
+
+        t_now = now.nanoseconds * 1e-9
+        times = [s[0] for s in self.traj_states]
+
+        # Bail if entire traj is too old (trajopt hung mid-pub).
+        max_age_s = AUTODRIVE_CONFIG.trajopt_consumer.max_traj_age_s
+        if t_now - times[0] > max_age_s:
+            self.get_logger().warn(
+                f"trajopt traj stale: age={t_now - times[0]:.2f}s "
+                f"> {max_age_s:.2f}s; holding zero",
+                throttle_duration_sec=1.0)
+            self._set_phase(IDLE)
+            return (0.0, 0.0)
+
+        prestart_tol_s = AUTODRIVE_CONFIG.trajopt_consumer.prestart_tol_s
+        if times[0] - t_now > prestart_tol_s:
+            # Traj starts too far in the future. Transient => zero; persistent
+            # (>= timeout_s) => trip qp_infeasible so next tick falls back.
+            drift_s = times[0] - t_now
+            if self._prestart_since is None:
+                self._prestart_since = now
+                self.get_logger().warn(
+                    f"trajopt prestart drift={drift_s:.3f}s > tol={prestart_tol_s:.3f}s; "
+                    "holding zero")
+            elif (now - self._prestart_since).nanoseconds * 1e-9 > timeout_s:
+                self.get_logger().warn(
+                    f"persistent prestart drift ({drift_s:.3f}s)")
+                self._enter_fallback("persistent prestart drift")
+                self._prestart_since = None
+            self._set_phase(IDLE)
+            return (0.0, 0.0)
+
+        # Past prestart guard => clear the latch.
+        self._prestart_since = None
+
+        if t_now < times[0]:
+            i = 0
+        elif t_now >= times[-1]:
+            self._set_phase(DONE)
+            return (0.0, 0.0)
+        else:
+            # times[i] <= t_now < times[i+1]
+            i = bisect.bisect_right(times, t_now) - 1
+
+        ci = min(i, len(self.traj_controls) - 1)
+        vx, wz = self.traj_controls[ci]
+
+        self._set_phase(DRIVE)
+        return (sat(vx, AUTODRIVE_CONFIG.v_max_auto),
+                sat(wz, AUTODRIVE_CONFIG.wz_max_auto))
+
+    def _publish_corridor_marker(self, hdr) -> None:
+        """Pub fwd+rev corridor rects as MarkerArray of translucent CUBEs.
+        green=clear, red=blocked. Args: hdr -- scan-msg Header (reused).
+        """
+        stop_dist = AUTODRIVE_CONFIG.corridor.stop_dist_m
+        halfwidth = AUTODRIVE_CONFIG.corridor.halfwidth_m
         arr = MarkerArray()
+        if AUTODRIVE_CONFIG.corridor.corridor_shape == CorridorShape.ELLIPSE:
+            # For an elliptical corridor, publish a single ellipse marker instead of separate fwd/rev rectangles
+            m = Marker()
+            m.header = hdr
+            m.ns = 'autodrive'
+            m.id = 2
+            m.type   = Marker.CYLINDER
+            m.action = Marker.ADD
+            m.pose.position.x    = 0.0
+            m.pose.orientation.w = 1.0
+            m.scale.x = 2.0 * stop_dist  # Diameter in x direction
+            m.scale.y = 2.0 * halfwidth   # Diameter in y direction
+            m.scale.z = 0.01              # Thin marker in z direction
+            clear = self.fwd_clear and self.rev_clear  # Both directions must be clear for the ellipse to be green
+            m.color.r = 0.0 if clear else 1.0
+            m.color.g = 1.0 if clear else 0.0
+            m.color.b = 0.0
+            m.color.a = 0.3
+            arr.markers.append(m)
         for mid, cx, clear in (
-            (0,  0.5 * CORRIDOR_STOP_DIST, self.fwd_clear),
-            (1, -0.5 * CORRIDOR_STOP_DIST, self.rev_clear),
+            (0,  0.5 * stop_dist, self.fwd_clear),
+            (1, -0.5 * stop_dist, self.rev_clear),
         ):
             m = Marker()
             m.header = hdr
@@ -319,8 +646,8 @@ class AutoDriveNode(Node):
             m.action = Marker.ADD
             m.pose.position.x    = cx
             m.pose.orientation.w = 1.0
-            m.scale.x = CORRIDOR_STOP_DIST
-            m.scale.y = 2.0 * CORRIDOR_HALFWIDTH
+            m.scale.x = stop_dist
+            m.scale.y = 2.0 * halfwidth
             m.scale.z = 0.01
             m.color.r = 0.0 if clear else 1.0
             m.color.g = 1.0 if clear else 0.0
@@ -330,7 +657,7 @@ class AutoDriveNode(Node):
         self.pubmarker.publish(arr)
 
     def _publish_goal_marker(self) -> None:
-        """Publish an arrow marker representing the current goal in the odom frame."""
+        """Pub current goal as a green ARROW in odom frame."""
         if self.goal is None:
             return
 
@@ -343,24 +670,22 @@ class AutoDriveNode(Node):
         m.action = Marker.ADD
         m.frame_locked = True
 
-        # Position
         m.pose.position.x = self.goal.x()
         m.pose.position.y = self.goal.y()
         m.pose.position.z = 0.0
 
-        # Orientation (convert 2D yaw to 3D quaternion)
+        # 2D yaw -> 3D quat
         theta = self.goal.theta()
         m.pose.orientation.x = 0.0
         m.pose.orientation.y = 0.0
         m.pose.orientation.z = np.sin(theta / 2.0)
         m.pose.orientation.w = np.cos(theta / 2.0)
 
-        # Scale (length, width, height)
-        m.scale.x = 0.3  # Shaft length
-        m.scale.y = 0.05 # Shaft diameter
-        m.scale.z = 0.05 # Head diameter
+        # shaft len, shaft dia, head dia [m]
+        m.scale.x = 0.3
+        m.scale.y = 0.05
+        m.scale.z = 0.05
 
-        # Color (Green)
         m.color.r = 0.0
         m.color.g = 1.0
         m.color.b = 0.0

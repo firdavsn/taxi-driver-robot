@@ -9,12 +9,7 @@ import math
 import smbus
 import time
 
-
-GYRO_SCALE_ADJUSTMENT = 3600/3537     # Multiplicative scale adjustment
-GYRO_CAL_STD_THRESHOLD = 0.01   # STD threshold for cal to pass
-
-GYRO_CAL_SAMPLES = 400          # num cal samples
-GYRO_CAL_DT      = 0.005        # sample dt [s] (200 Hz)
+from project.config import GYRO_CONFIG
 
 
 class Gyro:
@@ -32,24 +27,16 @@ class Gyro:
     REG_ADDR     = 0x75         # Register reporting I2C address
 
     def readReg(self, reg: int) -> int:
-        """Read one I2C reg; retry on failure (init-time use only).
-
-        Args:    reg — register address.
-        Returns: byte value at reg.
-        """
+        """Read I2C reg w/ retry (init-time)."""
         while True:
             try:
-                result = self.i2cbus.read_byte_data(self.I2C_ADDR, reg)
-                return result
+                return self.i2cbus.read_byte_data(self.I2C_ADDR, reg)
             except:
                 print("Gyro ReadReg(0x%02x) failed.  Retrying..." % reg)
                 time.sleep(0.05)
 
     def writeReg(self, reg: int, byte: int) -> None:
-        """Write one I2C reg; retry on failure (init-time use only).
-
-        Args: reg — register address; byte — value to write.
-        """
+        """Write I2C reg w/ retry (init-time)."""
         while True:
             try:
                 self.i2cbus.write_byte_data(self.I2C_ADDR, reg, byte)
@@ -60,27 +47,20 @@ class Gyro:
                 time.sleep(0.05)
 
     def readRegList(self, reg: int, N: int) -> list[int]:
-        """Burst-read N I2C regs starting at reg; no retry.
-
-        Args:    reg — start addr; N — num bytes.
-        Returns: list of N bytes.
-        """
+        """Burst-read N I2C regs from reg."""
         return self.i2cbus.read_i2c_block_data(self.I2C_ADDR, reg, N)
 
     def writeRegList(self, reg: int, bytelist: list[int]) -> None:
-        """Burst-write bytelist to I2C regs starting at reg; no retry.
-
-        Args: reg — start addr; bytelist — bytes to write.
-        """
+        """Burst-write bytelist to I2C regs from reg."""
         self.i2cbus.write_i2c_block_data(self.I2C_ADDR, reg, bytelist)
 
 
     def __init__(self, i2cbus: smbus.SMBus, range: float = math.radians(500.0),
-                 scale: float = GYRO_SCALE_ADJUSTMENT) -> None:
+                 scale: float = GYRO_CONFIG.calib.scale_adjustment) -> None:
         """Init I2C, configure IMU, set range, calibrate offset.
 
-        Args: i2cbus — open smbus.SMBus; range — full-scale [rad/s];
-              scale — multiplicative scale adjustment.
+        Args: i2cbus -- open smbus.SMBus; range -- full-scale [rad/s];
+              scale -- multiplicative scale adjustment.
         """
         self.i2cbus = i2cbus
 
@@ -117,7 +97,7 @@ class Gyro:
     def setrange(self, range: float) -> None:
         """Set gyro full range [rad/s]; snapped to 250/500/1000/2000 deg/s.
 
-        Args: range — requested full-scale [rad/s].
+        Args: range -- requested full-scale [rad/s].
         """
         # Select range (must be 250, 500, 1000, or 2000 deg/s).
         rangenum = int(math.ceil(math.log2(range / math.radians(250.0))))
@@ -133,12 +113,12 @@ class Gyro:
         print("Setting gyro full range to %.3f rad/sec (%.0f deg/sec)"
               % (self.range, math.degrees(self.range)))
 
-    def calibrate(self, N: int = GYRO_CAL_SAMPLES) -> float:
+    def calibrate(self, N: int = GYRO_CONFIG.calib.cal_samples) -> float:
         """Measure gyro offset over N stationary samples; fail if std > threshold.
 
-        Args:    N — num samples.
+        Args: N -- num samples.
         Returns: mean offset [rad/s].
-        Raises:  Exception if sample std > GYRO_CAL_STD_THRESHOLD (implies motion).
+        Raises:  Exception if sample std > GYRO_CONFIG.calib.cal_std_threshold (implies motion).
         """
         print("Measuring the gyro offset - please put down/don't move")
 
@@ -157,12 +137,12 @@ class Gyro:
                 print("Bad Gyro read during calibration.  Skipping.")
 
             # Next-sample delay.
-            time.sleep(GYRO_CAL_DT)
+            time.sleep(GYRO_CONFIG.calib.cal_dt_s)
         avg = sum/cnt
         std = math.sqrt((sum2 - cnt*avg**2)/(cnt-1))
 
         # Check std vs accept limit; excess implies motion.
-        stdlim = GYRO_CAL_STD_THRESHOLD
+        stdlim = GYRO_CONFIG.calib.cal_std_threshold
         print("Gyro offset %.3f rad/sec (std %.3f <= %.3f limit)"
               % (avg, std, stdlim))
         if (std > stdlim):

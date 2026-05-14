@@ -33,12 +33,7 @@ from project.drivesystem.driver  import Driver
 from rclpy.node         import Node
 from sensor_msgs.msg    import JointState
 
-from project.config import (
-    T_FBK, T_FILTER, V_MAX, PWM_MAX, A_MAX, ERROR_MAX,
-    PWM_PER_RADS_LEFT, PWM_PER_RADS_RIGHT, PWM_OFFSET_LEFT, PWM_OFFSET_RIGHT,
-    FILTER_VEL, APPLY_FEEDBACK, FLIP_OVERFLOW,
-    SERVORATE, PUBLISHRATE, PUBLISHCYCLE, EXPECTED_COMMAND_RATE
-)
+from project.config import WHEEL_CONTROL_CONFIG, ENCODER_CONFIG
 
 
 #
@@ -53,10 +48,6 @@ LEFTNAME  = 'leftwheel'
 RIGHTNAME = 'rightwheel'
 MOTORNUM  = {LEFTNAME:LEFT, RIGHTNAME:RIGHT}
 assert MOTORS == len(MOTORNUM)
-
-COUNTS_PER_REV = 16     # magnetic disk (not wheel)
-L_GEAR_RATIO   = 49.0   # gear ratio of the motor -- small disk : wheel
-R_GEAR_RATIO   = 49.0
 
 
 
@@ -120,7 +111,7 @@ class WheelControlNode(Node):
 
         # Create the timer to drive the node.
         self.lastnow = self.get_clock().now()
-        self.timer   = self.create_timer(1/SERVORATE, self.cb_timer)
+        self.timer   = self.create_timer(1/WHEEL_CONTROL_CONFIG.servo_rate_hz, self.cb_timer)
         rate         = 1e9 / self.timer.timer_period_ns
         self.dt      = None
 
@@ -164,22 +155,23 @@ class WheelControlNode(Node):
     def _calc_mtr_pos(self, mtr: int) -> float:
         """Convert raw encoder tick count to wheel angle in radians."""
         count = self.encoder.left() if mtr == LEFT else self.encoder.right()
-        gear_ratio = L_GEAR_RATIO if mtr == LEFT else R_GEAR_RATIO
-        return count * (2 * pi / (COUNTS_PER_REV * gear_ratio))
+        gear_ratio = (ENCODER_CONFIG.l_gear_ratio if mtr == LEFT
+                      else ENCODER_CONFIG.r_gear_ratio)
+        return count * (2 * pi / (ENCODER_CONFIG.counts_per_rev * gear_ratio))
 
     def _calc_mtr_vel(self, mtr: int) -> float:
         """
         Estimate wheel velocity (rad/s) from the position derivative.
 
-        If FILTER_VEL is enabled, applies a first-order low-pass filter with
-        time constant T_FILTER to reduce noise.
+        If filter_vel is enabled, applies a first-order low-pass filter with
+        time constant t_filter_s to reduce noise.
         """
         pos = self.pos[mtr]
         pos_prev = self.pos_prev[mtr]
         vel = (pos - pos_prev) / self.dt
-        if FILTER_VEL:
+        if WHEEL_CONTROL_CONFIG.filter_vel:
             vel_prev = self.vel_prev[mtr]
-            vel = vel_prev + self.dt / T_FILTER * (vel - vel_prev)
+            vel = vel_prev + self.dt / WHEEL_CONTROL_CONFIG.t_filter_s * (vel - vel_prev)
         return vel
 
     def update_pos(self):
@@ -199,11 +191,12 @@ class WheelControlNode(Node):
         Integrate the desired velocity by the loop timestep to update desired position using
         a first order Euler method.
         """
+        emax = WHEEL_CONTROL_CONFIG.error_max_rad
         for mtr in (LEFT, RIGHT):
             p = self.pos[mtr]
             p_des = self.pos_des[mtr]
             p_des += self.vel_des[mtr] * self.dt
-            p_des = min(max(p_des, p - ERROR_MAX), p + ERROR_MAX)
+            p_des = min(max(p_des, p - emax), p + emax)
             self.pos_des[mtr] = p_des
     
     def update_vel_des(self):
@@ -211,33 +204,38 @@ class WheelControlNode(Node):
         Get the command velocity and clamp it to the max velocity and acceleration bounds to
         update the internal desired velocity attribute.
         """
+        v_max = WHEEL_CONTROL_CONFIG.v_max_rads
+        a_max = WHEEL_CONTROL_CONFIG.a_max_rads2
+        cmd_timeout = 1 / WHEEL_CONTROL_CONFIG.expected_cmd_rate_hz
         for mtr in (LEFT, RIGHT):
             # Timeout: stop if no recent command
             age = (self.lastnow - self.cmdtime[mtr]).nanoseconds * 1e-9
-            if age > 1 / EXPECTED_COMMAND_RATE:
+            if age > cmd_timeout:
                 self.cmdvel[mtr] = 0.0
 
             # 1. Clamp the command velocity to the max velocity.
-            v_des = sat(self.cmdvel[mtr], V_MAX)
+            v_des = sat(self.cmdvel[mtr], v_max)
 
-            # 2. Clamp acceleration to A_MAX.
+            # 2. Clamp acceleration to a_max.
             dv = v_des - self.vel_des[mtr]
-            max_dv = A_MAX * self.dt
+            max_dv = a_max * self.dt
             dv = sat(dv, max_dv)
-            
+
             # 3. Update the desired velocity.
             self.vel_des[mtr] = self.vel_des[mtr] + dv
-            
+
     def compute_feedback_vel(self):
         """
         Compute the feedback velocity based on the position error and the feedback time constant.
         """
         v_fbk = [0.0, 0.0]
-        if APPLY_FEEDBACK:
+        if WHEEL_CONTROL_CONFIG.apply_feedback:
+            emax = WHEEL_CONTROL_CONFIG.error_max_rad
+            t_fbk = WHEEL_CONTROL_CONFIG.t_fbk_s
             for mtr in (LEFT, RIGHT):
                 error = self.pos_des[mtr] - self.pos[mtr]
-                error = sat(error, ERROR_MAX)  # limit the error to prevent extreme feedback
-                v_fbk[mtr] = error / T_FBK
+                error = sat(error, emax)  # limit the error to prevent extreme feedback
+                v_fbk[mtr] = error / t_fbk
         return v_fbk
     
     def update_pwm_des(self, vel):
@@ -252,31 +250,31 @@ class WheelControlNode(Node):
         motor to preserve the relative difference. 
         
         Final values are clamped
-        to ±PWM_MAX and stored in self.pwm_des.
+        to +/-PWM_MAX and stored in self.pwm_des.
         """
+        pwm_max = WHEEL_CONTROL_CONFIG.pwm_max
         raw = [0.0, 0.0]
         for mtr in (LEFT, RIGHT):
-            pwm_per_rads = PWM_PER_RADS_LEFT if mtr == LEFT else PWM_PER_RADS_RIGHT
-            pwm = vel[mtr] * pwm_per_rads
-            pwm_offset = PWM_OFFSET_LEFT if mtr == LEFT else PWM_OFFSET_RIGHT
-            raw[mtr] = inflate(pwm, pwm_offset)
+            mc = WHEEL_CONTROL_CONFIG.left if mtr == LEFT else WHEEL_CONTROL_CONFIG.right
+            pwm = vel[mtr] * mc.pwm_per_rads
+            raw[mtr] = inflate(pwm, mc.pwm_offset)
 
 
-        # If either motor exceeds PWM_MAX, slow the other to preserve the difference.
-        if FLIP_OVERFLOW:
+        # If either motor exceeds pwm_max, slow the other to preserve the difference.
+        if WHEEL_CONTROL_CONFIG.flip_overflow:
             abs_pwm = [abs(raw[LEFT]), abs(raw[RIGHT])]
-            if abs_pwm[LEFT] > PWM_MAX or abs_pwm[RIGHT] > PWM_MAX:
+            if abs_pwm[LEFT] > pwm_max or abs_pwm[RIGHT] > pwm_max:
                 if abs_pwm[LEFT] >= abs_pwm[RIGHT]:
-                    overflow = abs_pwm[LEFT] - PWM_MAX
-                    raw[LEFT] = PWM_MAX * (1 if raw[LEFT] > 0 else -1)
+                    overflow = abs_pwm[LEFT] - pwm_max
+                    raw[LEFT] = pwm_max * (1 if raw[LEFT] > 0 else -1)
                     raw[RIGHT] -= overflow * (1 if raw[RIGHT] > 0 else -1)
                 else:
-                    overflow = abs_pwm[RIGHT] - PWM_MAX
-                    raw[RIGHT] = PWM_MAX * (1 if raw[RIGHT] > 0 else -1)
+                    overflow = abs_pwm[RIGHT] - pwm_max
+                    raw[RIGHT] = pwm_max * (1 if raw[RIGHT] > 0 else -1)
                     raw[LEFT] -= overflow * (1 if raw[LEFT] > 0 else -1)
 
         for mtr in (LEFT, RIGHT):
-            self.pwm_des[mtr] = sat(raw[mtr], PWM_MAX)
+            self.pwm_des[mtr] = sat(raw[mtr], pwm_max)
             
 
     def cb_timer(self):
@@ -316,7 +314,7 @@ class WheelControlNode(Node):
         # Publish the actual and desired wheel states.  The number
         # position/velocity/efforts elements should either match the
         # number of names or be zero.
-        self.pubcount = (self.pubcount + 1) % PUBLISHCYCLE
+        self.pubcount = (self.pubcount + 1) % WHEEL_CONTROL_CONFIG.publish_cycle
         if not self.pubcount:
             msg = JointState()
             msg.header.stamp = now.to_msg()

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-#
-#   dashboard/server.py
-#
-#   ROS2 node + FastAPI server for real-time visualization.
-#   Subscribes to wheel topics and pushes data to browser via WebSocket.
-#
-#   Usage: ros2 launch project dashboard.launch.py
-#          Then open http://<host>:8080
-#
+"""
+server.py
+
+ROS2 node + FastAPI server for live wheel viz. Subs wheel topics + pushes
+to browser via WebSocket.
+
+Node:      /dashboard
+Subscribe: /wheel_command, /wheel_desired, /wheel_state  sensor_msgs/JointState
+HTTP:      GET / -> index.html;  WS /ws -> JSON stream
+"""
 import asyncio
 import json
 import threading
@@ -32,7 +33,9 @@ TEMPLATE_DIR = Path(__file__).parent / 'templates'
 
 
 class DashboardNode(Node):
-    def __init__(self):
+    """Buffers wheel msgs in deques; serves new-data deltas via cursor."""
+
+    def __init__(self) -> None:
         super().__init__('dashboard')
         self.data_lock = threading.Lock()
         self.data = {
@@ -49,7 +52,8 @@ class DashboardNode(Node):
 
         self.get_logger().info(f'Dashboard node ready, serving on port {PORT}')
 
-    def _cb(self, topic, msg):
+    def _cb(self, topic: str, msg: JointState) -> None:
+        """Append msg as point to topic deque + bump count."""
         t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         point = {
             'time': t,
@@ -61,8 +65,8 @@ class DashboardNode(Node):
             self.data[topic].append(point)
             self._counts[topic] += 1
 
-    def get_new_data(self, cursors):
-        """Return data points newer than cursors. Updates cursors in-place."""
+    def get_new_data(self, cursors: dict) -> dict | None:
+        """Pts newer than cursors; updates cursors in-place. None if no new."""
         with self.data_lock:
             result = {}
             has_new = False
@@ -70,7 +74,6 @@ class DashboardNode(Node):
                 total = self._counts[topic]
                 prev = cursors.get(topic, 0)
                 if total > prev:
-                    # How many new points to grab from the end of the deque
                     n_new = min(total - prev, len(buf))
                     new_points = list(buf)[-n_new:] if n_new < len(buf) else list(buf)
                     result[topic] = new_points
@@ -88,13 +91,15 @@ app = FastAPI()
 
 
 @app.get('/')
-async def index():
+async def index() -> HTMLResponse:
+    """Serve dashboard HTML."""
     html_path = TEMPLATE_DIR / 'index.html'
     return HTMLResponse(html_path.read_text())
 
 
 @app.websocket('/ws')
-async def websocket_endpoint(ws: WebSocket):
+async def websocket_endpoint(ws: WebSocket) -> None:
+    """WS push loop: send delta JSON every WS_PUSH_INTERVAL."""
     await ws.accept()
     cursors = {}
     try:

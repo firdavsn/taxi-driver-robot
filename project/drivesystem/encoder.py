@@ -20,19 +20,15 @@ import time
 import traceback
 import os
 
+from project.config import ENCODER_CONFIG
 
-# GPIO pin assignments for encoder channels A and B on each motor.
-ENC_CHA_LEFT  = 23
-ENC_CHB_LEFT  = 22
-ENC_CHA_RIGHT = 24
-ENC_CHB_RIGHT = 25
 
 class Encoder:
     """Quadrature encoder reader for left and right drive motors."""
 
     def __init__(self,
-                 chLA = ENC_CHA_LEFT,  chLB = ENC_CHB_LEFT,
-                 chRA = ENC_CHA_RIGHT, chRB = ENC_CHB_RIGHT):
+                 chLA = ENCODER_CONFIG.enc_cha_left,  chLB = ENCODER_CONFIG.enc_chb_left,
+                 chRA = ENCODER_CONFIG.enc_cha_right, chRB = ENCODER_CONFIG.enc_chb_right):
         """
         Connect to pigpio, configure GPIO inputs, and register edge callbacks.
 

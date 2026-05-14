@@ -3,13 +3,14 @@ Launch the full drive system including autonomous driving:
   - wheelcontrolplus  (low-level wheel loop + /stationary)
   - odometry          (/cmd_vel -> /wheel_command; /wheel_state -> /odom + TF)
   - autodrive         (/odom + /goal_pose + /scan -> /cmd_vel)
+  - planner           (/pose + /planner_goal_pose + /map -> /path)
   - robot_state_publisher (URDF -> TF)
   - rviz2             (viewbot.rviz)
 
     ros2 launch project drivesystem.launch.py
 
 Lidar: NOT launched here. Per Goals4 1.3 Option 3 (preferred), start once
-after boot with `ros2 launch shared169 lidar.launch.py` — it autostarts/stops
+after boot with ros2 launch shared169 lidar.launch.py -- it autostarts/stops
 with subscribers and waits for IMU calibration before spinning.
 """
 
@@ -20,6 +21,8 @@ from ament_index_python.packages import get_package_share_directory as pkgdir
 from launch             import LaunchDescription
 from launch.actions     import Shutdown
 from launch_ros.actions import Node
+
+from project.config import MAP_CONFIG
 
 OFFLOAD = True # Whether to offload to external laptop
 # Additional nodes launched when not offloading:
@@ -65,6 +68,13 @@ def generate_launch_description():
         output     = 'screen',
         on_exit    = Shutdown())
 
+    node_planner = Node(
+        name       = 'planner',
+        package    = 'project',
+        executable = 'planner',
+        output     = 'screen',
+        on_exit    = Shutdown())
+
     node_robot_state_publisher = Node(
         name       = 'robot_state_publisher',
         package    = 'robot_state_publisher',
@@ -76,6 +86,7 @@ def generate_launch_description():
         node_wheelcontrol,
         node_odometry,
         node_localize,
+        node_planner,
         node_autodrive,
         node_robot_state_publisher
     ]
@@ -90,7 +101,8 @@ def generate_launch_description():
             on_exit    = Shutdown())
         ####### Map Server and Lifecycle Manager #############################
 
-        mapfile = os.path.join(pkgdir('shared169'), 'maps/churchsideroom.yaml')
+        # Single source of truth: edit MAP_CONFIG.map_file in project/config.py.
+        mapfile = os.path.join(pkgdir('shared169'), MAP_CONFIG.map_file)
 
         # The map server publishes an existing map.  It is part of the
         # navigation stack, which requires a lifecycle manager to start.
