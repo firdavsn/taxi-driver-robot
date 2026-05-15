@@ -161,7 +161,7 @@ class AutoDriveUnstickConfig:
     v_unstick:       float = 0.05   # creep speed [m/s]
     wz_unstick:      float = 0.5    # rotate-toward-escape spin [rad/s]
     heading_tol:     float = 0.10   # rotate -> creep heading tol [rad]
-    max_dist_m:      float = 0.20   # total pose-delta budget [m]
+    max_dist_m:      float = 0.16   # total pose-delta budget [m]
     r_min_m:         float = 0.05   # 1/r^3 weight floor (avoid blowup) [m]
     vec_eps:         float = 0.1    # min |repulsion| else degenerate (bail)
 
@@ -273,7 +273,8 @@ class OdometryNodeConfig:
 class AutoDriveNodeConfig:
     """Autonomous goal-tracking node."""
     # Strategy
-    driving_strategy: str = 'trajopt'
+    # driving_strategy: str = 'trajopt'
+    driving_strategy: str = 'always_drive_cos_scale'
     # driving_strategy: str = 'rotate_then_drive'
     # ^ 'always_drive_cos_scale' (vx scales by cos(theta_err))
     #   'rotate_then_drive'      (rotate-in-place, then drive straight)
@@ -326,7 +327,7 @@ class PlannerNodeConfig:
         clearance_m          = 0.15 + 0.05,   # AutoDriveCorridorConfig.halfwidth_m + 0.05
         clearance_bias_alpha = 0.5,
         clearance_bias_scale = 0.05,
-        escape_when_stuck    = True,
+        escape_when_stuck    = False,
         escape_safety_dist_m = 0.2,
         postprocess          = True,
         resample_spacing_m   = 0.60,

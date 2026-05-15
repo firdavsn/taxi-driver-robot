@@ -583,6 +583,9 @@ class AutoDriveNode(Node):
         elif not self.path_blocked:
             self._stuck_since = None
         self._publish_status()
+        
+        # self.get_logger().info(f"self._stuck_since={self._stuck_since}, self.path_blocked={self.path_blocked}, self.phase={self.phase}")
+        self.get_logger().info(f"[autodrive] phase={self.phase}")
 
     def _publish_status(self) -> None:
         """Pub /autodrive_status = [state_code, local_path_id].
