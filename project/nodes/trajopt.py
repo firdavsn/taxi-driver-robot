@@ -32,7 +32,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 from shared169.planartransform import PlanarTransform
 
 from project.lowlevel.world import OccupancyGridWorld
-from src.project.project.lowlevel.trajopt_solver import robot_kinematics, solve_sqp
+from project.lowlevel.trajopt_solver import robot_kinematics, solve_sqp
 from project.config import TRAJOPT_CONFIG, AUTODRIVE_CONFIG, PLANNER_CONFIG
 from project.nodes.util     import MarkersCreator, YELLOW
 
