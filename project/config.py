@@ -142,7 +142,7 @@ class AutoDriveCorridorConfig:
     # + test vs corridor. Raw scan sees only the other bot's ~3.5cm tower,
     # which can sit outside the corridor while the 30cm chassis is inside;
     # mirrors planner.world.augment_robot_detections.
-    use_robot_detections:  bool  = True
+    use_robot_detections:  bool  = False
     robot_detection_ttl_s: float = 0.5
 
 
@@ -324,8 +324,8 @@ class PlannerNodeConfig:
         prm_k_neighbors      = 15,
         connect_step         = 0.05,
         clearance_m          = 0.15 + 0.05,   # AutoDriveCorridorConfig.halfwidth_m + 0.05
-        clearance_bias_alpha = 1.5,
-        clearance_bias_scale = 0.10,
+        clearance_bias_alpha = 0.5,
+        clearance_bias_scale = 0.05,
         escape_when_stuck    = True,
         escape_safety_dist_m = 0.2,
         postprocess          = True,
