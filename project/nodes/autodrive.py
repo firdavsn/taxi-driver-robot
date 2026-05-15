@@ -110,10 +110,12 @@ class AutoDriveNode(Node):
         # traj_controls: [(v, w), ...] N entries  (feedforward from MPC)
         self.traj_states:   list | None = None
         self.traj_controls: list | None = None
-        self.qp_infeasible: bool = False     # raw last-Bool latch
-        self._in_fallback: bool = False      # running fallback strategy
-        self._fallback_exit_in: int = 0      # waypts to exit; 0=not armed
-        self._fallback_rearm_count: int = 0  # sticky at MAX_FALLBACK_REARMS
+        self.qp_infeasible: bool = False     # True => run fallback strategy
+        # Waypts to pop in fallback before force-retrying trajopt. Seeded
+        # on enter w/ trajopt_consumer.fallback_recovery_waypoints. Lets a
+        # transient QP infeasibility self-heal once the bot's made progress
+        # even if the F-edge Bool never arrives.
+        self._fallback_pops_remaining: int = 0
         # Watchdog: last time a /trajopt/traj_states msg arrived.
         self._traj_last_t: Time | None = None
         # Latched warn so timeout-trip log fires at most once per outage.
@@ -220,115 +222,29 @@ class AutoDriveNode(Node):
 
     # Max rearms before sticky (avoids forever-fallback on Bool flap w/o
     # fresh traj_states).
-    MAX_FALLBACK_REARMS: int = 3
-
     def _enter_fallback(self, reason: str) -> None:
-        """Activate fallback. Idempotent: re-entry cancels armed exit.
+        """Flip qp_infeasible False->True; seed recovery counter (idempotent).
 
-        Sole site setting _in_fallback=True (Bool T edge / watchdog /
-        prestart drift funnel here). First entry snaps self.goal to closest
-        path waypt so we drive fwd, not back to the failed MPC start.
-        """
-        if self._in_fallback:
-            if self._fallback_exit_in > 0:
-                self._fallback_exit_in = 0
-                self.get_logger().info(
-                    f"[fallback] {reason}: cancel pending exit")
-            return
-        self._in_fallback = True
-        self._fallback_exit_in = 0
-        self._fallback_rearm_count = 0
-        self._snap_to_closest_waypoint()
-        self.get_logger().warn(
-            f"[fallback] entered ({reason}) -> {AUTODRIVE_CONFIG.fallback_strategy}")
-
-    def _snap_to_closest_waypoint(self) -> None:
-        """Snap self.goal to closest waypt in (goal + path) to bot pose.
-
-        Why: in trajopt mode, MPC tracks a smooth curve that can glide past
-        path waypts w/o coming within d_close_waypoint_m, so the proximity-
-        based sync in _compute_cmd_trajopt never advances self.goal. On
-        fallback entry, self.goal would still point at the waypt where the
-        failed MPC traj started -- potentially far behind. Snap forward so
-        the fallback strategy drives toward the right waypt.
-
-        Pops self.path directly (not via _pop_path) so fallback recovery
-        counter isn't disturbed.
-        """
-        if self.goal is None:
-            return
-
-        # One TF lookup for all path waypts (same frame).
-        if self.path and self.path_frame != 'odom':
-            try:
-                tfmsg = self.tfBuffer.lookup_transform(
-                    'odom', self.path_frame, Time())
-                odom_from_path = PlanarTransform.fromTransform(tfmsg.transform)
-            except tf2_ros.TransformException as ex:
-                self.get_logger().warn(
-                    f"snap: TF '{self.path_frame}' -> 'odom' unavailable: {ex}")
-                return
-        else:
-            odom_from_path = PlanarTransform.identity()
-
-        def d2(g: PlanarTransform) -> float:
-            dx, dy = g.x() - self.x, g.y() - self.y
-            return dx * dx + dy * dy
-
-        best_d2 = d2(self.goal)
-        best_i  = -1
-        best_g  = self.goal
-        for i, wp in enumerate(self.path):
-            g   = odom_from_path * wp
-            cur = d2(g)
-            if cur < best_d2:
-                best_d2 = cur
-                best_i  = i
-                best_g  = g
-
-        if best_i < 0:
-            return  # current goal already closest
-
-        for _ in range(best_i + 1):
-            self.path.popleft()
-        self.goal = best_g
-        self._publish_goal_marker()
-        self.get_logger().info(
-            f"[snap] advanced {best_i + 1} waypt(s) -> "
-            f"({best_g.x():.2f}, {best_g.y():.2f}) "
-            f"d={best_d2 ** 0.5:.2f}m")
-
-    def _exit_fallback(self, reason: str) -> None:
-        """Clear fallback state -> dispatcher resumes trajopt next tick.
-        Leaves qp_infeasible (raw Bool latch, owned by cb_qp_infeasible).
-        """
-        # TODO: signal trajopt to invalidate warm start (x_nom, u_nom) on
-        # exit -- stuck warm start can immediately re-trip qp_infeasible.
-        if not self._in_fallback:
-            return
-        self._in_fallback = False
-        self._fallback_exit_in = 0
-        self._fallback_rearm_count = 0
-        self._prestart_since = None
-        self.get_logger().info(f"[fallback] exited ({reason}) -- resuming trajopt")
-
-    def _trajopt_healthy(self) -> tuple[bool, str]:
-        """(healthy, reason). Healthy iff !qp_infeasible AND traj_states fresh.
-
-        traj_states != None is load-bearing: trajopt pubs Bool(False) BEFORE
-        traj_states (trajopt.py:307 vs :309), so cb_qp_infeasible can land
-        first w/ traj_states still None from fallback entry.
+        Args: reason -- short tag logged once per outage. No-op if already in
+        fallback (avoids resetting a partially-elapsed countdown when the
+        same trigger keeps firing).
         """
         if self.qp_infeasible:
-            return False, "QP still infeasible"
-        if self.traj_states is None:
-            return False, "no traj_states since fallback entered"
-        if self._traj_last_t is None:
-            return False, "no _traj_last_t"
-        age_s = (self.get_clock().now() - self._traj_last_t).nanoseconds * 1e-9
-        if age_s >= AUTODRIVE_CONFIG.trajopt_consumer.timeout_s:
-            return False, f"traj age {age_s:.2f}s >= timeout"
-        return True, "ok"
+            return
+        self.qp_infeasible = True
+        self._fallback_pops_remaining = (
+            AUTODRIVE_CONFIG.trajopt_consumer.fallback_recovery_waypoints)
+        self.get_logger().warn(
+            f"[fallback] entered ({reason}) -> {AUTODRIVE_CONFIG.fallback_strategy}; "
+            f"will retry trajopt after {self._fallback_pops_remaining} waypt(s)")
+
+    def _exit_fallback(self, reason: str) -> None:
+        """Clear qp_infeasible + counter so next tick tries trajopt again."""
+        if not self.qp_infeasible:
+            return
+        self.qp_infeasible = False
+        self._fallback_pops_remaining = 0
+        self.get_logger().info(f"[fallback] exited ({reason}) -- resuming trajopt")
 
     def _compute_cmd_w(self, theta_err: float) -> float:
         """Sat angular cmd from heading err."""
@@ -363,18 +279,18 @@ class AutoDriveNode(Node):
             return (0.0, 0.0)
 
         if (AUTODRIVE_CONFIG.driving_strategy == 'trajopt'
-                and not self._in_fallback):
+                and not self.qp_infeasible):
             return self._compute_cmd_trajopt()
 
         if self.goal is None:
             self._set_phase(IDLE)
             return (0.0, 0.0)
 
-        # While in fallback, swap in the configured fallback strategy.
+        # On QP infeasibility, swap in the configured fallback strategy.
         active_strategy = (
             AUTODRIVE_CONFIG.fallback_strategy
             if (AUTODRIVE_CONFIG.driving_strategy == 'trajopt'
-                and self._in_fallback)
+                and self.qp_infeasible)
             else AUTODRIVE_CONFIG.driving_strategy)
 
         dx = self.goal.x() - self.x
@@ -545,30 +461,13 @@ class AutoDriveNode(Node):
             self.goal = goal
             self._publish_goal_marker()
 
-            # Exit-debounce: counter ticks down on pop. On 0: exit if healthy,
-            # else rearm up to MAX_FALLBACK_REARMS before sticky.
-            if self._in_fallback and self._fallback_exit_in > 0:
-                self._fallback_exit_in -= 1
-                if self._fallback_exit_in == 0:
-                    healthy, reason = self._trajopt_healthy()
-                    if healthy:
-                        self._exit_fallback("recovery debounce complete")
-                    else:
-                        self._fallback_rearm_count += 1
-                        if self._fallback_rearm_count >= self.MAX_FALLBACK_REARMS:
-                            self.get_logger().warn(
-                                f"[fallback] giving up trajopt resume after "
-                                f"{self.MAX_FALLBACK_REARMS} rearms ({reason}); "
-                                f"sticky until next /path or /goal_pose")
-                        else:
-                            self._fallback_exit_in = (
-                                AUTODRIVE_CONFIG.trajopt_consumer
-                                .fallback_recovery_waypoints)
-                            self.get_logger().info(
-                                f"[fallback] exit deferred ({reason}); rearmed "
-                                f"for {self._fallback_exit_in} waypt(s) "
-                                f"[{self._fallback_rearm_count}/"
-                                f"{self.MAX_FALLBACK_REARMS}]")
+            # Fallback recovery: count down per popped waypt, retry trajopt
+            # once counter hits 0. Don't decrement below zero (counter==0
+            # while !qp_infeasible just means "no countdown active").
+            if self.qp_infeasible and self._fallback_pops_remaining > 0:
+                self._fallback_pops_remaining -= 1
+                if self._fallback_pops_remaining == 0:
+                    self._exit_fallback("recovery waypts completed")
             return
 
         self.get_logger().info("Path completed -- no more waypoints")
@@ -759,35 +658,17 @@ class AutoDriveNode(Node):
         self.traj_controls = parsed
 
     def cb_qp_infeasible(self, msg: Bool) -> None:
-        """Track QP state + manage fallback w/ exit debounce.
-
-        Either polarity refreshes _traj_last_t (solver-alive watchdog).
-        Edges:
-          T edge:    null traj cache + _enter_fallback.
-          T sticky:  _enter_fallback (cancels armed exit).
-          F edge & in fallback: arm exit countdown (_pop_path expires it).
-          F otherwise: no-op.
-        """
-        self._traj_last_t = self.get_clock().now()
-        self._traj_timeout_warned = False
-
-        raw = bool(msg.data)
-        was_infeasible = self.qp_infeasible
-        self.qp_infeasible = raw
-
-        if raw and not was_infeasible:
-            self.traj_states = None
-            self.traj_controls = None
-            self._enter_fallback("QP infeasible")
-        elif raw and self._in_fallback:
-            self._enter_fallback("QP failed again")
-        elif (not raw) and was_infeasible and self._in_fallback:
-            if self._fallback_exit_in == 0:
-                self._fallback_exit_in = (
-                    AUTODRIVE_CONFIG.trajopt_consumer.fallback_recovery_waypoints)
-                self.get_logger().info(
-                    f"[fallback] QP feasible -- exit in "
-                    f"{self._fallback_exit_in} waypt(s)")
+        """Track QP feasibility; False also refreshes watchdog (solver alive)."""
+        if msg.data:
+            if not self.qp_infeasible:
+                self.traj_states = None
+                self.traj_controls = None
+                self._enter_fallback("QP infeasible")
+        else:
+            self._traj_last_t = self.get_clock().now()
+            self._traj_timeout_warned = False
+            if self.qp_infeasible:
+                self._exit_fallback("QP feasible again")
 
     def _compute_cmd_trajopt(self) -> tuple[float, float]:
         """Track MPC traj via temporal interpolation; fall back on guard fails.
