@@ -69,8 +69,12 @@ class PlannerNode(RclpyNode):
         # Replan event state machine.
         self._state: str = IDLE
         self._scans_collected: int = 0
-        # Consecutive (commit -> plan -> clear -> plan) failures since last
-        # success. Reset on success or fresh goal. >= replan_max_attempts -> give up.
+        # Consecutive replan cycles since bot last escaped a block. Reset
+        # on (S_BLOCKED -> S_DRIVING on our latest path_id) -- i.e. the bot
+        # actually got moving again -- or on fresh goal. Plan-publication
+        # itself is NOT a reset: planner often produces valid paths through
+        # still-blocked corridors, so reset-on-publish would oscillate 0->1
+        # forever. >= replan_max_attempts -> give up.
         self._replan_attempts: int = 0
 
         # Path-ID gating (goals7 §2.2). _pub_path_id increments on every
@@ -205,7 +209,8 @@ class PlannerNode(RclpyNode):
 
     def cb_autodrive_status(self, msg: Int32MultiArray) -> None:
         """/autodrive_status cb: stash (state, path_id); clear last_goal_msg
-        on terminal states (DONE/GAVE_UP); trigger replan on rising-edge
+        on terminal states (DONE/GAVE_UP); reset _replan_attempts when bot
+        escapes a block on our latest path; trigger replan on rising-edge
         into BLOCKED for our latest path (goals7 §2.2).
         """
         if len(msg.data) < 2:
@@ -213,6 +218,14 @@ class PlannerNode(RclpyNode):
         prev_state = self._status_state
         self._status_state = int(msg.data[0])
         self._status_path_id = int(msg.data[1])
+        # Bot escaped a block on the path we just pubbed: real progress, so
+        # the prior consecutive-failure streak no longer counts. Resetting
+        # here (not on plan-publication) prevents the counter oscillating
+        # 0->1->0 when the planner keeps producing valid-but-blocked paths.
+        if (self._status_path_id == self._pub_path_id
+                and prev_state == S_BLOCKED
+                and self._status_state == S_DRIVING):
+            self._replan_attempts = 0
         # Drop goal once autodrive ack's terminal state on the latest path
         # we pubbed. Until path_id matches, terminal state refers to an
         # older path -- keep the goal so a delayed replan stays valid.
@@ -278,8 +291,9 @@ class PlannerNode(RclpyNode):
             goal_pt = self._to_map(self.last_goal_msg, self.last_goal_msg.header.frame_id)
 
             if path is not None:
-                # Path found w/ current obstacles; reset counter + publish.
-                self._replan_attempts = 0
+                # Path found; publish. Counter is NOT reset here -- the path
+                # may still route through a blocked corridor. Reset is driven
+                # by autodrive's S_BLOCKED -> S_DRIVING ack (see cb_autodrive_status).
                 self._publish_and_finalize_path(path, goal_pt, self.last_goal_msg.header.stamp)
                 return
 
@@ -290,7 +304,6 @@ class PlannerNode(RclpyNode):
             self.world.clear_obstacle_map()
             path = self._try_plan(self.last_goal_msg)
             if path is not None:
-                self._replan_attempts = 0
                 self._publish_and_finalize_path(path, goal_pt, self.last_goal_msg.header.stamp)
                 return
 
