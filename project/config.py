@@ -243,7 +243,7 @@ class OdometryNodeConfig:
 class AutoDriveNodeConfig:
     """Autonomous goal-tracking node."""
     # Strategy
-    driving_strategy: str = 'rotate_then_drive'
+    driving_strategy: str = 'trajopt'
     # ^ 'always_drive_cos_scale' (vx scales by cos(theta_err))
     #   'rotate_then_drive'      (rotate-in-place, then drive straight)
     #   'trajopt'                (MPC tracking)
@@ -291,7 +291,7 @@ class PlannerNodeConfig:
         prm_n_samples        = 500,
         prm_k_neighbors      = 15,
         connect_step         = 0.05,
-        clearance_m          = 0.15 + 0.05,   # AutoDriveCorridorConfig.halfwidth_m + 0.05
+        clearance_m          = 0.15, # + 0.05,   # AutoDriveCorridorConfig.halfwidth_m + 0.05
         clearance_bias_alpha = 1.5,
         clearance_bias_scale = 0.10,
         escape_when_stuck    = True,
@@ -324,7 +324,7 @@ class TrajoptNodeConfig:
     v_max_auto:  float = 0.3
     wz_max_auto: float = 2.5
     t_drive_s:   float = 2.0
-    clearance_m: float = 0.15 + 0.05    # = planner clearance
+    clearance_m: float = 0.15 #+ 0.05    # = planner clearance
 
 
 @dataclass
