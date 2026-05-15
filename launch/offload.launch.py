@@ -62,7 +62,13 @@ def generate_launch_description():
     
     ###############################################################
 
-
+    node_plan = Node(
+        name       = 'plan',
+        package    = 'project',
+        executable = 'plan',
+        output     = 'screen',
+        on_exit    = Shutdown())
+    
     node_trajopt = Node(
         name       = 'trajopt',
         package    = 'project',
@@ -74,5 +80,6 @@ def generate_launch_description():
         node_rviz,
         node_map_server,
         node_lifecycle,
+        node_plan,
         node_trajopt,
     ])
