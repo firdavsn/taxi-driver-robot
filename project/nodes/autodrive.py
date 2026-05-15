@@ -155,17 +155,14 @@ class AutoDriveNode(Node):
         # _entry_t bounds dwell against unstick.max_time_s; on expiry we
         # restore _entry_phase (typ. DRIVE) and let the normal trigger
         # re-arm UNSTICK if still blocked.
-        # _unstick_hits: (xL, yL) tuple of in-corridor lidar hits (lidar
-        # frame), refreshed in cb_scan, read by _compute_cmd_unstick. Stored
-        # as one tuple (vs two attrs) so the cb_scan swap is a single atomic
-        # ref store: reader on the fast group can't grab xL from a new scan
-        # + yL from an older one (different sizes -> numpy broadcast crash).
+        # _unstick_hits_xL/yL: in-corridor lidar hits (lidar frame), refreshed
+        # in cb_scan, read by _compute_cmd_unstick for repulsion vec.
         self._stuck_since:         Time | None = None
         self._unstick_entry_xy:    tuple[float, float] | None = None
         self._unstick_entry_t:     Time | None = None
         self._unstick_entry_phase: str | None = None
-        self._unstick_hits:        tuple[np.ndarray, np.ndarray] = (
-            np.empty(0, dtype=np.float32), np.empty(0, dtype=np.float32))
+        self._unstick_hits_xL:     np.ndarray = np.empty(0, dtype=np.float32)
+        self._unstick_hits_yL:     np.ndarray = np.empty(0, dtype=np.float32)
 
         # /autodrive_status path-id counter. Increments on every /path arrival
         # (incl. empty give-up cmds). Planner gates BLOCKED-trigger on this
@@ -446,7 +443,8 @@ class AutoDriveNode(Node):
             self._exit_unstick(f"corridor cleared ({budget:.2f}m used)")
             return (0.0, 0.0)
 
-        hx, hy = self._unstick_hits  # one ref read; xL/yL guaranteed same scan
+        hx = self._unstick_hits_xL
+        hy = self._unstick_hits_yL
         if hx.size == 0:
             # No cached in-corridor hits yet (e.g., scan hasn't arrived); hold.
             return (0.0, 0.0)
@@ -744,7 +742,7 @@ class AutoDriveNode(Node):
         """Per-scan collision check. Returns (fwd_clear, rev_clear, in_corr_mask).
 
         in_corr_mask is the union of fwd_hit | rev_hit -- cached by cb_scan
-        as _unstick_hits (xL, yL tuple) for UNSTICK's repulsion-vec compute.
+        as _unstick_hits_{xL,yL} for UNSTICK's repulsion-vec compute.
         """
         within_width = np.abs(yL) < AUTODRIVE_CONFIG.corridor.halfwidth_m
 
@@ -851,10 +849,8 @@ class AutoDriveNode(Node):
         self.rev_clear = scan_rev and det_rev
         # Cache in-corridor hits (lidar frame) for UNSTICK. Refresh every
         # scan so the repulsion vec is closed-loop on bot motion / rotation.
-        # Single-tuple swap: avoids torn read on the fast cb_odom group.
-        self._unstick_hits = (
-            xL[in_corr].astype(np.float32, copy=False),
-            yL[in_corr].astype(np.float32, copy=False))
+        self._unstick_hits_xL = xL[in_corr].astype(np.float32, copy=False)
+        self._unstick_hits_yL = yL[in_corr].astype(np.float32, copy=False)
         
 
         # Only log transitions on the currently-active side (avoid spam from

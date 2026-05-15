@@ -327,11 +327,11 @@ class PlannerNodeConfig:
         connect_step         = 0.05,
         clearance_m          = 0.15 + 0.05,   # AutoDriveCorridorConfig.halfwidth_m + 0.05
         clearance_bias_alpha = 0.5,
-        clearance_bias_scale = 0.05,
+        clearance_bias_scale = 0.1,
         escape_when_stuck    = False,
         escape_safety_dist_m = 0.2,
         postprocess          = True,
-        resample_spacing_m   = 0.60,
+        resample_spacing_m   = 0.40,
         # Sampler: 'uniform' (default) or 'medial_axis' (EDT-ridge biased).
         sampler_kind         = 'uniform',
         sampler_noise_m      = 0.10,
