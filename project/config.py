@@ -297,7 +297,7 @@ class PlannerNodeConfig:
         escape_when_stuck    = True,
         escape_safety_dist_m = 0.2,
         postprocess          = True,
-        resample_spacing_m   = 0.30,
+        resample_spacing_m   = 0.0,
         # Sampler: 'uniform' (default) or 'medial_axis' (EDT-ridge biased).
         sampler_kind         = 'uniform',
         sampler_noise_m      = 0.10,
