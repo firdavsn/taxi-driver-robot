@@ -6,7 +6,8 @@ Autonomous driving node. Drives bot to 2D goal pose w/ final heading align.
 Pubs /cmd_vel at /odom rate.
 
 Node:         /autodrive
-Subscribe:    /odom, /scan, /path, /goal_pose (disabled by default),
+Subscribe:    /odom, /scan, /path, /robot_detections,
+              /goal_pose (disabled by default),
               /trajopt/{traj_states, traj_controls, qp_infeasible}
 Publish:      /cmd_vel, /autodrive/{corridor_marker, goal_marker},
               /autodrive_status
@@ -38,7 +39,7 @@ from rclpy.executors            import MultiThreadedExecutor
 from rclpy.callback_groups      import MutuallyExclusiveCallbackGroup
 from rclpy.qos                  import QoSProfile, DurabilityPolicy
 
-from geometry_msgs.msg          import Twist, PoseStamped
+from geometry_msgs.msg          import Twist, PoseStamped, PoseArray
 from nav_msgs.msg               import Odometry, Path
 from sensor_msgs.msg            import LaserScan
 from std_msgs.msg               import Bool, Float64MultiArray, Int32MultiArray
@@ -46,7 +47,7 @@ from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
 
-from project.config import AUTODRIVE_CONFIG, CorridorShape
+from project.config import AUTODRIVE_CONFIG, CorridorShape, DETECTOR_CONFIG
 from project.nodes.util         import MarkersCreator, TRANSLUCENT
 
 
@@ -128,6 +129,13 @@ class AutoDriveNode(Node):
         self.fwd_clear = True
         self.rev_clear = True
 
+        # Latest /robot_detections (typically map frame). TTL-gated in
+        # _check_robot_corridor so a stale msg can't freeze the bot if
+        # /detect crashes mid-run.
+        self._robot_dets:       list[tuple[float, float]] = []
+        self._robot_dets_t:     Time | None = None
+        self._robot_dets_frame: str = 'map'
+
         # Corridor-block state. blocked_since records the first /odom tick
         # where the active-dir corridor gate suppressed non-zero vx_des.
         # path_blocked = True iff the block has persisted continuously
@@ -172,6 +180,9 @@ class AutoDriveNode(Node):
             callback_group=fastgroup)
         self.subscan = self.create_subscription(
             LaserScan, 'scan', self.cb_scan, 1,
+            callback_group=slowgroup)
+        self.subdet  = self.create_subscription(
+            PoseArray, 'robot_detections', self.cb_robot_detections, 10,
             callback_group=slowgroup)
 
         if AUTODRIVE_CONFIG.driving_strategy == 'trajopt':
@@ -602,6 +613,69 @@ class AutoDriveNode(Node):
 
         return fwd_clear, rev_clear
 
+    def cb_robot_detections(self, msg: PoseArray) -> None:
+        """Cache map-frame robot detections; TTL-gated in corridor check."""
+        self._robot_dets = [(p.position.x, p.position.y) for p in msg.poses]
+        self._robot_dets_t = self.get_clock().now()
+        self._robot_dets_frame = msg.header.frame_id or 'map'
+
+    def _check_robot_corridor(self) -> tuple[bool, bool]:
+        """Inflate /robot_detections to body radius + test vs corridor.
+
+        Mirrors planner.world.augment_robot_detections so autodrive stops on
+        the same chassis envelope the planner routes around (raw scan sees
+        only the ~3.5cm tower; chassis can extend past it into the corridor).
+        Returns (fwd_clear, rev_clear); True if no fresh detection blocks.
+        """
+        cfg = AUTODRIVE_CONFIG.corridor
+        if not cfg.use_robot_detections:
+            return True, True
+        if self._robot_dets_t is None or not self._robot_dets:
+            return True, True
+        age_s = (self.get_clock().now()
+                 - self._robot_dets_t).nanoseconds * 1e-9
+        if age_s > cfg.robot_detection_ttl_s:
+            return True, True
+        # Compose detection_frame -> odom (TF) w/ odom -> bot (self pose).
+        try:
+            tfmsg = self.tfBuffer.lookup_transform(
+                'odom', self._robot_dets_frame, Time())
+        except tf2_ros.TransformException:
+            return True, True
+        odom_from_world = PlanarTransform.fromTransform(tfmsg.transform)
+        c, s = np.cos(self.theta), np.sin(self.theta)
+        R         = DETECTOR_CONFIG.robot_body_radius_m
+        halfwidth = cfg.halfwidth_m
+        stop_dist = cfg.stop_dist_m
+        fwd_clear = rev_clear = True
+        for mx, my in self._robot_dets:
+            # det in map -> odom -> bot frame (R(-theta) * (p_odom - bot)).
+            ox, oy = odom_from_world.inParent(mx, my)
+            dx, dy = ox - self.x, oy - self.y
+            xd =  c * dx + s * dy
+            yd = -s * dx + c * dy
+            if abs(yd) >= halfwidth + R:
+                continue            # disk fully outside corridor width
+            if cfg.corridor_shape == CorridorShape.ELLIPSE:
+                # Minkowski-sum approx: inflate ellipse axes by R, test ctr.
+                if (xd / (stop_dist + R)) ** 2 + (
+                        yd / (halfwidth + R)) ** 2 >= 1.0:
+                    continue
+                # Mark both sides the disk straddles (robot right next to us
+                # blocks fwd AND rev).
+                if xd + R > 0.0:
+                    fwd_clear = False
+                if xd - R < 0.0:
+                    rev_clear = False
+            else:                   # rectangle: exact disk-vs-rect AABB
+                if xd + R > 0.0 and xd - R < stop_dist:
+                    fwd_clear = False
+                if xd - R < 0.0 and xd + R > -stop_dist:
+                    rev_clear = False
+            if not fwd_clear and not rev_clear:
+                break
+        return fwd_clear, rev_clear
+
 
     def cb_scan(self, msg: LaserScan) -> None:
         """/scan cb: update fwd/rev corridor flags; pub marker.
@@ -618,7 +692,12 @@ class AutoDriveNode(Node):
         yL    = r * np.sin(phi)
 
         fwd_prev, rev_prev = self.fwd_clear, self.rev_clear
-        self.fwd_clear, self.rev_clear = self._check_collision_corridor(xL, yL, valid)
+        scan_fwd, scan_rev = self._check_collision_corridor(xL, yL, valid)
+        # AND in /robot_detections gate: catches the other bot's chassis when
+        # raw scan sees only the (narrow) tower outside the corridor.
+        det_fwd, det_rev = self._check_robot_corridor()
+        self.fwd_clear = scan_fwd and det_fwd
+        self.rev_clear = scan_rev and det_rev
         
 
         # Only log transitions on the currently-active side (avoid spam from

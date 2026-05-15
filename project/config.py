@@ -134,6 +134,12 @@ class AutoDriveCorridorConfig:
     halfwidth_m:      float = 0.15      # bot halfwidth + margin
     stop_dist_m:      float = 0.4      # stop margin ahead of bot
     stuck_debounce_s: float = 1.5       # corridor-suppress dwell -> S_BLOCKED
+    # /robot_detections gate: inflate each tower detection to body radius
+    # + test vs corridor. Raw scan sees only the other bot's ~3.5cm tower,
+    # which can sit outside the corridor while the 30cm chassis is inside;
+    # mirrors planner.world.augment_robot_detections.
+    use_robot_detections:  bool  = True
+    robot_detection_ttl_s: float = 0.5
 
 
 # =============================================================================
@@ -243,7 +249,8 @@ class OdometryNodeConfig:
 class AutoDriveNodeConfig:
     """Autonomous goal-tracking node."""
     # Strategy
-    driving_strategy: str = 'trajopt'
+    # driving_strategy: str = 'trajopt'
+    driving_strategy: str = 'rotate_then_drive'
     # ^ 'always_drive_cos_scale' (vx scales by cos(theta_err))
     #   'rotate_then_drive'      (rotate-in-place, then drive straight)
     #   'trajopt'                (MPC tracking)
