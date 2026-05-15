@@ -22,7 +22,7 @@ from rclpy.callback_groups      import MutuallyExclusiveCallbackGroup
 
 from geometry_msgs.msg          import Pose, PoseArray, PoseStamped
 from sensor_msgs.msg            import LaserScan
-from visualization_msgs.msg     import Marker, MarkerArray
+from visualization_msgs.msg     import MarkerArray
 
 from shared169.planartransform  import PlanarTransform
 
@@ -44,13 +44,10 @@ class DetectorNode(RclpyNode):
         slowgroup = MutuallyExclusiveCallbackGroup()
 
         self.pub = self.create_publisher(PoseArray, 'robot_detections', 10)
-        # RVIZ overlay: translucent orange disks @ body_radius_m so you can
-        # eyeball whether walls/clutter are being false-positively detected.
+        # RVIZ overlay: translucent orange POINTS @ body_radius_m so you
+        # can eyeball whether walls/clutter are false-positively detected.
         self.pub_markers = self.create_publisher(
             MarkerArray, 'robot_detections_markers', 1)
-        # Marker count last published; lets us issue DELETEs for IDs that
-        # aged out so stale disks don't linger in RVIZ.
-        self._marker_prev_n: int = 0
         self.create_subscription(
             PoseStamped, 'pose_estimate', self.cb_pose, 10)
         self.create_subscription(
@@ -150,32 +147,21 @@ class DetectorNode(RclpyNode):
         self.pub.publish(msg)
 
     def _publish_markers(self, stamp) -> None:
-        """RVIZ overlay: translucent orange disks at each detection.
+        """RVIZ overlay: translucent orange POINTS at each detection.
 
-        Disk diameter = 2 * robot_body_radius_m so what you see matches the
-        chassis envelope the planner inflates to + autodrive gates on. Helps
-        eyeball false-positives (walls/corners detected as robots).
+        Single POINTS marker; pt diameter = 2 * robot_body_radius_m so dots
+        match the chassis envelope the planner inflates to + autodrive
+        gates on. Always re-published (incl. empty) so RVIZ clears stale
+        dots when detections age out.
         """
-        mc = MarkersCreator(self)
+        pts = [(cx, cy) for _, cx, cy in self._window]
         diam = 2.0 * self.cfg.robot_body_radius_m
-        color = (ORANGE[0], ORANGE[1], ORANGE[2], TRANSLUCENT)
-        for i, (_, cx, cy) in enumerate(self._window):
-            mc.add_cylinder(
-                cx, cy, ns='robot_detections', id=i,
-                frame_id='map', stamp=stamp,
-                size=(diam, diam, 0.05),
-                color=color)
-        # DELETE stale slots from prior pub so faded dets don't linger.
-        n_now = len(self._window)
-        for i in range(n_now, self._marker_prev_n):
-            m = Marker()
-            m.header.frame_id = 'map'
-            m.header.stamp = stamp
-            m.ns = 'robot_detections'
-            m.id = i
-            m.action = Marker.DELETE
-            mc.markers.append(m)
-        self._marker_prev_n = n_now
+        mc = MarkersCreator(self)
+        mc.add_points(
+            pts, ns='robot_detections', id=0,
+            frame_id='map', stamp=stamp,
+            size=diam,
+            color=(ORANGE[0], ORANGE[1], ORANGE[2], TRANSLUCENT))
         mc.publish(self.pub_markers)
 
 
