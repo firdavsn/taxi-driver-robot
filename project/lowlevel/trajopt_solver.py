@@ -292,17 +292,45 @@ def _build_and_solve_qp(
     )
     res = prob.solve()
 
-    if res.info.status not in ('solved', 'solved_inaccurate'):
-        logger.warn(f"QP solve failed with status {res.info.status}; keeping nominal")
+    status = res.info.status
+    # OSQP status triage:
+    #   solved, solved_inaccurate  -> accept
+    #   max_iter_reached           -> accept iff dyn residual ok
+    #   primal_infeasible*, dual_infeasible*, non_convex, unsolved -> None
+    if status in ('solved', 'solved_inaccurate'):
+        pass  # accept
+    elif status == 'max_iter_reached':
+        z_chk = res.x
+        x_chk = z_chk[: nx * (N + 1)].reshape(N + 1, nx)
+        u_chk = z_chk[nx * (N + 1): nz_xu].reshape(N, nu)
+        max_res = 0.0
+        for k in range(N):
+            x_next_pred = Aks[k] @ x_chk[k] + Bks[k] @ u_chk[k] + Fks[k]
+            step_res = float(np.linalg.norm(x_chk[k + 1] - x_next_pred))
+            if step_res > max_res:
+                max_res = step_res
+        if max_res > 0.02:
+            logger.warn(
+                f"QP max_iter_reached + dyn residual={max_res:.4f}m > 0.02m; "
+                "rejecting")
+            return None, None
+        logger.warn(
+            f"QP max_iter_reached (iter={res.info.iter}) accepted: "
+            f"max dyn residual={max_res:.4f}m")
+    else:
+        logger.warn(f"QP solve failed w/ status {status}; returning None")
         return None, None
-    if res.info.status == 'solved_inaccurate':
+
+    if status == 'solved_inaccurate':
         logger.warn(
             f"QP solved_inaccurate (iter={res.info.iter}, "
-            f"obj={res.info.obj_val:.3f}); accepting but tracking may degrade")
+            f"obj={res.info.obj_val:.3f}); accepting")
 
-    # Print osqp solve info for debugging
     if TRAJOPT_CONFIG.trajopt.debug:
-        logger.info(f"QP solve status: {res.info.status}, iter: {res.info.iter}, obj: {res.info.obj_val:.3f}, time: {res.info.solve_time:.3f}s")
+        logger.info(
+            f"QP status: {status}, iter: {res.info.iter}, "
+            f"obj: {res.info.obj_val:.3f}, "
+            f"time: {res.info.solve_time:.3f}s")
 
     z = res.x
     x_opt = z[: nx * (N + 1)].reshape(N + 1, nx)

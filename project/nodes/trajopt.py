@@ -284,6 +284,20 @@ class TrajoptNode(Node):
             np.array([self.v_cur, self.w_cur]),
             tcfg.delay_s)
 
+        # Warm-start sanity: invalidate on pose discontinuity btwn prev solve
+        # lin pt and current x_init. Compare to self.x_nom[0] (prev solve's
+        # x_init); accumulated drift across cb_pose ticks is what matters.
+        # Thresholds are starting values; measure typical delta from logs.
+        if self.x_nom is not None:
+            dxy = float(np.linalg.norm(x_init[:2] - self.x_nom[0, :2]))
+            dth = abs(_wrap(float(x_init[2] - self.x_nom[0, 2])))
+            if dxy > 0.10 or dth > 0.30:
+                self.get_logger().warn(
+                    f"pose discontinuity: dxy={dxy:.3f}m dth={dth:.3f}rad; "
+                    "invalidating warm start")
+                self.x_nom = None
+                self.u_nom = None
+
         # 2. Greedy waypoint advancement. Pop while inside d_accept_m, but cap
         # at 3 pops/tick so dense waypoints don't get race-skipped past the
         # bot's actual progress in a single solve cycle.

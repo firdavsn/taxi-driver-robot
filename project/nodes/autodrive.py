@@ -721,15 +721,18 @@ class AutoDriveNode(Node):
         self.traj_controls = parsed
 
     def cb_qp_infeasible(self, msg: Bool) -> None:
-        """Track QP feasibility; False also refreshes watchdog (solver alive)."""
+        """Track QP feasibility; both polarities refresh watchdog (solver alive)."""
+        # Either polarity proves the solver is alive -- T just means it's
+        # failing, not silent. Without this refresh, sustained QP failures
+        # trip the watchdog spuriously after timeout_s.
+        self._traj_last_t = self.get_clock().now()
+        self._traj_timeout_warned = False
         if msg.data:
             if not self.qp_infeasible:
                 self.traj_states = None
                 self.traj_controls = None
                 self._enter_fallback("QP infeasible")
         else:
-            self._traj_last_t = self.get_clock().now()
-            self._traj_timeout_warned = False
             if self.qp_infeasible:
                 self._exit_fallback("QP feasible again")
 
