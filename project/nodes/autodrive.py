@@ -223,20 +223,78 @@ class AutoDriveNode(Node):
     # Max rearms before sticky (avoids forever-fallback on Bool flap w/o
     # fresh traj_states).
     def _enter_fallback(self, reason: str) -> None:
-        """Flip qp_infeasible False->True; seed recovery counter (idempotent).
+        """Flip qp_infeasible False->True; seed recovery counter; snap goal.
 
-        Args: reason -- short tag logged once per outage. No-op if already in
-        fallback (avoids resetting a partially-elapsed countdown when the
-        same trigger keeps firing).
+        Idempotent (re-entry is a no-op). On the false->true edge, snaps
+        self.goal forward to the closest remaining waypt so the fallback
+        strategy drives toward where the bot actually is -- not back to the
+        waypt where the failed MPC traj started.
         """
         if self.qp_infeasible:
             return
         self.qp_infeasible = True
         self._fallback_pops_remaining = (
             AUTODRIVE_CONFIG.trajopt_consumer.fallback_recovery_waypoints)
+        self._snap_to_closest_waypoint()
         self.get_logger().warn(
             f"[fallback] entered ({reason}) -> {AUTODRIVE_CONFIG.fallback_strategy}; "
             f"will retry trajopt after {self._fallback_pops_remaining} waypt(s)")
+
+    def _snap_to_closest_waypoint(self) -> None:
+        """Snap self.goal to closest waypt in (goal + path) to bot pose.
+
+        Why: in trajopt mode, MPC tracks a smooth curve that can glide past
+        path waypts w/o coming within d_close_waypoint_m, so the proximity-
+        based sync in _compute_cmd_trajopt never advances self.goal. On
+        fallback entry, self.goal would still point at the waypt where the
+        failed MPC traj started -- potentially far behind. Snap forward so
+        the fallback strategy drives toward the right waypt.
+
+        Pops self.path directly (not via _pop_path) so the fallback recovery
+        counter isn't disturbed.
+        """
+        if self.goal is None:
+            return
+
+        # One TF lookup for all path waypts (same frame).
+        if self.path and self.path_frame != 'odom':
+            try:
+                tfmsg = self.tfBuffer.lookup_transform(
+                    'odom', self.path_frame, Time())
+                odom_from_path = PlanarTransform.fromTransform(tfmsg.transform)
+            except tf2_ros.TransformException as ex:
+                self.get_logger().warn(
+                    f"snap: TF '{self.path_frame}' -> 'odom' unavailable: {ex}")
+                return
+        else:
+            odom_from_path = PlanarTransform.identity()
+
+        def d2(g: PlanarTransform) -> float:
+            dx, dy = g.x() - self.x, g.y() - self.y
+            return dx * dx + dy * dy
+
+        best_d2 = d2(self.goal)
+        best_i  = -1
+        best_g  = self.goal
+        for i, wp in enumerate(self.path):
+            g   = odom_from_path * wp
+            cur = d2(g)
+            if cur < best_d2:
+                best_d2 = cur
+                best_i  = i
+                best_g  = g
+
+        if best_i < 0:
+            return  # current goal already closest
+
+        for _ in range(best_i + 1):
+            self.path.popleft()
+        self.goal = best_g
+        self._publish_goal_marker()
+        self.get_logger().info(
+            f"[snap] advanced {best_i + 1} waypt(s) -> "
+            f"({best_g.x():.2f}, {best_g.y():.2f}) "
+            f"d={best_d2 ** 0.5:.2f}m")
 
     def _exit_fallback(self, reason: str) -> None:
         """Clear qp_infeasible + counter so next tick tries trajopt again."""
