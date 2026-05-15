@@ -103,6 +103,9 @@ class TrajoptConfig:
     # Constraints
     dsafe_m:          float = 0.20      # min EDT dist for dist constraint
     d_accept_m:       float = 0.15      # waypt accept radius
+    # Quadratic penalty on (8c) per-step slack: makes obstacle constraint
+    # soft so violated linearization points no longer break OSQP.
+    obstacle_slack_weight: float = 1.0e3
     # Other
     delay_s:          float = 0.05      # fwd-predict before each solve
     sqp_converge_tol: float = 1e-3      # avg per-cell state delta early-exit

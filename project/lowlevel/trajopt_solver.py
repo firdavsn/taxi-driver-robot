@@ -161,38 +161,51 @@ def _build_and_solve_qp(
         wz_max:  float,
         logger,
 ) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """Assemble + solve linearized QP via OSQP (Eq. 8).
+    """Assemble + solve linearized QP via OSQP (Eq. 8) w/ obstacle slack.
 
-    z = [x0, ..., xN, u0, ..., u_{N-1}]
-    min  sum_k (1/2 xk'Qxk + qk'xk) + sum_k (1/2 uk'Ruk),  qk = -Q @ x_refs[k]
-    s.t. (8b) Ak*xk + Bk*uk - x_{k+1} = -Fk     [dyn, eq]
-         (8c) Ck @ xk + Dk >= dsafe              [obs, ineq]
+    z = [x0, ..., xN, u0, ..., u_{N-1}, s0, ..., sN]
+    min  sum_k (1/2 xk'Qxk + qk'xk) + sum_k (1/2 uk'Ruk) + sum_k lambda*sk^2,
+                                                          qk = -Q @ x_refs[k]
+    s.t. (8b) Ak*xk + Bk*uk - x_{k+1} = -Fk        [dyn, eq]
+         (8c) Ck @ xk + Dk + sk >= dsafe           [obs, soft ineq]
+         (8c') sk >= 0                             [slack bound]
          (8d) -[v_max, wz_max] <= uk <= [v_max, wz_max]
-         (8e) x0 = x_init                        [IC, eq]
+         (8e) x0 = x_init                          [IC, eq]
 
-    Warm-start: setup() rebuilt each call; OSQP-internal warm = no-op. Real
-    warm-start at Python level in trajopt_node.cb_solve.
+    Slack makes (8c) always-feasible; lambda (TrajoptConfig.obstacle_slack_
+    weight) prices a violation. Was hard ineq -> if x_nom drifted past walls,
+    OSQP returned infeasible; now bad x_nom = high-cost solution that SQP
+    can drive back inside dsafe over its iterations.
 
-    Returns (x_opt (N+1,3), u_opt (N,2)) or (None, None) on failure.
+    Returns (x_opt (N+1,3), u_opt (N,2)) or (None, None) on solver failure
+    (status != 'solved'/'solved_inaccurate'; e.g. max_iter, primal_infeas).
     """
-    nx, nu = 3, 2
-    nz     = nx * (N + 1) + nu * N
+    nx, nu, ns = 3, 2, 1
+    nz_xu  = nx * (N + 1) + nu * N
+    nz     = nz_xu + ns * (N + 1)
+    s_base = nz_xu                      # col offset of slack vars
     INF    = 1e9
+    slack_weight = float(TRAJOPT_CONFIG.trajopt.obstacle_slack_weight)
 
     # --- Objective: P (quadratic) and q (linear) ---
-    P = sp.block_diag([Q] * (N + 1) + [R_ctrl] * N, format='csc')
+    P = sp.block_diag(
+        [Q] * (N + 1) + [R_ctrl] * N
+        + [slack_weight * sp.eye(N + 1, format='csc')],
+        format='csc')
 
     q_vec = np.zeros(nz)
     for k in range(N + 1):
         q_vec[nx * k: nx * (k + 1)] = -Q @ x_refs[k]
+    # No linear cost on slack: just the quadratic penalty above.
 
     # --- Constraint matrix A ---
-    # Rows: [initial_condition | dynamics | obstacle | control_bounds]
-    n_ic   = nx            # 3
-    n_dyn  = N * nx        # 3N
-    n_obs  = N + 1         # N+1
-    n_ctrl = N * nu        # 2N
-    n_con  = n_ic + n_dyn + n_obs + n_ctrl
+    # Rows: [IC | dynamics | obstacle (w/ slack) | control_bounds | slack>=0]
+    n_ic    = nx            # 3
+    n_dyn   = N * nx        # 3N
+    n_obs   = N + 1         # N+1
+    n_ctrl  = N * nu        # 2N
+    n_slack = N + 1         # N+1  (s_k >= 0 bound rows)
+    n_con   = n_ic + n_dyn + n_obs + n_ctrl + n_slack
 
     row_l, col_l, val_l = [], [], []
     l_vec = np.full(n_con, -INF)
@@ -233,7 +246,7 @@ def _build_and_solve_qp(
         u_vec[row: row + nx] = -Fk
         row += nx
 
-    # (8c) Obstacle inequalities: Ck @ xk >= dsafe - Dk
+    # (8c) Soft obstacle: Ck @ xk + s_k >= dsafe - Dk
     for k in range(N + 1):
         Ck, Dk = Cks[k], Dks[k]
         bx_k = nx * k
@@ -241,6 +254,8 @@ def _build_and_solve_qp(
             v = float(Ck[j])
             if v != 0.0:
                 row_l.append(row); col_l.append(bx_k + j); val_l.append(v)
+        # Slack: +1 * s_k
+        row_l.append(row); col_l.append(s_base + k); val_l.append(1.0)
         l_vec[row] = dsafe - Dk   # lower bound
         u_vec[row] = INF          # no upper bound
         row += 1
@@ -255,6 +270,13 @@ def _build_and_solve_qp(
         l_vec[row + 1] = -wz_max
         u_vec[row + 1] =  wz_max
         row += nu
+
+    # (8c') Slack lower bound: s_k >= 0
+    for k in range(N + 1):
+        row_l.append(row); col_l.append(s_base + k); val_l.append(1.0)
+        l_vec[row] = 0.0
+        u_vec[row] = INF
+        row += 1
 
     A_con = sp.csc_matrix((val_l, (row_l, col_l)), shape=(n_con, nz))
 
@@ -284,7 +306,15 @@ def _build_and_solve_qp(
 
     z = res.x
     x_opt = z[: nx * (N + 1)].reshape(N + 1, nx)
-    u_opt = z[nx * (N + 1):].reshape(N, nu)
+    u_opt = z[nx * (N + 1): nz_xu].reshape(N, nu)
+    s_opt = z[nz_xu:]
+    # Slack diagnostic: report max obstacle violation when nonzero so we
+    # know when the path's hugging walls badly enough to ride on slack.
+    s_max = float(s_opt.max()) if s_opt.size else 0.0
+    if s_max > 1e-3:
+        logger.warn(
+            f"obstacle slack: max={s_max:.3f}m (constraint relaxed; "
+            f"path hugging walls within dsafe)")
     return x_opt, u_opt
 
 

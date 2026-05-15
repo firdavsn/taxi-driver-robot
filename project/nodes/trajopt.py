@@ -45,6 +45,48 @@ def _sat(v: float, lim: float) -> float:
     return max(-lim, min(lim, v))
 
 
+def _path_arc_states(
+        x_init: np.ndarray,
+        waypoints: list,
+        N: int,
+        dt: float,
+        v_max: float,
+) -> np.ndarray:
+    """Arc-length sample of (x_init -> waypts) polyline at v_max*dt/step.
+
+    Returns (N+1, 3) x_nom seed for SQP linearization. Theta is bearing
+    along the path segment containing each sample (last value held past
+    path end). Beats _dummy_rollout for x_nom because the planner already
+    routes waypts inside the EDT corridor (clearance >= dsafe), so this
+    seed satisfies (8c) by construction. _dummy_rollout's P-ctrl can cut
+    corners + drift through walls -- a violated linearization point that
+    used to crash OSQP and now just costs slack.
+    """
+    pts = np.empty((len(waypoints) + 1, 2), dtype=float)
+    pts[0] = (x_init[0], x_init[1])
+    for i, w in enumerate(waypoints):
+        pts[i + 1] = (w[0], w[1])
+    seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    cum = np.concatenate(([0.0], np.cumsum(seg)))
+    total = float(cum[-1])
+    step = v_max * dt
+
+    x_nom = np.zeros((N + 1, 3))
+    x_nom[0] = x_init
+    last_th = float(x_init[2])
+    for k in range(1, N + 1):
+        s = min(k * step, total)
+        i = max(0, min(int(np.searchsorted(cum, s)) - 1, len(seg) - 1))
+        alpha = (s - cum[i]) / seg[i] if seg[i] > 1e-9 else 0.0
+        px = pts[i, 0] + alpha * (pts[i + 1, 0] - pts[i, 0])
+        py = pts[i, 1] + alpha * (pts[i + 1, 1] - pts[i, 1])
+        dx, dy = pts[i + 1, 0] - pts[i, 0], pts[i + 1, 1] - pts[i, 1]
+        if dx * dx + dy * dy > 1e-12:
+            last_th = atan2(dy, dx)
+        x_nom[k] = (px, py, last_th)
+    return x_nom
+
+
 def _dummy_rollout(
         x_init: np.ndarray,
         waypoints: list,
@@ -262,14 +304,20 @@ class TrajoptNode(Node):
         x_refs, u_refs = _dummy_rollout(
             x_init, wp_list, tcfg.horizon_n, tcfg.dt_s, v_max, wz_max)
 
-        # 4. Warm start: shift previous solution forward one step if available
+        # 4. Warm start: shift previous solution forward one step if available.
+        # On first solve (or after invalidate), seed x_nom from arc-length
+        # interp of path waypts -- corridor-centered by construction, so
+        # the linearization starts in the feasible region. u_nom from the
+        # dummy P-ctrl is fine; SQP refines both.
         if self.x_nom is not None and self.u_nom is not None:
             x_nom = np.concatenate(
                 [self.x_nom[1:], self.x_nom[-1:]], axis=0)
             u_nom = np.concatenate(
                 [self.u_nom[1:], self.u_nom[-1:]], axis=0)
         else:
-            x_nom, u_nom = x_refs.copy(), u_refs.copy()
+            x_nom = _path_arc_states(
+                x_init, wp_list, tcfg.horizon_n, tcfg.dt_s, v_max)
+            u_nom = u_refs.copy()
 
         # 5. SQP solve
         Q      = np.diag([tcfg.q_xy, tcfg.q_xy, tcfg.q_theta])
