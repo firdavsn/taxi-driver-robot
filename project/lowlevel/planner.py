@@ -262,17 +262,20 @@ class Planner:
 
         if self._check_segment(start, goal)[0]:
             self.logger.info("Start + goal directly connect; straight path")
-            return [true_start, start, goal] if true_start else [start, goal]
-
-        self.logger.info(
-            f"Start & Goal do not connect; planning 'prm' "
-            f"({start.x:.2f},{start.y:.2f},{start.theta:+.2f}) "
-            f"-> ({goal.x:.2f},{goal.y:.2f},{goal.theta:+.2f})"
-        )
-        # Re-seed per call so seed=K gives deterministic plans.
-        self._py_rng = random.Random(self.cfg.seed)
-        self._np_rng = np.random.default_rng(self.cfg.seed)
-        path = self.plan_prm(start, goal)
+            path: list[Node] | None = [start, goal]
+        else:
+            self.logger.info(
+                f"Start & Goal do not connect; planning 'prm' "
+                f"({start.x:.2f},{start.y:.2f},{start.theta:+.2f}) "
+                f"-> ({goal.x:.2f},{goal.y:.2f},{goal.theta:+.2f})"
+            )
+            # Re-seed per call so seed=K gives deterministic plans.
+            self._py_rng = random.Random(self.cfg.seed)
+            self._np_rng = np.random.default_rng(self.cfg.seed)
+            path = self.plan_prm(start, goal)
+        # Shortcut no-op on 2-waypt direct paths; resample applies uniformly
+        # so downstream (autodrive/trajopt) gets consistent waypt spacing
+        # regardless of which planning branch produced the path.
         if path and self.cfg.postprocess:
             path = self._shortcut(path)
         if path and self.cfg.resample_spacing_m > 0.0:
