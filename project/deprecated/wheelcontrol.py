@@ -27,8 +27,8 @@ import traceback
 from math import pi
 import numpy as np
 
-from project.drivesystem.encoder import Encoder
-from project.drivesystem.driver  import Driver
+from src.project.project.lowlevel.encoder import Encoder
+from src.project.project.lowlevel.driver  import Driver
 
 from rclpy.node         import Node
 from sensor_msgs.msg    import JointState

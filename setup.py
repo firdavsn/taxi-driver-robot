@@ -36,19 +36,21 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'encoder      = project.drivesystem.encoder:main',
-            'wheelcontrol = project.drivesystem.wheelcontrol:main',
-            'wheelcontrolplus = project.drivesystem.wheelcontrolplus:main',
-            'odometry     = project.drivesystem.odometry:main',
-            'autodrive    = project.drivesystem.autodrive:main',
-            'localize     = project.drivesystem.localize:main',
-            'planner      = project.drivesystem.planner_node:main',
-            'vel_vs_pwm   = project.scripts.vel_vs_pwm:main',
+            # nodes
+            'wheelcontrol = project.nodes.wheelcontrol:main',
+            'odometry     = project.nodes.odometry:main',
+            'autodrive    = project.nodes.autodrive:main',
+            'localize     = project.nodes.localize:main',
+            'plan         = project.nodes.plan_node:main',
+            'gyro         = project.nodes.gyro:main',
+            'trajopt      = project.nodes.trajopt:main',
+            
+            # other
+            'encoder      = project.nodes.encoder:main',
+            'driver = project.nodes.driver:main',
             'dashboard = project.dashboard.server:main',
+            'vel_vs_pwm   = project.scripts.vel_vs_pwm:main',
             'plotwheeldata = project.scripts.plotwheeldata:main',
-            'driver = project.drivesystem.driver:main',
-            'gyro = project.drivesystem.gyro:main',
-            'trajopt_node = project.planning.trajopt.trajopt_node:main',
         ],
     },
 )

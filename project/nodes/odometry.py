@@ -257,10 +257,6 @@ class OdometryNode(Node):
         self.rpsi_prev = rpsi
         self.phi_prev  = phi
         
-        # Print encoder-based vs gyro-based headings
-        # self.get_logger().info(f"Encoder theta: {self.theta:.3f} rad\nGyro theta: {phi:.3f} rad\nDifference: {self.theta - phi:.3f} rad\n\n")
-
-
 def main(args: list[str] | None = None) -> None:
     """Init ROS, spin OdometryNode, clean up."""
     rclpy.init(args=args)

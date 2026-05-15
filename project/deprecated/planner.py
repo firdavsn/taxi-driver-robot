@@ -973,7 +973,7 @@ class _PrintLogger:
 
 def main() -> None:
     """Run all 4 algos on a toy world; print path lengths."""
-    from project.planning.world import OccupancyGridWorld
+    from project.lowlevel.world import OccupancyGridWorld
     occ = np.zeros((100, 100), dtype=bool)
     occ[40:60, 30:70] = True
     world = OccupancyGridWorld.build(occ, 0.05, (0.0, 0.0), 0.10)

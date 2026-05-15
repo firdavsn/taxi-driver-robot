@@ -14,10 +14,9 @@ Usage:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from math import pi
 from enum import Enum
 
-from project.planning.planner import PlannerConfig
+from project.lowlevel.planner import PlannerConfig
 
 
 # 0.17 for lidar timeshift
@@ -280,23 +279,13 @@ class PlannerNodeConfig:
     map:      MapConfig         = field(default_factory=MapConfig)
     obstacle: ObstacleMapConfig = field(default_factory=ObstacleMapConfig)
     # Algorithm
-    algorithm: str = 'prm'      # 'astar' | 'prm' | 'rrt' | 'dualtree' | 'raw_local'
-    # raw_local mode simply connects the start to goal and lets the local planner handle collisions
-    # it is primarily useful for debugging the trajopt without a high level planner
+    algorithm: str = 'prm'      # only 'prm' is supported
     # Decoupled lib config (project.planning.planner.PlannerConfig).
     # clearance_m must exceed AutoDriveCorridorConfig.halfwidth_m so
     # autodrive fwd corridor doesn't trip on walls flanking body-clear path.
     planner: PlannerConfig = field(default_factory=lambda: PlannerConfig(
-        dstep                = 0.10,
-        theta_step           = pi / 8,
-        allow_reverse        = True,
-        astar_xy_res         = 0.10,
-        astar_theta_levels   = 16,
         prm_n_samples        = 500,
         prm_k_neighbors      = 15,
-        rrt_dstep            = 0.20,
-        rrt_max_nodes        = 1500,
-        rrt_goal_bias        = 0.10,
         connect_step         = 0.05,
         clearance_m          = 0.15 + 0.05,   # AutoDriveCorridorConfig.halfwidth_m + 0.05
         clearance_bias_alpha = 1.5,

@@ -40,8 +40,8 @@ from visualization_msgs.msg       import Marker, MarkerArray
 
 from shared169.planartransform    import PlanarTransform
 
-from project.planning.planner     import Node as PNode, Planner
-from project.planning.world       import OccupancyGridWorld
+from project.lowlevel.planner     import Node as PNode, Planner
+from project.lowlevel.world       import OccupancyGridWorld
 from project.config import PLANNER_CONFIG
 
 
