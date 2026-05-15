@@ -27,15 +27,15 @@ import traceback
 from math import pi
 import numpy as np
 
-from src.project.project.lowlevel.encoder import Encoder
-from src.project.project.lowlevel.driver  import Driver
+from project.lowlevel.encoder import Encoder
+from project.lowlevel.driver  import Driver
 
 from rclpy.node         import Node
 from sensor_msgs.msg    import JointState
 from std_msgs.msg       import Bool
 
 from project.config import WHEEL_CONTROL_PLUS_CONFIG, ENCODER_CONFIG
-from src.project.project.lowlevel.gyro import Gyro
+from project.lowlevel.gyro import Gyro
 
 def sat(x, limit):
     """Clamp x to [-limit, +limit]."""

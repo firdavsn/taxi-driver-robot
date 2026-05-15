@@ -41,7 +41,7 @@ setup(
             'odometry     = project.nodes.odometry:main',
             'autodrive    = project.nodes.autodrive:main',
             'localize     = project.nodes.localize:main',
-            'plan         = project.nodes.plan_node:main',
+            'plan         = project.nodes.plan:main',
             'gyro         = project.nodes.gyro:main',
             'trajopt      = project.nodes.trajopt:main',
             
