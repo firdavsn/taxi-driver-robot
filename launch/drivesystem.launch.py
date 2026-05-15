@@ -68,6 +68,13 @@ def generate_launch_description():
         output     = 'screen',
         on_exit    = Shutdown())
 
+    node_plan = Node(
+        name       = 'plan',
+        package    = 'project',
+        executable = 'plan',
+        output     = 'screen',
+        on_exit    = Shutdown())
+
     node_detect = Node(
         name       = 'detect',
         package    = 'project',
@@ -86,6 +93,7 @@ def generate_launch_description():
         node_wheelcontrol,
         node_odometry,
         node_localize,
+        node_plan,
         node_detect,
         node_autodrive,
         node_robot_state_publisher
@@ -99,13 +107,7 @@ def generate_launch_description():
             output     = 'screen',
             arguments  = ['-d', rvizcfg],
             on_exit    = Shutdown())
-        
-        node_plan = Node(
-            name       = 'plan',
-            package    = 'project',
-            executable = 'plan',
-            output     = 'screen',
-            on_exit    = Shutdown())
+
         
         node_trajopt = Node(
             name       = 'trajopt',
@@ -141,6 +143,6 @@ def generate_launch_description():
                         {'node_names':   ['map_server']}])
         
         ###############################################################
-        nodes += [node_rviz, node_map_server, node_lifecycle, node_plan, node_trajopt]
+        nodes += [node_rviz, node_map_server, node_lifecycle, node_trajopt]
 
     return LaunchDescription(nodes)

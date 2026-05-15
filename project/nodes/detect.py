@@ -7,7 +7,8 @@ detections don't flicker across scan jitter.
 
 Node:        /detect
 Subscribe:   /scan, /pose_estimate
-Publish:     /robot_detections (PoseArray, map frame)
+Publish:     /robot_detections          (PoseArray, map frame)
+             /robot_detections_markers  (MarkerArray, RVIZ overlay)
 """
 import traceback
 from collections import deque
@@ -21,11 +22,13 @@ from rclpy.callback_groups      import MutuallyExclusiveCallbackGroup
 
 from geometry_msgs.msg          import Pose, PoseArray, PoseStamped
 from sensor_msgs.msg            import LaserScan
+from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
 
 from project.config import DETECTOR_CONFIG
 from project.lowlevel.robot_detect import check_for_semicircles_kasa
+from project.nodes.util         import MarkersCreator, ORANGE, TRANSLUCENT
 
 
 class DetectorNode(RclpyNode):
@@ -41,6 +44,13 @@ class DetectorNode(RclpyNode):
         slowgroup = MutuallyExclusiveCallbackGroup()
 
         self.pub = self.create_publisher(PoseArray, 'robot_detections', 10)
+        # RVIZ overlay: translucent orange disks @ body_radius_m so you can
+        # eyeball whether walls/clutter are being false-positively detected.
+        self.pub_markers = self.create_publisher(
+            MarkerArray, 'robot_detections_markers', 1)
+        # Marker count last published; lets us issue DELETEs for IDs that
+        # aged out so stale disks don't linger in RVIZ.
+        self._marker_prev_n: int = 0
         self.create_subscription(
             PoseStamped, 'pose_estimate', self.cb_pose, 10)
         self.create_subscription(
@@ -71,6 +81,7 @@ class DetectorNode(RclpyNode):
         now_ns = self.get_clock().now().nanoseconds
         self._update_window(now_ns, fresh)
         self._publish(msg.header.stamp)
+        self._publish_markers(msg.header.stamp)
 
     # ---- Math helpers -------------------------------------------------
 
@@ -137,6 +148,35 @@ class DetectorNode(RclpyNode):
             p.orientation.w = 1.0
             msg.poses.append(p)
         self.pub.publish(msg)
+
+    def _publish_markers(self, stamp) -> None:
+        """RVIZ overlay: translucent orange disks at each detection.
+
+        Disk diameter = 2 * robot_body_radius_m so what you see matches the
+        chassis envelope the planner inflates to + autodrive gates on. Helps
+        eyeball false-positives (walls/corners detected as robots).
+        """
+        mc = MarkersCreator(self)
+        diam = 2.0 * self.cfg.robot_body_radius_m
+        color = (ORANGE[0], ORANGE[1], ORANGE[2], TRANSLUCENT)
+        for i, (_, cx, cy) in enumerate(self._window):
+            mc.add_cylinder(
+                cx, cy, ns='robot_detections', id=i,
+                frame_id='map', stamp=stamp,
+                size=(diam, diam, 0.05),
+                color=color)
+        # DELETE stale slots from prior pub so faded dets don't linger.
+        n_now = len(self._window)
+        for i in range(n_now, self._marker_prev_n):
+            m = Marker()
+            m.header.frame_id = 'map'
+            m.header.stamp = stamp
+            m.ns = 'robot_detections'
+            m.id = i
+            m.action = Marker.DELETE
+            mc.markers.append(m)
+        self._marker_prev_n = n_now
+        mc.publish(self.pub_markers)
 
 
 def main(args: list[str] | None = None) -> None:
