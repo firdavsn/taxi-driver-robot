@@ -292,7 +292,21 @@ class AutoDriveNode(Node):
             return
         self.qp_infeasible = False
         self._fallback_pops_remaining = 0
+        self._prestart_since = None
         self.get_logger().info(f"[fallback] exited ({reason}) -- resuming trajopt")
+
+    def _trajopt_healthy(self) -> bool:
+        """True iff trajopt is publishing fresh successful solves.
+
+        Used by the counter-driven exit in _pop_path: handing control back
+        to trajopt only makes sense if there's a fresh feasible traj to
+        track. Without this guard, exit fires -> watchdog/cb_qp_infeasible
+        re-enters fallback within ms -> kill-loop.
+        """
+        if self.traj_states is None or self._traj_last_t is None:
+            return False
+        age_s = (self.get_clock().now() - self._traj_last_t).nanoseconds * 1e-9
+        return age_s < AUTODRIVE_CONFIG.trajopt_consumer.timeout_s
 
     def _compute_cmd_w(self, theta_err: float) -> float:
         """Sat angular cmd from heading err."""
@@ -491,8 +505,10 @@ class AutoDriveNode(Node):
         """Advance to next waypt -> self.goal; DONE when empty.
 
         While in fallback, decrements the recovery counter on each successful
-        pop; clears qp_infeasible when it reaches 0 so trajopt gets another
-        shot from the next waypt.
+        pop; on counter==0, only exits fallback if trajopt looks healthy
+        (fresh /trajopt msgs + non-empty traj_states). Otherwise resets the
+        counter and keeps falling back -- prevents the kill-loop where exit
+        is immediately undone by the watchdog when trajopt is stuck-failing.
         """
         if self.path:
             wp = self.path.popleft()
@@ -507,13 +523,20 @@ class AutoDriveNode(Node):
             self.goal = goal
             self._publish_goal_marker()
 
-            # Fallback recovery: count down per popped waypt, retry trajopt
-            # once counter hits 0. Don't decrement below zero (counter==0
-            # while !qp_infeasible just means "no countdown active").
+            # Fallback recovery: count down per popped waypt. On counter==0,
+            # only hand control back to trajopt if it's actually publishing
+            # fresh successful solves; otherwise reset and keep retrying.
             if self.qp_infeasible and self._fallback_pops_remaining > 0:
                 self._fallback_pops_remaining -= 1
                 if self._fallback_pops_remaining == 0:
-                    self._exit_fallback("recovery waypts completed")
+                    if self._trajopt_healthy():
+                        self._exit_fallback("recovery waypts completed")
+                    else:
+                        self._fallback_pops_remaining = (
+                            AUTODRIVE_CONFIG.trajopt_consumer
+                            .fallback_recovery_waypoints)
+                        self.get_logger().info(
+                            "[fallback] counter reset; trajopt still unhealthy")
             return
 
         self.get_logger().info("Path completed -- no more waypoints")
@@ -636,15 +659,22 @@ class AutoDriveNode(Node):
         self.traj_controls = parsed
 
     def cb_qp_infeasible(self, msg: Bool) -> None:
-        """Track QP feasibility; False also refreshes watchdog (solver alive)."""
+        """Track QP feasibility; either polarity refreshes watchdog (solver alive).
+
+        Both True + False mean the solver is alive and publishing -- only
+        topic silence (no msg at all) should trip the watchdog. Without
+        this, a stuck-infeasible solver looks "silent" to the watchdog,
+        which spuriously re-enters fallback right after a counter-driven
+        exit (cycle: pop -> exit -> watchdog trip -> re-enter -> repeat).
+        """
+        self._traj_last_t = self.get_clock().now()
+        self._traj_timeout_warned = False
         if msg.data:
             if not self.qp_infeasible:
                 self.traj_states = None
                 self.traj_controls = None
                 self._enter_fallback("QP infeasible")
         else:
-            self._traj_last_t = self.get_clock().now()
-            self._traj_timeout_warned = False
             if self.qp_infeasible:
                 self._exit_fallback("QP feasible again")
 
