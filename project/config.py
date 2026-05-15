@@ -373,7 +373,7 @@ class DetectorNodeConfig:
     mask_res_m:           float = 0.05    # cell size [m]
     # Robot lidar-tower geom.
     robot_tower_radius_m: float = 0.035
-    robot_body_radius_m:  float = 0.20    # inflate-to-this for consumers
+    robot_body_radius_m:  float = 0.15    # inflate-to-this for consumers
     # Rolling window debounce.
     detection_ttl_s:      float = 1.0     # drop dets older than this [s]
     nms_merge_dist_m:     float = 0.10    # fresh dets w/in this refresh existing
