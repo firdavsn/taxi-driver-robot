@@ -221,13 +221,13 @@ class OccupancyGridWorld:
         # NOTE: three detectors available -- swap by editing the import +
         # call below. Tuning: scripts/tune_robot_detect.py.
         from project.lowlevel.robot_detect import (
-            # check_for_semicircles_simple,
-            check_for_semicircles_kasa,
+            check_for_semicircles_simple,
+            # check_for_semicircles_kasa,
             # check_for_semicircles_hough,
         )
         if not self._dyn_mask.any():
             return 0
-        detections = check_for_semicircles_kasa(
+        detections = check_for_semicircles_simple(
             self._dyn_mask, self.res, (self.ox, self.oy), tower_radius_m)
         if not detections:
             return 0
