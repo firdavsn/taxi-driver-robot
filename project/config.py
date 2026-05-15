@@ -352,6 +352,11 @@ class DetectorNodeConfig:
     # Rolling window debounce.
     detection_ttl_s:      float = 1.0     # drop dets older than this [s]
     nms_merge_dist_m:     float = 0.10    # fresh dets w/in this refresh existing
+    # Static-wall false-positive filter: drop any detection whose center
+    # sits within this dist of a static wall (EDT from /map). Real-robot
+    # centers can't be that close to a wall (chassis would intersect it);
+    # corners + edges of walls are the common false-positive source.
+    wall_filter_dist_m:   float = 0.12    # min EDT from static wall [m]
 
 
 # =============================================================================
