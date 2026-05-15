@@ -249,8 +249,8 @@ class OdometryNodeConfig:
 class AutoDriveNodeConfig:
     """Autonomous goal-tracking node."""
     # Strategy
-    # driving_strategy: str = 'trajopt'
-    driving_strategy: str = 'rotate_then_drive'
+    driving_strategy: str = 'trajopt'
+    # driving_strategy: str = 'rotate_then_drive'
     # ^ 'always_drive_cos_scale' (vx scales by cos(theta_err))
     #   'rotate_then_drive'      (rotate-in-place, then drive straight)
     #   'trajopt'                (MPC tracking)
