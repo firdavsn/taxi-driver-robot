@@ -44,6 +44,7 @@ setup(
             'plan         = project.nodes.plan:main',
             'gyro         = project.nodes.gyro:main',
             'trajopt      = project.nodes.trajopt:main',
+            'detect       = project.nodes.detect:main',
             
             # other
             'encoder      = project.nodes.encoder:main',
