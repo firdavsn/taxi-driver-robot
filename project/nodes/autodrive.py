@@ -152,12 +152,17 @@ class AutoDriveNode(Node):
         # UNSTICK state. _stuck_since: first tick where path_blocked latched
         # True; crosses unstick.trigger_after_s -> _enter_unstick. _entry_xy
         # is pose at UNSTICK entry; pose-delta vs entry is the dist budget.
+        # _entry_t bounds dwell against unstick.max_time_s; on expiry we
+        # restore _entry_phase (typ. DRIVE) and let the normal trigger
+        # re-arm UNSTICK if still blocked.
         # _unstick_hits_xL/yL: in-corridor lidar hits (lidar frame), refreshed
         # in cb_scan, read by _compute_cmd_unstick for repulsion vec.
-        self._stuck_since:        Time | None = None
-        self._unstick_entry_xy:   tuple[float, float] | None = None
-        self._unstick_hits_xL:    np.ndarray = np.empty(0, dtype=np.float32)
-        self._unstick_hits_yL:    np.ndarray = np.empty(0, dtype=np.float32)
+        self._stuck_since:         Time | None = None
+        self._unstick_entry_xy:    tuple[float, float] | None = None
+        self._unstick_entry_t:     Time | None = None
+        self._unstick_entry_phase: str | None = None
+        self._unstick_hits_xL:     np.ndarray = np.empty(0, dtype=np.float32)
+        self._unstick_hits_yL:     np.ndarray = np.empty(0, dtype=np.float32)
 
         # /autodrive_status path-id counter. Increments on every /path arrival
         # (incl. empty give-up cmds). Planner gates BLOCKED-trigger on this
@@ -362,7 +367,9 @@ class AutoDriveNode(Node):
         """Arm UNSTICK phase. Idempotent."""
         if self.phase == UNSTICK:
             return
-        self._unstick_entry_xy = (self.x, self.y)
+        self._unstick_entry_xy    = (self.x, self.y)
+        self._unstick_entry_t     = self.get_clock().now()
+        self._unstick_entry_phase = self.phase
         self.get_logger().warn(
             f"[unstick] entering UNSTICK after "
             f"{AUTODRIVE_CONFIG.unstick.trigger_after_s:.1f}s of path_blocked")
@@ -371,13 +378,16 @@ class AutoDriveNode(Node):
     def _exit_unstick(self, reason: str, *, terminal: bool = False) -> None:
         """Leave UNSTICK; clear bookkeeping.
 
-        terminal=True -> caller is transitioning to GAVE_UP/DONE; phase
-        left alone. Else phase resets to IDLE so next cb_odom picks
-        ROTATE/DRIVE from current goal.
+        terminal=True -> caller sets phase itself (transitioning to GAVE_UP/
+        DONE, or restoring the pre-UNSTICK phase on time-budget expiry).
+        Else phase resets to IDLE so next cb_odom picks ROTATE/DRIVE from
+        current goal.
         """
         self.get_logger().info(f"[unstick] exit ({reason})")
-        self._unstick_entry_xy = None
-        self._stuck_since      = None
+        self._unstick_entry_xy    = None
+        self._unstick_entry_t     = None
+        self._unstick_entry_phase = None
+        self._stuck_since         = None
         # Reset corridor-block accounting so we don't immediately retrigger.
         self.blocked_since = None
         if self.path_blocked:
@@ -411,6 +421,22 @@ class AutoDriveNode(Node):
             self._exit_unstick("budget exhausted", terminal=True)
             self._set_phase(GAVE_UP)
             return (0.0, 0.0)
+
+        # Time budget: bound UNSTICK dwell so endless rotation w/o motion
+        # (e.g. boxed-in repulsion vec keeps flipping) doesn't pin us here.
+        # On expiry, restore the pre-UNSTICK phase and let cb_odom's trigger
+        # re-arm UNSTICK after another trigger_after_s if still blocked.
+        if self._unstick_entry_t is not None:
+            elapsed = (self.get_clock().now()
+                       - self._unstick_entry_t).nanoseconds * 1e-9
+            if elapsed >= cfg.max_time_s:
+                entry_phase = self._unstick_entry_phase or IDLE
+                self.get_logger().warn(
+                    f"[unstick] time {elapsed:.1f}s >= {cfg.max_time_s:.1f}s; "
+                    f"falling back to {entry_phase} (will retry if still blocked)")
+                self._exit_unstick("time budget exhausted", terminal=True)
+                self._set_phase(entry_phase)
+                return (0.0, 0.0)
 
         # Corridor cleared -> done. Use the latched flags (refreshed in cb_scan).
         if self.fwd_clear and self.rev_clear:
@@ -583,9 +609,6 @@ class AutoDriveNode(Node):
         elif not self.path_blocked:
             self._stuck_since = None
         self._publish_status()
-        
-        # self.get_logger().info(f"self._stuck_since={self._stuck_since}, self.path_blocked={self.path_blocked}, self.phase={self.phase}")
-        self.get_logger().info(f"[autodrive] phase={self.phase}")
 
     def _publish_status(self) -> None:
         """Pub /autodrive_status = [state_code, local_path_id].

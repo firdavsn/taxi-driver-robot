@@ -162,6 +162,7 @@ class AutoDriveUnstickConfig:
     wz_unstick:      float = 0.5    # rotate-toward-escape spin [rad/s]
     heading_tol:     float = 0.10   # rotate -> creep heading tol [rad]
     max_dist_m:      float = 0.16   # total pose-delta budget [m]
+    max_time_s:      float = 5.0
     r_min_m:         float = 0.05   # 1/r^3 weight floor (avoid blowup) [m]
     vec_eps:         float = 0.1    # min |repulsion| else degenerate (bail)
 
