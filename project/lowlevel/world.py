@@ -209,6 +209,45 @@ class OccupancyGridWorld:
         self._refresh()
         self._version += 1
 
+    def augment_robot_detections(self, tower_radius_m: float,
+                                 body_radius_m: float) -> int:
+        """Find tower-shaped clusters in _dyn_mask -> inflate to body_radius.
+
+        Other robots show up as tiny lidar-tower clusters (~3.5 cm cylinder
+        is all we see; 30 cm chassis is below scan plane). Without this,
+        PRM routes through the chassis. _refresh + version++ iff any cell
+        flipped (PRM lazy edges re-validate). Returns detection count.
+        """
+        # NOTE: three detectors available -- swap by editing the import +
+        # call below. Tuning: scripts/tune_robot_detect.py.
+        from project.lowlevel.robot_detect import (
+            # check_for_semicircles_simple,
+            check_for_semicircles_kasa,
+            # check_for_semicircles_hough,
+        )
+        if not self._dyn_mask.any():
+            return 0
+        detections = check_for_semicircles_kasa(
+            self._dyn_mask, self.res, (self.ox, self.oy), tower_radius_m)
+        if not detections:
+            return 0
+
+        yy, xx = np.ogrid[:self.H, :self.W]
+        body_cells = body_radius_m / self.res
+        changed = False
+        for cx, cy, _r in detections:
+            cu = (cx - self.ox) / self.res - 0.5
+            cv = (cy - self.oy) / self.res - 0.5
+            disk = (xx - cu) ** 2 + (yy - cv) ** 2 <= body_cells ** 2
+            if (disk & ~self._dyn_mask).any():
+                self._dyn_mask |= disk
+                changed = True
+
+        if changed:
+            self._refresh()
+            self._version += 1
+        return len(detections)
+
     def occupancy_grid(self) -> np.ndarray:
         """(H, W) int8: 100 where (static OR dyn), 0 elsewhere. RVIZ-ready."""
         return np.where(self._static_occ | self._dyn_mask,

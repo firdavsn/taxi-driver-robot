@@ -8,7 +8,8 @@ Pubs /cmd_vel at /odom rate.
 Node:         /autodrive
 Subscribe:    /odom, /scan, /path, /goal_pose (disabled by default),
               /trajopt/{traj_states, traj_controls, qp_infeasible}
-Publish:      /cmd_vel, /autodrive/{corridor_marker, goal_marker}, /path_blocked
+Publish:      /cmd_vel, /autodrive/{corridor_marker, goal_marker},
+              /autodrive_status
 TF Listen:    <any> -> odom (goal-frame conv)
 
 Control (Driving.pdf):
@@ -40,16 +41,23 @@ from rclpy.qos                  import QoSProfile, DurabilityPolicy
 from geometry_msgs.msg          import Twist, PoseStamped
 from nav_msgs.msg               import Odometry, Path
 from sensor_msgs.msg            import LaserScan
-from std_msgs.msg               import Bool, Float64MultiArray
+from std_msgs.msg               import Bool, Float64MultiArray, Int32MultiArray
 from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
 
 from project.config import AUTODRIVE_CONFIG, CorridorShape
+from project.nodes.util         import MarkersCreator, TRANSLUCENT
 
 
-# Phase tags (str so they log nicely).
-IDLE, ROTATE, DRIVE, ALIGN, DONE = 'IDLE', 'ROTATE', 'DRIVE', 'ALIGN', 'DONE'
+# Phase tags (str so they log nicely). GAVE_UP fires when planner pubs an
+# empty /path (cancel cmd); terminal until next non-empty /path.
+IDLE, ROTATE, DRIVE, ALIGN, DONE, GAVE_UP = (
+    'IDLE', 'ROTATE', 'DRIVE', 'ALIGN', 'DONE', 'GAVE_UP')
+
+# /autodrive_status state enum (goals7 §2.2). Coarser than phase: brain
+# (goals8) doesn't care about ROTATE/DRIVE/ALIGN internal distinctions.
+S_IDLE, S_DRIVING, S_BLOCKED, S_DONE, S_GAVE_UP = 0, 1, 2, 3, 4
 
 
 def wrap(a: float) -> float:
@@ -120,13 +128,17 @@ class AutoDriveNode(Node):
         self.fwd_clear = True
         self.rev_clear = True
 
-        # Path-blocked state. blocked_since records the first /odom tick
-        # where the active-direction corridor gate suppressed a non-zero
-        # vx_des. /path_blocked = True iff the block has persisted
-        # continuously > AUTODRIVE_CONFIG.corridor.stuck_debounce_s (multi-cycle debounce avoids
-        # spurious replans on momentary lidar noise).
+        # Corridor-block state. blocked_since records the first /odom tick
+        # where the active-dir corridor gate suppressed non-zero vx_des.
+        # path_blocked = True iff the block has persisted continuously
+        # > stuck_debounce_s. Drives S_BLOCKED in /autodrive_status.
         self.blocked_since: Time | None = None
         self.path_blocked: bool = False
+
+        # /autodrive_status path-id counter. Increments on every /path arrival
+        # (incl. empty give-up cmds). Planner gates BLOCKED-trigger on this
+        # matching its own _pub_path_id to dodge stale-block race (goals7 §2.2).
+        self.local_path_id: int = 0
 
         # Callback groups: fast for /odom & /goal_pose; slow for /scan.
         # /scan can be a few hundred pts; keep it off the 50Hz control thread.
@@ -140,7 +152,11 @@ class AutoDriveNode(Node):
         self.pubcmd    = self.create_publisher(Twist,       'cmd_vel', 10)
         self.pubmarker = self.create_publisher(MarkerArray, 'autodrive/corridor_marker', 1)
         self.pub_goal_marker = self.create_publisher(Marker, 'autodrive/goal_marker', 1)
-        self.pub_blocked = self.create_publisher(Bool,      'path_blocked', 1)
+        # [state_code, path_id] -- packed via Int32MultiArray (no custom-msg
+        # infra). Pubbed on every cb_odom tick + on cb_path (state change).
+        # S_BLOCKED conveys the corridor-block info (no separate /path_blocked).
+        self.pub_status  = self.create_publisher(
+            Int32MultiArray, 'autodrive_status', 10)
 
         self.subodom = self.create_subscription(
             Odometry, 'odom', self.cb_odom, 10,
@@ -243,6 +259,12 @@ class AutoDriveNode(Node):
 
     def compute_cmd_vel(self) -> tuple[float, float]:
         """Pick (vx, wz) from (pose, goal). Zero if no goal."""
+        # DONE/GAVE_UP are terminal -- hold zero until next /path. Without
+        # this, odom drift past d_close_m flips phase back to DRIVE
+        # spontaneously (goals7 §1: "never freeze" / steady status reporting).
+        if self.phase in (DONE, GAVE_UP):
+            return (0.0, 0.0)
+
         if (AUTODRIVE_CONFIG.driving_strategy == 'trajopt'
                 and not self.qp_infeasible):
             return self._compute_cmd_trajopt()
@@ -324,9 +346,9 @@ class AutoDriveNode(Node):
         cmd.angular.z = wz
         self.pubcmd.publish(cmd)
 
-        # /path_blocked = True iff gate has been suppressing a non-zero
-        # vx_des continuously > stuck_debounce_s. Planner subscribes and
-        # owns the replan trigger.
+        # path_blocked = True iff the corridor gate has been suppressing a
+        # non-zero vx_des continuously > stuck_debounce_s. Reported as
+        # S_BLOCKED via /autodrive_status; planner owns the replan trigger.
         now = self.get_clock().now()
         if gate_blocked and abs(self.vx_des) > 0.0:
             if self.blocked_since is None:
@@ -339,9 +361,28 @@ class AutoDriveNode(Node):
 
         if new_blocked != self.path_blocked:
             self.get_logger().warn(
-                f"[path_blocked] {self.path_blocked} -> {new_blocked}")
+                f"[blocked] {self.path_blocked} -> {new_blocked}")
             self.path_blocked = new_blocked
-        self.pub_blocked.publish(Bool(data=self.path_blocked))
+        self._publish_status()
+
+    def _publish_status(self) -> None:
+        """Pub /autodrive_status = [state_code, local_path_id].
+
+        State derived from phase + path_blocked + goal. DONE/GAVE_UP are
+        latched in compute_cmd_vel so they don't oscillate.
+        """
+        if self.phase == DONE:
+            state = S_DONE
+        elif self.phase == GAVE_UP:
+            state = S_GAVE_UP
+        elif self.path_blocked:
+            state = S_BLOCKED
+        elif self.goal is None:
+            state = S_IDLE
+        else:
+            state = S_DRIVING
+        self.pub_status.publish(
+            Int32MultiArray(data=[int(state), int(self.local_path_id)]))
 
     def cb_goal(self, msg: PoseStamped) -> None:
         """/goal_pose cb: stash goal (converted to odom frame via TF)."""
@@ -419,9 +460,21 @@ class AutoDriveNode(Node):
         self._set_phase(DONE)
 
     def cb_path(self, msg: Path) -> None:
-        """Load /path waypts (kept in src frame; lazy convert on pop)."""
+        """Load /path waypts (kept in src frame; lazy convert on pop).
+
+        Empty path = planner give-up: clear, halt, GAVE_UP phase (terminal
+        until next non-empty /path). Increments local_path_id on any /path
+        msg so /autodrive_status acks the planner's latest publish.
+        """
+        self.local_path_id += 1
         if not msg.poses:
-            self.get_logger().warn("Received empty path -- ignoring")
+            self.get_logger().warn(
+                f"Empty /path received -- halting; GAVE_UP "
+                f"(path_id={self.local_path_id})")
+            self.path.clear()
+            self.goal = None
+            self._set_phase(GAVE_UP)
+            self._publish_status()
             return
 
         frame = msg.header.frame_id or 'map'
@@ -430,13 +483,20 @@ class AutoDriveNode(Node):
         for pose_stamped in msg.poses:
             self.path.append(PlanarTransform.fromPose(pose_stamped.pose))
 
+        # Release DONE/GAVE_UP latch (terminal states block compute_cmd_vel).
+        # _pop_path below sets the goal; next cb_odom picks up DRIVE/ROTATE.
+        if self.phase in (DONE, GAVE_UP):
+            self._set_phase(IDLE)
+
         # Fresh path -> drop any in-progress fallback so trajopt gets first shot.
         self._exit_fallback("new path")
 
         self.get_logger().info(
-            f"Received path with {len(self.path)} waypoint(s) in '{frame}'"
+            f"Received path with {len(self.path)} waypoint(s) in '{frame}' "
+            f"(path_id={self.local_path_id})"
         )
         self._pop_path()
+        self._publish_status()
 
     def _check_collision_corridor(self, xL, yL, valid) -> bool:
         """Check if any points in the lidar scan are within the collision corridor."""
@@ -614,83 +674,40 @@ class AutoDriveNode(Node):
         """
         stop_dist = AUTODRIVE_CONFIG.corridor.stop_dist_m
         halfwidth = AUTODRIVE_CONFIG.corridor.halfwidth_m
-        arr = MarkerArray()
+
+        def _tint(clear: bool, alpha: float) -> tuple:
+            return (0.0, 1.0, 0.0, alpha) if clear else (1.0, 0.0, 0.0, alpha)
+
+        mc = MarkersCreator(self)
         if AUTODRIVE_CONFIG.corridor.corridor_shape == CorridorShape.ELLIPSE:
-            # For an elliptical corridor, publish a single ellipse marker instead of separate fwd/rev rectangles
-            m = Marker()
-            m.header = hdr
-            m.ns = 'autodrive'
-            m.id = 2
-            m.type   = Marker.CYLINDER
-            m.action = Marker.ADD
-            m.pose.position.x    = 0.0
-            m.pose.orientation.w = 1.0
-            m.scale.x = 2.0 * stop_dist  # Diameter in x direction
-            m.scale.y = 2.0 * halfwidth   # Diameter in y direction
-            m.scale.z = 0.01              # Thin marker in z direction
-            clear = self.fwd_clear and self.rev_clear  # Both directions must be clear for the ellipse to be green
-            m.color.r = 0.0 if clear else 1.0
-            m.color.g = 1.0 if clear else 0.0
-            m.color.b = 0.0
-            m.color.a = 0.3
-            arr.markers.append(m)
+            # Single ellipse (both dirs must be clear -> green).
+            clear = self.fwd_clear and self.rev_clear
+            mc.add_cylinder(
+                0.0, 0.0, ns='autodrive', id=2,
+                frame_id=hdr.frame_id, stamp=hdr.stamp,
+                size=(2.0 * stop_dist, 2.0 * halfwidth, 0.01),
+                color=_tint(clear, TRANSLUCENT))
         for mid, cx, clear in (
             (0,  0.5 * stop_dist, self.fwd_clear),
             (1, -0.5 * stop_dist, self.rev_clear),
         ):
-            m = Marker()
-            m.header = hdr
-            m.ns = 'autodrive'
-            m.id = mid
-            m.type   = Marker.CUBE
-            m.action = Marker.ADD
-            m.pose.position.x    = cx
-            m.pose.orientation.w = 1.0
-            m.scale.x = stop_dist
-            m.scale.y = 2.0 * halfwidth
-            m.scale.z = 0.01
-            m.color.r = 0.0 if clear else 1.0
-            m.color.g = 1.0 if clear else 0.0
-            m.color.b = 0.0
-            m.color.a = 0.3
-            arr.markers.append(m)
-        self.pubmarker.publish(arr)
+            mc.add_cube(
+                cx, 0.0, ns='autodrive', id=mid,
+                frame_id=hdr.frame_id, stamp=hdr.stamp,
+                size=(stop_dist, 2.0 * halfwidth, 0.01),
+                color=_tint(clear, TRANSLUCENT))
+        mc.publish(self.pubmarker)
 
     def _publish_goal_marker(self) -> None:
         """Pub current goal as a green ARROW in odom frame."""
         if self.goal is None:
             return
-
-        m = Marker()
-        m.header.frame_id = 'odom'
-        m.header.stamp = self.get_clock().now().to_msg()
-        m.ns = 'autodrive_goal'
-        m.id = 0
-        m.type = Marker.ARROW
-        m.action = Marker.ADD
-        m.frame_locked = True
-
-        m.pose.position.x = self.goal.x()
-        m.pose.position.y = self.goal.y()
-        m.pose.position.z = 0.0
-
-        # 2D yaw -> 3D quat
-        theta = self.goal.theta()
-        m.pose.orientation.x = 0.0
-        m.pose.orientation.y = 0.0
-        m.pose.orientation.z = np.sin(theta / 2.0)
-        m.pose.orientation.w = np.cos(theta / 2.0)
-
-        # shaft len, shaft dia, head dia [m]
-        m.scale.x = 0.3
-        m.scale.y = 0.05
-        m.scale.z = 0.05
-
-        m.color.r = 0.0
-        m.color.g = 1.0
-        m.color.b = 0.0
-        m.color.a = 0.8
-
+        mc = MarkersCreator(self)
+        m = mc.add_arrow(
+            self.goal.x(), self.goal.y(), self.goal.theta(),
+            ns='autodrive_goal', id=0, frame_id='odom',
+            shaft_len=0.3, shaft_dia=0.05, head_dia=0.05,
+            color=(0.0, 1.0, 0.0, 0.8), frame_locked=True)
         self.pub_goal_marker.publish(m)
 
 

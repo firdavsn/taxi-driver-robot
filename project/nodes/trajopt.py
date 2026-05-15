@@ -34,6 +34,7 @@ from shared169.planartransform import PlanarTransform
 from project.lowlevel.world import OccupancyGridWorld
 from src.project.project.lowlevel.trajopt_solver import robot_kinematics, solve_sqp
 from project.config import TRAJOPT_CONFIG, AUTODRIVE_CONFIG, PLANNER_CONFIG
+from project.nodes.util     import MarkersCreator, YELLOW
 
 
 def _wrap(a: float) -> float:
@@ -198,8 +199,17 @@ class TrajoptNode(Node):
         self.w_cur = msg.twist.twist.angular.z
 
     def cb_path(self, msg: Path) -> None:
-        """Load global path waypoints (map frame from planner_node)."""
+        """Load global path waypoints (map frame from planner_node).
+
+        Empty path = planner give-up (goals7 §5): clear waypts + warm-start
+        so MPC stops publishing trajectories.
+        """
         if not msg.poses:
+            self.get_logger().warn(
+                "Empty /path -- clearing waypoints, halting trajopt")
+            self.waypoints.clear()
+            self.x_nom = None
+            self.u_nom = None
             return
         self.waypoints.clear()
         self.x_nom = None   # invalidate warm start for fresh path
@@ -335,74 +345,25 @@ class TrajoptNode(Node):
         self.pub_controls.publish(ctrl_msg)
 
     def _publish_markers(self, x_opt: np.ndarray, t_gen) -> None:
-        """Publish three marker types on /trajopt/markers for RViz debugging:
-        1. LINE_STRIP (green)   -- spatial path of optimized states
-        2. SPHERE_LIST (blue)   -- state positions
-        3. ARROW per state (yellow) -- heading at each state
+        """Pub 3 marker layers on /trajopt/markers for RVIZ debug:
+        LINE_STRIP (green) traj, SPHERE_LIST (blue) states, ARROW (yellow) hdg.
         """
-        stamp    = t_gen.to_msg()
-        frame_id = 'map'
-        markers  = []
-        N = TRAJOPT_CONFIG.trajopt.horizon_n
+        stamp = t_gen.to_msg()
+        N     = TRAJOPT_CONFIG.trajopt.horizon_n
+        pts   = [(float(x_opt[k, 0]), float(x_opt[k, 1])) for k in range(N + 1)]
 
-        pts = [Point(x=float(x_opt[k, 0]),
-                     y=float(x_opt[k, 1]),
-                     z=0.0)
-               for k in range(N + 1)]
-
-        # 1. LINE_STRIP
-        line = Marker()
-        line.header.stamp    = stamp
-        line.header.frame_id = frame_id
-        line.ns     = 'trajopt'
-        line.id     = 0
-        line.type   = Marker.LINE_STRIP
-        line.action = Marker.ADD
-        line.scale  = Vector3(x=0.025, y=0.0, z=0.0)
-        line.color.r = 0.0; line.color.g = 1.0
-        line.color.b = 0.0; line.color.a = 0.9
-        line.points  = pts
-        markers.append(line)
-
-        # 2. SPHERE_LIST
-        spheres = Marker()
-        spheres.header.stamp    = stamp
-        spheres.header.frame_id = frame_id
-        spheres.ns     = 'trajopt'
-        spheres.id     = 1
-        spheres.type   = Marker.SPHERE_LIST
-        spheres.action = Marker.ADD
-        spheres.scale  = Vector3(x=0.04, y=0.04, z=0.04)
-        spheres.color.r = 0.0; spheres.color.g = 0.4
-        spheres.color.b = 1.0; spheres.color.a = 0.8
-        spheres.points  = pts
-        markers.append(spheres)
-
-        # 3. ARROW per state (heading)
+        mc = MarkersCreator(self)
+        mc.add_line_strip(pts, ns='trajopt', id=0, stamp=stamp,
+                          color=(0.0, 1.0, 0.0, 0.9), width=0.025)
+        mc.add_sphere_list(pts, ns='trajopt', id=1, stamp=stamp,
+                           color=(0.0, 0.4, 1.0, 0.8), radius=0.02)
         for k in range(N + 1):
-            px, py, th = (float(x_opt[k, 0]),
-                          float(x_opt[k, 1]),
-                          float(x_opt[k, 2]))
-            arr = Marker()
-            arr.header.stamp    = stamp
-            arr.header.frame_id = frame_id
-            arr.ns     = 'trajopt_heading'
-            arr.id     = k
-            arr.type   = Marker.ARROW
-            arr.action = Marker.ADD
-            arr.pose.position.x = px
-            arr.pose.position.y = py
-            arr.pose.position.z = 0.0
-            arr.pose.orientation = Quaternion(
-                x=0.0, y=0.0,
-                z=float(sin(0.5 * th)),
-                w=float(cos(0.5 * th)))
-            arr.scale = Vector3(x=0.08, y=0.015, z=0.015)
-            arr.color.r = 1.0; arr.color.g = 0.9
-            arr.color.b = 0.0; arr.color.a = 0.7
-            markers.append(arr)
-
-        self.pub_markers.publish(MarkerArray(markers=markers))
+            mc.add_arrow(float(x_opt[k, 0]), float(x_opt[k, 1]),
+                         float(x_opt[k, 2]),
+                         ns='trajopt_heading', id=k, stamp=stamp,
+                         shaft_len=0.08, shaft_dia=0.015, head_dia=0.015,
+                         color=(*YELLOW[:3], 0.7))
+        mc.publish(self.pub_markers)
 
     # -----------------------------------------------------------------------
     # Helpers

@@ -49,6 +49,10 @@ class PlannerConfig:
     escape_when_stuck:         bool  = True
     escape_safety_dist_m:      float = 0.25  # EDT thresh [m]
     postprocess:         bool  = True        # greedy-shortcut path
+    # Uniform arc-length resample after shortcut. Gives autodrive/trajopt
+    # consistent waypt spacing on the long straight segments shortcut leaves
+    # behind. 0 or negative => disabled.
+    resample_spacing_m:  float = 0.30        # uniform waypt spacing [m]
     seed: int | None = None
 
 
@@ -197,6 +201,8 @@ class Planner:
         path = self.plan_prm(start, goal)
         if path and self.cfg.postprocess:
             path = self._shortcut(path)
+        if path and self.cfg.resample_spacing_m > 0.0:
+            path = self._resample_uniform(path, self.cfg.resample_spacing_m)
         if path and true_start is not None:
             path = [true_start, *path]
         return path
@@ -261,6 +267,28 @@ class Planner:
             out.append(path[j])
             i = j
         return out
+
+    def _resample_uniform(self, path: list[Node],
+                          spacing_m: float) -> list[Node]:
+        """Resample piecewise-linear path at ~spacing_m arc-length intervals.
+
+        Theta set to 0; planner_node._fix_orientations rewrites it from
+        bearing-to-next post-pub. Short paths (total < spacing) returned as-is.
+        """
+        if len(path) < 2 or spacing_m <= 0.0:
+            return path
+        xs = np.fromiter((p.x for p in path), dtype=np.float64, count=len(path))
+        ys = np.fromiter((p.y for p in path), dtype=np.float64, count=len(path))
+        seg = np.hypot(np.diff(xs), np.diff(ys))
+        cum = np.concatenate(([0.0], np.cumsum(seg)))
+        total = float(cum[-1])
+        if total < spacing_m:
+            return path
+        n = max(2, int(round(total / spacing_m)) + 1)
+        s_new = np.linspace(0.0, total, n)
+        x_new = np.interp(s_new, cum, xs)
+        y_new = np.interp(s_new, cum, ys)
+        return [Node(float(x), float(y), 0.0) for x, y in zip(x_new, y_new)]
 
     def _sample_free(self, max_tries: int = 1000) -> Node | None:
         """Uniform free-space sample; None if rejection budget hits."""

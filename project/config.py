@@ -79,7 +79,10 @@ class ObstacleMapConfig:
     logodds_hit:        float = 0.85    # per-beam increment
     logodds_decay:      float = 0.10    # per-beam decay
     logodds_threshold:  float = 1.70    # mark-blocked thresh
-    wall_margin_m:      float = 0.0    # min EDT dist from static wall
+    # Rejects lidar hits sitting on static walls (localization noise) before
+    # log-odds accumulation. 1 cell @ 0.05 m/cell map; raise if static map
+    # is noisier than the lidar.
+    wall_margin_m:      float = 0.05    # min EDT dist from static wall
     scan_max_range_m:   float = 1.5     # max lidar range
     pub_hz:             float = 1.0     # /obstacle_map pub rate
 
@@ -123,13 +126,14 @@ class CorridorShape(Enum):
     RECTANGLE = 'rectangle'
     ELLIPSE = 'ellipse'
 
+
 @dataclass
 class AutoDriveCorridorConfig:
     """Lidar corridor (lidar frame) used by autodrive for detecting collisions."""
     corridor_shape:   CorridorShape = CorridorShape.ELLIPSE
     halfwidth_m:      float = 0.15      # bot halfwidth + margin
     stop_dist_m:      float = 0.4      # stop margin ahead of bot
-    stuck_debounce_s: float = 1.5       # corridor-suppress dwell -> /path_blocked
+    stuck_debounce_s: float = 1.5       # corridor-suppress dwell -> S_BLOCKED
 
 
 # =============================================================================
@@ -293,12 +297,22 @@ class PlannerNodeConfig:
         escape_when_stuck    = True,
         escape_safety_dist_m = 0.2,
         postprocess          = True,
+        resample_spacing_m   = 0.30,
         seed                 = None,
     ))
-    # Master toggle for replan + dyn obstacle accum. False => /path_blocked
-    # still pubbed (diagnostic) but planner_node ignores it; obstacle map
-    # stays static-only.
+    # Master toggle for replan + dyn obstacle accum. False => autodrive
+    # still reports S_BLOCKED via /autodrive_status, but planner_node
+    # ignores the trigger; obstacle map stays static-only.
     allow_replan: bool = True
+    # After K consecutive (commit -> plan -> clear -> plan) failures, planner
+    # gives up: pubs empty Path, clears last_goal_msg, returns to IDLE.
+    replan_max_attempts: int   = 3
+    # Other-robot detection in dyn obstacle map. Our lidar only hits the
+    # other bot's lidar tower (small cylinder); body chassis is invisible.
+    # augment_robot_detections finds tower-shaped clusters + inflates to
+    # body radius. See lowlevel/robot_detect.py + scripts/tune_robot_detect.py.
+    robot_tower_radius_m: float = 0.035   # other bot's lidar tower radius
+    robot_body_radius_m:  float = 0.20    # inflate-to-this on detection
 
 
 @dataclass
