@@ -34,7 +34,7 @@ from shared169.planartransform import PlanarTransform
 from project.lowlevel.world import OccupancyGridWorld
 from project.lowlevel.trajopt_solver import robot_kinematics, solve_sqp
 from project.config import TRAJOPT_CONFIG, AUTODRIVE_CONFIG, PLANNER_CONFIG
-from project.nodes.util     import MarkersCreator, YELLOW
+from project.nodes.util     import MarkersCreator, YELLOW, ORANGE, RED
 
 
 def _wrap(a: float) -> float:
@@ -183,6 +183,8 @@ class TrajoptNode(Node):
             MarkerArray,        'trajopt/markers',        1)
         self.pub_qp_infeasible = self.create_publisher(
             Bool,               'trajopt/qp_infeasible',  1)
+        self.pub_ref_markers = self.create_publisher(
+            MarkerArray,        'trajopt/ref_markers',    1)
 
         # Subscriptions
         # /obstacle_map = static | dyn so MPC sees dyn obstacles too;
@@ -318,6 +320,9 @@ class TrajoptNode(Node):
         x_refs, u_refs = _dummy_rollout(
             x_init, wp_list, tcfg.horizon_n, tcfg.dt_s, v_max, wz_max)
 
+        # 3b. Publish reference trajectory markers for debugging
+        t_gen_ref = self.get_clock().now()
+
         # 4. Warm start: shift previous solution forward one step if available.
         # On first solve (or after invalidate), seed x_nom from arc-length
         # interp of path waypts -- corridor-centered by construction, so
@@ -356,6 +361,7 @@ class TrajoptNode(Node):
             if x_opt is None or u_opt is None:
                 self.get_logger().warn("QP infeasible -- publishing qp_infeasible flag")
                 self.pub_qp_infeasible.publish(Bool(data=True))
+                self._publish_ref_markers(x_refs, t_gen_ref, infeasible=True)
                 return
         except Exception as ex:
             self.get_logger().error(f"SQP solve error: {ex}")
@@ -368,6 +374,7 @@ class TrajoptNode(Node):
 
         self.pub_qp_infeasible.publish(Bool(data=False))
         t_gen = self.get_clock().now()
+        self._publish_ref_markers(x_refs, t_gen_ref, infeasible=False)
         self._publish_trajectory(x_opt, u_opt, t_gen)
         self._publish_markers(x_opt, t_gen)
 
@@ -426,6 +433,21 @@ class TrajoptNode(Node):
                          shaft_len=0.08, shaft_dia=0.015, head_dia=0.015,
                          color=(*YELLOW[:3], 0.7))
         mc.publish(self.pub_markers)
+
+    def _publish_ref_markers(self, x_refs: np.ndarray, t_gen, *, infeasible: bool = False) -> None:
+        """Pub reference trajectory on /trajopt/ref_markers for RVIZ debug.
+        Orange normally; red when the QP is infeasible."""
+        stamp = t_gen.to_msg()
+        N     = TRAJOPT_CONFIG.trajopt.horizon_n
+        pts   = [(float(x_refs[k, 0]), float(x_refs[k, 1])) for k in range(N + 1)]
+        base_color = RED if infeasible else ORANGE
+
+        mc = MarkersCreator(self)
+        mc.add_line_strip(pts, ns='ref', id=0, stamp=stamp,
+                          color=(*base_color[:3], 0.8), width=0.025)
+        mc.add_sphere_list(pts, ns='ref', id=1, stamp=stamp,
+                           color=(*base_color[:3], 0.7), radius=0.02)
+        mc.publish(self.pub_ref_markers)
 
     # -----------------------------------------------------------------------
     # Helpers
