@@ -298,6 +298,9 @@ class PlannerNodeConfig:
         escape_safety_dist_m = 0.2,
         postprocess          = True,
         resample_spacing_m   = 0.30,
+        # Sampler: 'uniform' (default) or 'medial_axis' (EDT-ridge biased).
+        sampler_kind         = 'uniform',
+        sampler_noise_m      = 0.10,
         seed                 = None,
     ))
     # Master toggle for replan + dyn obstacle accum. False => autodrive
@@ -307,12 +310,6 @@ class PlannerNodeConfig:
     # After K consecutive (commit -> plan -> clear -> plan) failures, planner
     # gives up: pubs empty Path, clears last_goal_msg, returns to IDLE.
     replan_max_attempts: int   = 3
-    # Other-robot detection in dyn obstacle map. Our lidar only hits the
-    # other bot's lidar tower (small cylinder); body chassis is invisible.
-    # augment_robot_detections finds tower-shaped clusters + inflates to
-    # body radius. See lowlevel/robot_detect.py + scripts/tune_robot_detect.py.
-    robot_tower_radius_m: float = 0.035   # other bot's lidar tower radius
-    robot_body_radius_m:  float = 0.20    # inflate-to-this on detection
 
 
 @dataclass
@@ -325,6 +322,26 @@ class TrajoptNodeConfig:
     wz_max_auto: float = 2.5
     t_drive_s:   float = 2.0
     clearance_m: float = 0.15 + 0.05    # = planner clearance
+
+
+@dataclass
+class DetectorNodeConfig:
+    """Detector node. Scan -> /robot_detections; future: camera -> ArUco.
+
+    Our lidar only hits the other bot's small lidar tower (~3.5 cm cyl);
+    body chassis is invisible. Detector projects scan -> bot-centered
+    mask + runs lowlevel/robot_detect; consumers inflate detections to
+    body_radius_m. Rolling-window debounce stabilizes across scan jitter.
+    """
+    # Bot-centered scratch mask for detection.
+    mask_half_extent_m:   float = 2.5     # +/- m around bot
+    mask_res_m:           float = 0.05    # cell size [m]
+    # Robot lidar-tower geom.
+    robot_tower_radius_m: float = 0.035
+    robot_body_radius_m:  float = 0.20    # inflate-to-this for consumers
+    # Rolling window debounce.
+    detection_ttl_s:      float = 1.0     # drop dets older than this [s]
+    nms_merge_dist_m:     float = 0.10    # fresh dets w/in this refresh existing
 
 
 # =============================================================================
@@ -342,5 +359,6 @@ AUTODRIVE_CONFIG          = AutoDriveNodeConfig()
 LOCALIZE_CONFIG           = LocalizeNodeConfig()
 PLANNER_CONFIG            = PlannerNodeConfig()
 TRAJOPT_CONFIG            = TrajoptNodeConfig()
+DETECTOR_CONFIG           = DetectorNodeConfig()
 # Cross-cutting MapConfig alias (launch files use this).
 MAP_CONFIG                = LOCALIZE_CONFIG.map

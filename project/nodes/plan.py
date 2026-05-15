@@ -42,7 +42,7 @@ from shared169.planartransform    import PlanarTransform
 
 from project.lowlevel.planner     import Node as PNode, Planner
 from project.lowlevel.world       import OccupancyGridWorld
-from project.config import PLANNER_CONFIG
+from project.config import PLANNER_CONFIG, DETECTOR_CONFIG
 from project.nodes.util           import MarkersCreator, BLUE, GREEN
 
 
@@ -258,8 +258,8 @@ class PlannerNode(RclpyNode):
             # Inflate other-robot lidar towers to chassis radius (otherwise
             # PRM routes through their body since only the tower is seen).
             aug = self.world.augment_robot_detections(
-                PLANNER_CONFIG.robot_tower_radius_m,
-                PLANNER_CONFIG.robot_body_radius_m)
+                DETECTOR_CONFIG.robot_tower_radius_m,
+                DETECTOR_CONFIG.robot_body_radius_m)
             self.get_logger().info(
                 f"[replan] attempt {self._replan_attempts}/"
                 f"{PLANNER_CONFIG.replan_max_attempts}: "

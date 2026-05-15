@@ -6,6 +6,11 @@ feeds World + PlannerConfig.
 
 State: (x, y, theta) [m, m, rad]. Bot circular; world inflates by
 clearance radius.
+
+Sampler is pluggable (see Sampler protocol below):
+  - UniformSampler:     rejection-sample uniformly over bounds.
+  - MedialAxisSampler:  bias to EDT-ridge (Voronoi-optimal skeleton)
+                        w/ configurable gaussian jitter.
 """
 from __future__ import annotations
 
@@ -13,7 +18,7 @@ import random
 from dataclasses import dataclass
 from heapq import heappush, heappop
 from math import pi, hypot, inf, ceil, exp, atan2
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
 from scipy.spatial import KDTree
@@ -25,7 +30,33 @@ class World(Protocol):
     """Duck-typed obstacle world. See world.OccupancyGridWorld."""
     def is_free(self, x: float, y: float) -> bool: ...
     def bounds(self) -> tuple[float, float, float, float]: ...
-    # Optional fast-paths: is_free_batch(xs, ys), dist_at_batch(xs, ys).
+    # Optional fast-paths: is_free_batch(xs, ys), dist_at_batch(xs, ys),
+    # version(). MedialAxisSampler additionally requires grid attrs
+    # (.dist, .res, .ox, .oy, .clearance_m) -- see OccupancyGridWorld.
+
+
+# ---- Geometric pose ------------------------------------------------------
+
+def wrap(a: float) -> float:
+    """Wrap angle to (-pi, pi]."""
+    return a - 2 * pi * round(a / (2 * pi))
+
+
+class Node:
+    """Geometric pose (x, y, theta). No search state."""
+    __slots__ = ("x", "y", "theta")
+
+    def __init__(self, x: float, y: float, theta: float) -> None:
+        self.x = float(x)
+        self.y = float(y)
+        self.theta = wrap(float(theta))
+
+    def distance(self, other: "Node") -> float:
+        """Euclidean (x, y) distance [m]."""
+        return hypot(self.x - other.x, self.y - other.y)
+
+    def __repr__(self) -> str:
+        return f"<N x={self.x:.2f} y={self.y:.2f} th={self.theta:+.2f}>"
 
 
 # ---- Config --------------------------------------------------------------
@@ -33,7 +64,7 @@ class World(Protocol):
 @dataclass
 class PlannerConfig:
     """Lazy-PRM knobs. project.config builds one of these."""
-    # PRM
+    # PRM topology
     prm_n_samples:       int   = 300
     prm_k_neighbors:     int   = 15
     connect_step:        float = 0.05        # local-planner substep [m]
@@ -53,37 +84,119 @@ class PlannerConfig:
     # consistent waypt spacing on the long straight segments shortcut leaves
     # behind. 0 or negative => disabled.
     resample_spacing_m:  float = 0.30        # uniform waypt spacing [m]
+    # Sampling strategy: 'uniform' (rejection sample bounds) or 'medial_axis'
+    # (bias to Voronoi-optimal skeleton w/ gaussian jitter; weighted by EDT).
+    sampler_kind:        str   = 'uniform'
+    sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
+    sampler_bias_exponent: float = 2.0       # medial_axis: weight exponent on EDT
     seed: int | None = None
 
 
-# ---- Node ----------------------------------------------------------------
+# ---- Sampler abstraction -------------------------------------------------
 
-def wrap(a: float) -> float:
-    """Wrap angle to (-pi, pi]."""
-    return a - 2 * pi * round(a / (2 * pi))
+class Sampler(Protocol):
+    """Free-space sample source for PRM topology build."""
+    def sample_n(self, n: int) -> list[Node]: ...
 
 
-class Node:
-    """Search-tree + planner state; (x, y, theta) is the public state."""
-    __slots__ = ("x", "y", "theta",
-                 "parent", "cost", "togo", "seen", "done")
+class UniformSampler:
+    """Uniform rejection sampling over world bounds."""
 
-    def __init__(self, x: float, y: float, theta: float) -> None:
-        self.x = float(x)
-        self.y = float(y)
-        self.theta = wrap(float(theta))
-        self.parent: Node | None = None
-        self.cost: float = 0.0
-        self.togo: float = inf
-        self.seen: bool = False
-        self.done: bool = False
+    def __init__(self, world: World, rng: random.Random,
+                 max_tries_per_sample: int = 50) -> None:
+        self.world = world
+        self.rng = rng
+        self.max_tries = int(max_tries_per_sample)
 
-    def distance(self, other: "Node") -> float:
-        """Euclidean dist in (x, y) [m]."""
-        return hypot(self.x - other.x, self.y - other.y)
+    def sample_n(self, n: int) -> list[Node]:
+        xmin, xmax, ymin, ymax = self.world.bounds()
+        is_free = self.world.is_free
+        rng = self.rng
+        out: list[Node] = []
+        for _ in range(n):
+            for _ in range(self.max_tries):
+                x = rng.uniform(xmin, xmax)
+                y = rng.uniform(ymin, ymax)
+                if is_free(x, y):
+                    out.append(Node(x, y, rng.uniform(-pi, pi)))
+                    break
+        return out
 
-    def __repr__(self) -> str:
-        return f"<N x={self.x:.2f} y={self.y:.2f} th={self.theta:+.2f}>"
+
+class MedialAxisSampler:
+    """Bias samples to Voronoi-optimal (high EDT) free space + gaussian jitter.
+
+    Pick base cells w/ prob proportional to (EDT - clearance)^bias_exponent
+    (>=0 outside free region); larger exponent -> sharper bias to medial
+    axis / corridor center. Then jitter by N(0, noise_m^2) and reject if
+    landed in obstacle. Bulk-vectorized (one rng draw + one batch is_free).
+
+    Requires grid world w/ .dist (EDT [m]), .res, .ox, .oy, .clearance_m.
+    """
+
+    def __init__(self, world: Any, rng: np.random.Generator,
+                 noise_m: float = 0.10, bias_exponent: float = 2.0,
+                 max_tries_per_sample: int = 20) -> None:
+        self.world = world
+        self.rng = rng
+        self.noise_m = float(noise_m)
+        self.budget_mult = int(max_tries_per_sample)
+        H, W = world.dist.shape
+        self._H, self._W = int(H), int(W)
+        self._res = float(world.res)
+        self._ox = float(world.ox)
+        self._oy = float(world.oy)
+        # Weighted distribution over cells: ~(EDT - clearance)^exponent.
+        # Zero outside free region; renorm to a probability mass.
+        margin = np.maximum(world.dist - world.clearance_m,
+                            np.float32(0.0))
+        weights = (margin.astype(np.float64) ** float(bias_exponent)).ravel()
+        total = weights.sum()
+        self._probs: np.ndarray | None = (
+            weights / total) if total > 0.0 else None
+
+    def sample_n(self, n: int) -> list[Node]:
+        if self._probs is None or n <= 0:
+            return []
+        rng = self.rng
+        budget = max(n * self.budget_mult, n + 1)
+        # Pick `budget` base cells in one weighted draw; add gaussian jitter;
+        # keep the first n free landings.
+        flat = rng.choice(self._probs.size, size=budget, p=self._probs)
+        vs = (flat // self._W).astype(np.float64)
+        us = (flat %  self._W).astype(np.float64)
+        xs = (us + 0.5) * self._res + self._ox + rng.normal(
+            scale=self.noise_m, size=budget)
+        ys = (vs + 0.5) * self._res + self._oy + rng.normal(
+            scale=self.noise_m, size=budget)
+
+        is_free_batch = getattr(self.world, 'is_free_batch', None)
+        if is_free_batch is not None:
+            free_mask = is_free_batch(xs, ys)
+        else:
+            free_mask = np.fromiter(
+                (self.world.is_free(float(x), float(y))
+                 for x, y in zip(xs, ys)),
+                dtype=bool, count=budget)
+        keep = np.where(free_mask)[0][:n]
+        thetas = rng.uniform(-pi, pi, size=keep.size)
+        return [Node(float(xs[i]), float(ys[i]), float(thetas[k]))
+                for k, i in enumerate(keep)]
+
+
+def _make_sampler(cfg: PlannerConfig, world: World,
+                  py_rng: random.Random, np_rng: np.random.Generator
+                  ) -> Sampler:
+    """Build sampler from cfg.sampler_kind."""
+    kind = cfg.sampler_kind
+    if kind == 'uniform':
+        return UniformSampler(world, py_rng)
+    if kind == 'medial_axis':
+        return MedialAxisSampler(world, np_rng,
+                                 noise_m=cfg.sampler_noise_m,
+                                 bias_exponent=cfg.sampler_bias_exponent)
+    raise ValueError(f"unknown sampler_kind {kind!r}; "
+                     f"pick from ('uniform', 'medial_axis')")
 
 
 # ---- Planner -------------------------------------------------------------
@@ -93,42 +206,42 @@ class Planner:
     ALGORITHMS = ("prm",)
 
     def __init__(self, world: World, logger: object,
-                 cfg: PlannerConfig | None = None) -> None:
-        """Logger duck-typed (.info/.warn) to keep lib rclpy-free."""
+                 cfg: PlannerConfig | None = None,
+                 sampler: Sampler | None = None) -> None:
+        """Logger duck-typed (.info/.warn) to keep lib rclpy-free.
+        Pass `sampler` to override cfg.sampler_kind.
+        """
         self.world = world
         self.logger = logger
         self.cfg = cfg or PlannerConfig()
-        self._rng = random.Random(self.cfg.seed)
-        self._npr = np.random.default_rng(self.cfg.seed)
+        self._py_rng = random.Random(self.cfg.seed)
+        self._np_rng = np.random.default_rng(self.cfg.seed)
         # Cache hot-path callables; skip self.world.* hops on every call.
         self._is_free_xy = world.is_free
         self._is_free_batch_fn = getattr(world, "is_free_batch", None)
         self._dist_batch_fn = getattr(world, "dist_at_batch", None)
+        self.sampler = sampler or _make_sampler(
+            self.cfg, world, self._py_rng, self._np_rng)
 
-        # Lazy PRM cache: topology (nodes + KDTree + adjacency keys) built
-        # once per world; edge validity filled lazily by A* expansion and
-        # stored sticky, tagged by world version. Version bump drops
-        # validities; topology unaffected.
+        # Lazy PRM cache: topology (nodes + KDTree + adjacency) built once
+        # per world; edge validity filled lazily by A* expansion + stored
+        # sticky-by-world-version. Version bump drops validities; topology
+        # unaffected.
         self._prm_world: World | None = None
         self._prm_world_version: int = 0
-        self._prm_node_objs: list[Node] | None = None
+        self._prm_nodes: list[Node] | None = None
         self._prm_kdtree: KDTree | None = None
         self._prm_adj: list[list[tuple[int, float]]] | None = None
-        # Per edge (i, j) w/ i<j: validity in {'unchecked', 'free', 'blocked'}.
-        self._prm_edge_state: dict[tuple[int, int], str] = {}
-        # Per edge (i, j) w/ i<j: cached cost-bias factor (>= 1.0); only
-        # populated for 'free' edges. Same lifecycle as edge_state.
-        self._prm_edge_factor: dict[tuple[int, int], float] = {}
+        # Free edges -> cost-bias factor (>=1.0). Blocked edges -> in set.
+        # Absent from both = unchecked. (i, j) keys w/ i < j.
+        self._edge_factor: dict[tuple[int, int], float] = {}
+        self._edge_blocked: set[tuple[int, int]] = set()
 
     # ---- Public dispatch -------------------------------------------------
 
     def plan(self, start: Node, goal: Node, algorithm: str = "prm"
              ) -> list[Node] | None:
         """Plan path start -> goal; waypoint list or None.
-
-        Args:    start, goal -- (x, y, theta) endpoints.
-                 algorithm   -- API-compat kwarg; only 'prm' is supported.
-        Returns: waypoint list incl. start + goal, or None if no path.
 
         Illegal start (inside inflation buffer) prepends an escape waypt
         per cfg.escape_when_stuck; goal stays strict.
@@ -137,58 +250,19 @@ class Planner:
             raise ValueError(f"unknown algorithm {algorithm!r}; "
                              f"pick from {self.ALGORITHMS}")
 
-        # Illegal start recovery: escape_when_stuck -> prepend escape waypt
-        # at EDT>=escape_safety_dist_m, keep true start in path. Else legacy
-        # snap: replace start w/ nearest free cell.
-        true_start: Node | None = None
-        if not self._is_free(start):
-            if self.cfg.escape_when_stuck:
-                min_dist = self.cfg.escape_safety_dist_m
-                radius = max(2.0 * self.cfg.clearance_m,
-                             min_dist + self.cfg.clearance_m)
-                safe_fn = getattr(self.world, 'nearest_safe', None)
-                escape = safe_fn(start.x, start.y, min_dist, radius) \
-                    if safe_fn is not None else None
-                if escape is None:
-                    self.logger.warn(
-                        f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED + "
-                        f"no cell w/ EDT>={min_dist:.2f}m within {radius:.2f}m; "
-                        f"abort")
-                    return None
-                ex, ey = escape
-                escape_node = Node(ex, ey, atan2(ey - start.y, ex - start.x))
-                self.logger.warn(
-                    f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED -> "
-                    f"inserting escape waypoint at ({ex:.2f}, {ey:.2f}), "
-                    f"EDT>={min_dist:.2f}m")
-                true_start = start
-                start = escape_node
-            else:
-                snap_fn = getattr(self.world, 'nearest_free', None)
-                snap = snap_fn(start.x, start.y, 2.0 * self.cfg.clearance_m) \
-                    if snap_fn is not None else None
-                if snap is None:
-                    self.logger.warn(
-                        f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED + "
-                        f"no free cell w/in {2.0 * self.cfg.clearance_m:.2f}m; "
-                        f"abort")
-                    return None
-                sx, sy = snap
-                self.logger.warn(
-                    f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED -> "
-                    f"snapped to ({sx:.2f}, {sy:.2f})")
-                start = Node(sx, sy, start.theta)
+        resolved = self._resolve_start(start)
+        if resolved is None:
+            return None
+        start, true_start = resolved
 
         if not self._is_free(goal):
             self.logger.warn(
                 f"Goal ({goal.x:.2f}, {goal.y:.2f}) OCCUPIED; abort")
             return None
 
-        if self._connects_line(start, goal):
+        if self._check_segment(start, goal)[0]:
             self.logger.info("Start + goal directly connect; straight path")
-            if true_start is not None:
-                return [true_start, start, goal]
-            return [start, goal]
+            return [true_start, start, goal] if true_start else [start, goal]
 
         self.logger.info(
             f"Start & Goal do not connect; planning 'prm' "
@@ -196,8 +270,8 @@ class Planner:
             f"-> ({goal.x:.2f},{goal.y:.2f},{goal.theta:+.2f})"
         )
         # Re-seed per call so seed=K gives deterministic plans.
-        self._rng = random.Random(self.cfg.seed)
-        self._npr = np.random.default_rng(self.cfg.seed)
+        self._py_rng = random.Random(self.cfg.seed)
+        self._np_rng = np.random.default_rng(self.cfg.seed)
         path = self.plan_prm(start, goal)
         if path and self.cfg.postprocess:
             path = self._shortcut(path)
@@ -207,27 +281,76 @@ class Planner:
             path = [true_start, *path]
         return path
 
-    # ---- Local planner / sampling ----------------------------------------
+    def _resolve_start(self, start: Node
+                       ) -> tuple[Node, Node | None] | None:
+        """Returns (effective_start, true_start_or_None) or None to abort.
+
+        If start is free: return (start, None). Otherwise consult cfg:
+          escape_when_stuck -> insert escape waypt (true_start kept).
+          else legacy snap   -> replace start w/ nearest free cell.
+        """
+        if self._is_free(start):
+            return start, None
+
+        cfg = self.cfg
+        if cfg.escape_when_stuck:
+            min_dist = cfg.escape_safety_dist_m
+            radius = max(2.0 * cfg.clearance_m, min_dist + cfg.clearance_m)
+            safe_fn = getattr(self.world, 'nearest_safe', None)
+            escape = (safe_fn(start.x, start.y, min_dist, radius)
+                      if safe_fn is not None else None)
+            if escape is None:
+                self.logger.warn(
+                    f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED + "
+                    f"no cell w/ EDT>={min_dist:.2f}m within {radius:.2f}m; "
+                    f"abort")
+                return None
+            ex, ey = escape
+            self.logger.warn(
+                f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED -> "
+                f"inserting escape waypoint at ({ex:.2f}, {ey:.2f}), "
+                f"EDT>={min_dist:.2f}m")
+            return Node(ex, ey, atan2(ey - start.y, ex - start.x)), start
+
+        snap_fn = getattr(self.world, 'nearest_free', None)
+        snap = (snap_fn(start.x, start.y, 2.0 * cfg.clearance_m)
+                if snap_fn is not None else None)
+        if snap is None:
+            self.logger.warn(
+                f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED + "
+                f"no free cell w/in {2.0 * cfg.clearance_m:.2f}m; abort")
+            return None
+        sx, sy = snap
+        self.logger.warn(
+            f"Start ({start.x:.2f}, {start.y:.2f}) OCCUPIED -> "
+            f"snapped to ({sx:.2f}, {sy:.2f})")
+        return Node(sx, sy, start.theta), None
+
+    # ---- Local planner ---------------------------------------------------
 
     def _is_free(self, n: Node) -> bool:
         return self._is_free_xy(n.x, n.y)
 
-    def _free_at(self, xs: np.ndarray, ys: np.ndarray) -> bool:
-        """All substeps free? Uses world's batch impl when available."""
-        if xs.size == 0:
-            return True
-        if self._is_free_batch_fn is not None:
-            return bool(self._is_free_batch_fn(xs, ys).all())
-        return all(self._is_free_xy(float(x), float(y))
-                   for x, y in zip(xs, ys))
+    def _check_segment(self, a: Node, b: Node) -> tuple[bool, float]:
+        """Walk a->b at cfg.connect_step substeps; return (free, dist_min).
 
-    def _connects_line(self, a: Node, b: Node) -> bool:
-        """Straight-line collision check, incl. endpoints."""
+        dist_min = min EDT [m] along segment, inf when world has no EDT.
+        free = all substeps in free space. One walk replaces the prior
+        is-free / min-dist split.
+        """
         d = a.distance(b)
         n_steps = max(2, int(ceil(d / self.cfg.connect_step)))
         ts = np.linspace(0.0, 1.0, n_steps + 1)
-        return self._free_at(a.x + (b.x - a.x) * ts,
-                             a.y + (b.y - a.y) * ts)
+        xs = a.x + (b.x - a.x) * ts
+        ys = a.y + (b.y - a.y) * ts
+        if self._is_free_batch_fn is not None:
+            free = bool(self._is_free_batch_fn(xs, ys).all())
+        else:
+            free = all(self._is_free_xy(float(x), float(y))
+                       for x, y in zip(xs, ys))
+        if not free or self._dist_batch_fn is None:
+            return free, inf
+        return free, float(self._dist_batch_fn(xs, ys).min())
 
     def _cost_factor(self, dist_min: float) -> float:
         """Edge-cost multiplier from min wall-dist along edge.
@@ -243,17 +366,6 @@ class Planner:
         return 1.0 + cfg.clearance_bias_alpha * exp(
             -margin / cfg.clearance_bias_scale)
 
-    def _edge_dist_min(self, a: Node, b: Node) -> float:
-        """Min EDT dist [m] along edge a->b; inf w/o dist_at_batch."""
-        if self._dist_batch_fn is None:
-            return inf
-        d = a.distance(b)
-        n_steps = max(2, int(ceil(d / self.cfg.connect_step)))
-        ts = np.linspace(0.0, 1.0, n_steps + 1)
-        xs = a.x + (b.x - a.x) * ts
-        ys = a.y + (b.y - a.y) * ts
-        return float(self._dist_batch_fn(xs, ys).min())
-
     def _shortcut(self, path: list[Node]) -> list[Node]:
         """Greedy: keep first; jump to farthest waypt that still connects."""
         if len(path) <= 2:
@@ -262,7 +374,7 @@ class Planner:
         i, n = 0, len(path)
         while i < n - 1:
             j = n - 1
-            while j > i + 1 and not self._connects_line(path[i], path[j]):
+            while j > i + 1 and not self._check_segment(path[i], path[j])[0]:
                 j -= 1
             out.append(path[j])
             i = j
@@ -290,33 +402,11 @@ class Planner:
         y_new = np.interp(s_new, cum, ys)
         return [Node(float(x), float(y), 0.0) for x, y in zip(x_new, y_new)]
 
-    def _sample_free(self, max_tries: int = 1000) -> Node | None:
-        """Uniform free-space sample; None if rejection budget hits."""
-        xmin, xmax, ymin, ymax = self.world.bounds()
-        for _ in range(max_tries):
-            n = Node(self._rng.uniform(xmin, xmax),
-                     self._rng.uniform(ymin, ymax),
-                     self._rng.uniform(-pi, pi))
-            if self._is_free(n):
-                return n
-        return None
-
-    @staticmethod
-    def _seed_root(n: Node, togo: float = 0.0) -> None:
-        """Reset n's search fields; mark seen, no parent."""
-        n.cost, n.togo = 0.0, togo
-        n.seen, n.done = True, False
-        n.parent = None
-
-    # ---- PRM -------------------------------------------------------------
+    # ---- PRM topology ----------------------------------------------------
 
     def plan_prm(self, start: Node, goal: Node) -> list[Node] | None:
         """Lazy PRM. Topology cached per world; edge validity cached lazy
         + sticky-by-world-version.
-
-        First call builds topology + runs A*. Edges validated as A* touches
-        them and cached; later queries reuse until world.version() bumps
-        (drops validities, keeps topology).
         """
         if not self._is_free(start) or not self._is_free(goal):
             return None
@@ -332,25 +422,18 @@ class Planner:
             self._prm_build()
             self._prm_world_version = v_now
         elif v_now != self._prm_world_version:
-            # Same world identity, dyn mutations -> drop sticky validities
-            # + factor cache; topology unaffected.
-            self._prm_edge_state = {k: 'unchecked'
-                                    for k in self._prm_edge_state}
-            self._prm_edge_factor.clear()
+            # Dyn mutations -> drop sticky edge validities; topology stays.
+            self._edge_factor.clear()
+            self._edge_blocked.clear()
             self._prm_world_version = v_now
 
     def _prm_build(self) -> None:
-        """Sample N free nodes; KDTree K-NN; build adjacency (no validity)."""
+        """Sample free nodes; KDTree K-NN -> adjacency (no validity check)."""
         cfg = self.cfg
-        nodes: list[Node] = []
-        for _ in range(cfg.prm_n_samples):
-            n = self._sample_free(max_tries=50)
-            if n is not None:
-                nodes.append(n)
+        nodes = self.sampler.sample_n(cfg.prm_n_samples)
         n_count = len(nodes)
         adj: list[list[tuple[int, float]]] = [[] for _ in range(n_count)]
         adj_set: list[set[int]] = [set() for _ in range(n_count)]
-        edge_state: dict[tuple[int, int], str] = {}
 
         if n_count > 0:
             coords = np.asarray([(n.x, n.y) for n in nodes],
@@ -366,161 +449,144 @@ class Planner:
                     d = nodes[i].distance(nodes[j])
                     adj[i].append((j, d)); adj_set[i].add(j)
                     adj[j].append((i, d)); adj_set[j].add(i)
-                    edge_state[(min(i, j), max(i, j))] = 'unchecked'
         else:
             kdtree = None
 
-        self._prm_node_objs = nodes
+        self._prm_nodes = nodes
         self._prm_kdtree = kdtree
         self._prm_adj = adj
-        self._prm_edge_state = edge_state
-        self._prm_edge_factor = {}
+        self._edge_factor.clear()
+        self._edge_blocked.clear()
         self._prm_world = self.world
 
-    def _prm_edge_free(self, i: int, j: int) -> bool:
-        """Lazy edge validity (sticky cache); caches cost-bias factor on free."""
-        key = (min(i, j), max(i, j))
-        st = self._prm_edge_state.get(key, 'unchecked')
-        if st == 'unchecked':
-            assert self._prm_node_objs is not None
-            a = self._prm_node_objs[i]
-            b = self._prm_node_objs[j]
-            ok = self._connects_line(a, b)
-            if ok:
-                self._prm_edge_factor[key] = self._cost_factor(
-                    self._edge_dist_min(a, b))
-            st = 'free' if ok else 'blocked'
-            self._prm_edge_state[key] = st
-        return st == 'free'
+    def _prm_edge_free(self, i: int, j: int) -> tuple[bool, float]:
+        """Lazy edge validity (sticky). Returns (free, factor); factor=1 if blocked."""
+        key = (i, j) if i < j else (j, i)
+        factor = self._edge_factor.get(key)
+        if factor is not None:
+            return True, factor
+        if key in self._edge_blocked:
+            return False, 1.0
+        a = self._prm_nodes[i]
+        b = self._prm_nodes[j]
+        free, dist_min = self._check_segment(a, b)
+        if not free:
+            self._edge_blocked.add(key)
+            return False, 1.0
+        factor = self._cost_factor(dist_min)
+        self._edge_factor[key] = factor
+        return True, factor
 
     def _prm_query(self, start: Node, goal: Node) -> list[Node] | None:
         """A* over cached graph w/ start/goal grafted as virtual nodes."""
-        assert (self._prm_node_objs is not None and self._prm_adj is not None)
-        base_nodes = self._prm_node_objs
+        base_nodes = self._prm_nodes
         nbase = len(base_nodes)
         if nbase == 0:
-            # Empty graph fallback: direct start->goal if free, else None.
-            if self._connects_line(start, goal):
-                goal.parent = start
-                start.parent = None
-                return [start, goal]
             return None
 
         nodes = base_nodes + [start, goal]
-        start_i = nbase
-        goal_i = nbase + 1
+        start_i, goal_i = nbase, nbase + 1
 
-        # Per-query adjacency: extend cached topology w/ virtual edges
-        # (don't mutate self._prm_adj). virtual_factors holds cost-bias for
-        # any edge touching start/goal (idx >= nbase); base-base factors
-        # come from self._prm_edge_factor.
+        # Extend adjacency w/o mutating cached topology. virtual_factors
+        # holds cost-bias for any edge touching start/goal; base-base
+        # factors come from self._edge_factor.
         adj_ext: list[list[tuple[int, float]]] = [list(a)
-                                                   for a in self._prm_adj]
-        adj_ext.append([])  # start_i
-        adj_ext.append([])  # goal_i
+                                                  for a in self._prm_adj]
+        adj_ext.append([])
+        adj_ext.append([])
         virtual_factors: dict[tuple[int, int], float] = {}
         kk = min(self.cfg.prm_k_neighbors + 1, nbase)
-        for src_node, src_i in ((start, start_i), (goal, goal_i)):
-            _, idxs = self._prm_kdtree.query(
-                np.asarray([(src_node.x, src_node.y)], dtype=np.float32),
-                k=kk)
-            for j in idxs[0]:
+        # Batch both KDTree queries into one BLAS call.
+        query_pts = np.asarray([(start.x, start.y), (goal.x, goal.y)],
+                               dtype=np.float32)
+        _, idxs_all = self._prm_kdtree.query(query_pts, k=kk)
+        for src_node, src_i, nbrs in (
+                (start, start_i, np.atleast_1d(idxs_all[0])),
+                (goal,  goal_i,  np.atleast_1d(idxs_all[1]))):
+            for j in nbrs:
                 j = int(j)
-                if self._connects_line(src_node, base_nodes[j]):
-                    d = src_node.distance(base_nodes[j])
-                    adj_ext[src_i].append((j, d))
-                    adj_ext[j].append((src_i, d))
-                    virtual_factors[(min(src_i, j), max(src_i, j))] = (
-                        self._cost_factor(
-                            self._edge_dist_min(src_node, base_nodes[j])))
-        # Direct start->goal as fallback edge.
-        if self._connects_line(start, goal):
+                free, dist_min = self._check_segment(src_node, base_nodes[j])
+                if not free:
+                    continue
+                d = src_node.distance(base_nodes[j])
+                adj_ext[src_i].append((j, d))
+                adj_ext[j].append((src_i, d))
+                virtual_factors[(min(src_i, j), max(src_i, j))] = (
+                    self._cost_factor(dist_min))
+        # Direct start->goal fallback edge.
+        free, dist_min = self._check_segment(start, goal)
+        if free:
             d = start.distance(goal)
             adj_ext[start_i].append((goal_i, d))
             adj_ext[goal_i].append((start_i, d))
-            virtual_factors[(start_i, goal_i)] = self._cost_factor(
-                self._edge_dist_min(start, goal))
+            virtual_factors[(start_i, goal_i)] = self._cost_factor(dist_min)
 
-        return self._graph_astar_lazy(nodes, adj_ext, start_i, goal_i,
-                                      nbase, virtual_factors)
+        return self._graph_astar_lazy(
+            nodes, adj_ext, start_i, goal_i, nbase, virtual_factors)
 
-    # ---- Graph search ----------------------------------------------------
-
-    @staticmethod
-    def _chain(n: Node | None) -> list[Node]:
-        """Walk n's parent chain; return [n, parent, ..., root]."""
-        out: list[Node] = []
-        while n is not None:
-            out.append(n)
-            n = n.parent
-        return out
-
-    def _reconstruct(self, last: Node) -> list[Node]:
-        """Walk parent chain back to root (root-first order)."""
-        path = self._chain(last)
-        path.reverse()
-        return path
+    # ---- A* over PRM graph ----------------------------------------------
 
     def _graph_astar_lazy(self, nodes: list[Node],
                           adj: list[list[tuple[int, float]]],
                           start_i: int, goal_i: int,
                           nbase: int,
-                          virtual_factors: dict[tuple[int, int],
-                                                float] | None = None
+                          virtual_factors: dict[tuple[int, int], float]
                           ) -> list[Node] | None:
-        """A* over PRM graph w/ lazy edge validation + cost-bias factors.
+        """A* over PRM w/ lazy edge validation + cost-bias factors.
 
-        Base-base edges (both idx < nbase): validated via _prm_edge_free;
-        factor from self._prm_edge_factor. Virtual edges (start/goal):
-        pre-validated by caller; factor from virtual_factors, default 1.0.
+        Base-base edges (both idx < nbase) validate via _prm_edge_free
+        (sticky cache). Virtual edges (start/goal) pre-validated by caller;
+        factor from virtual_factors.
         """
-        for n in nodes:
-            n.parent = None
-            n.cost = 0.0
-            n.togo = inf
-            n.seen = False
-            n.done = False
+        n = len(nodes)
+        goal = nodes[goal_i]
+        parent: list[int] = [-1] * n
+        g_cost = np.full(n, np.inf, dtype=np.float64)
+        f_cost = np.full(n, np.inf, dtype=np.float64)
+        closed = np.zeros(n, dtype=bool)
 
-        s = nodes[start_i]; g = nodes[goal_i]
-        self._seed_root(s, togo=s.distance(g))
-        on_deck: list[tuple[float, int, Node]] = []
-        tie = 0
-        heappush(on_deck, (s.cost + s.togo, tie, s)); tie += 1
-        id2i = {id(n): i for i, n in enumerate(nodes)}
+        g_cost[start_i] = 0.0
+        f_cost[start_i] = nodes[start_i].distance(goal)
+        # Heap of (f, tiebreak, idx); duplicates skipped via stale-f check.
+        heap: list[tuple[float, int, int]] = [(f_cost[start_i], 0, start_i)]
+        tie = 1
 
-        while on_deck:
-            f_pop, _, n = heappop(on_deck)
-            if n.done or f_pop != n.cost + n.togo:
+        while heap:
+            f_pop, _, i = heappop(heap)
+            if closed[i] or f_pop != f_cost[i]:
                 continue
-            n.done = True
-            if n is g:
-                return self._reconstruct(g)
-            ni = id2i[id(n)]
-            for j, w in adj[ni]:
-                key = (min(ni, j), max(ni, j))
-                # Base-base: lazy-validate + cached factor. Virtual: always
-                # free; factor from per-query dict.
-                if ni < nbase and j < nbase:
-                    if not self._prm_edge_free(ni, j):
-                        continue
-                    factor = self._prm_edge_factor.get(key, 1.0)
-                else:
-                    factor = (virtual_factors or {}).get(key, 1.0)
-                m = nodes[j]
-                if m.done:
+            closed[i] = True
+            if i == goal_i:
+                return _reconstruct(nodes, parent, goal_i)
+            for j, w in adj[i]:
+                if closed[j]:
                     continue
-                creach = n.cost + w * factor
-                if not m.seen:
-                    m.seen = True
-                    m.parent = n
-                    m.cost = creach
-                    m.togo = m.distance(g)
-                    heappush(on_deck, (creach + m.togo, tie, m)); tie += 1
-                elif creach < m.cost:
-                    m.parent = n
-                    m.cost = creach
-                    heappush(on_deck, (creach + m.togo, tie, m)); tie += 1
+                if i < nbase and j < nbase:
+                    free, factor = self._prm_edge_free(i, j)
+                    if not free:
+                        continue
+                else:
+                    factor = virtual_factors.get(
+                        (i, j) if i < j else (j, i), 1.0)
+                creach = g_cost[i] + w * factor
+                if creach < g_cost[j]:
+                    parent[j] = i
+                    g_cost[j] = creach
+                    f_cost[j] = creach + nodes[j].distance(goal)
+                    heappush(heap, (f_cost[j], tie, j)); tie += 1
         return None
+
+
+def _reconstruct(nodes: list[Node], parent: list[int],
+                 goal_i: int) -> list[Node]:
+    """Walk parent[] back to root; root-first."""
+    out: list[Node] = []
+    i = goal_i
+    while i != -1:
+        out.append(nodes[i])
+        i = parent[i]
+    out.reverse()
+    return out
 
 
 def _world_version(world: World) -> int:
@@ -539,23 +605,25 @@ class _PrintLogger:
 
 
 def main() -> None:
-    """Run PRM on a toy world; print path length."""
+    """Run PRM on a toy world w/ both samplers; print path length."""
     from project.lowlevel.world import OccupancyGridWorld
     occ = np.zeros((100, 100), dtype=bool)
     occ[40:60, 30:70] = True
     world = OccupancyGridWorld.build(occ, 0.05, (0.0, 0.0), 0.10)
-    cfg = PlannerConfig(seed=0,
-                        prm_n_samples=200, prm_k_neighbors=10,
-                        clearance_m=0.10)
-    planner = Planner(world, _PrintLogger(), cfg)
-    s, g = (0.5, 0.5, 0.0), (4.5, 4.5, 0.0)
-
-    path = planner.plan(Node(*s), Node(*g))
-    if path is None:
-        print("prm: FAIL")
-    else:
-        tot = sum(path[i].distance(path[i+1]) for i in range(len(path)-1))
-        print(f"prm: {len(path):3d} waypoints, {tot:.2f}m")
+    s, g = Node(0.5, 0.5, 0.0), Node(4.5, 4.5, 0.0)
+    for kind in ('uniform', 'medial_axis'):
+        cfg = PlannerConfig(seed=0,
+                            prm_n_samples=200, prm_k_neighbors=10,
+                            clearance_m=0.10,
+                            sampler_kind=kind, sampler_noise_m=0.10)
+        planner = Planner(world, _PrintLogger(), cfg)
+        path = planner.plan(s, g)
+        if path is None:
+            print(f"prm/{kind}: FAIL")
+        else:
+            tot = sum(path[i].distance(path[i+1])
+                      for i in range(len(path)-1))
+            print(f"prm/{kind}: {len(path):3d} waypoints, {tot:.2f}m")
 
 
 if __name__ == "__main__":
