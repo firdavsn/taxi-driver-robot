@@ -41,9 +41,9 @@ def generate_launch_description():
         robot_description = file.read()
 
     node_wheelcontrol = Node(
-        name       = 'wheelcontrolplus',
+        name       = 'wheelcontrol',
         package    = 'project',
-        executable = 'wheelcontrolplus',
+        executable = 'wheelcontrol',
         output     = 'screen',
         on_exit    = Shutdown())
 
@@ -68,10 +68,10 @@ def generate_launch_description():
         output     = 'screen',
         on_exit    = Shutdown())
 
-    node_planner = Node(
-        name       = 'planner',
+    node_plan = Node(
+        name       = 'plan',
         package    = 'project',
-        executable = 'planner',
+        executable = 'plan',
         output     = 'screen',
         on_exit    = Shutdown())
 
@@ -86,7 +86,7 @@ def generate_launch_description():
         node_wheelcontrol,
         node_odometry,
         node_localize,
-        node_planner,
+        node_plan,
         node_autodrive,
         node_robot_state_publisher
     ]
