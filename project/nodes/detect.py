@@ -196,20 +196,19 @@ class DetectorNode(RclpyNode):
         self.pub.publish(msg)
 
     def _publish_markers(self, stamp) -> None:
-        """RVIZ overlay: translucent orange POINTS at each detection.
+        """RVIZ overlay: translucent orange SPHERE_LIST at each detection.
 
-        Single POINTS marker; pt diameter = 2 * robot_body_radius_m so dots
-        match the chassis envelope the planner inflates to + autodrive
-        gates on. Always re-published (incl. empty) so RVIZ clears stale
-        dots when detections age out.
+        radius = robot_body_radius_m so diameter = 2*r exactly matches the
+        chassis envelope plan.augment_robot_detections + autodrive corridor
+        gate both inflate to. Always re-pubbed (incl. empty) to clear stale
+        dots on age-out.
         """
         pts = [(cx, cy) for _, cx, cy in self._window]
-        diam = 2.0 * self.cfg.robot_body_radius_m
         mc = MarkersCreator(self)
-        mc.add_points(
+        mc.add_sphere_list(
             pts, ns='robot_detections', id=0,
             frame_id='map', stamp=stamp,
-            size=diam,
+            radius=self.cfg.robot_body_radius_m,
             color=(ORANGE[0], ORANGE[1], ORANGE[2], TRANSLUCENT))
         mc.publish(self.pub_markers)
 
