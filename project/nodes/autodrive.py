@@ -14,10 +14,13 @@ Publish:      /cmd_vel, /autodrive/{corridor_marker, goal_marker},
 TF Listen:    <any> -> odom (goal-frame conv)
 
 Control (Driving.pdf):
-  ROTATE: spin until |theta_err| < theta_close.
-  DRIVE:  vx = sat(d/t_drive, v_max); wz = sat(theta_err/t_drive, wz_max).
-  ALIGN:  spin to goal heading.
-  DONE:   hold zero.
+  ROTATE:  spin until |theta_err| < theta_close.
+  DRIVE:   vx = sat(d/t_drive, v_max); wz = sat(theta_err/t_drive, wz_max).
+  ALIGN:   spin to goal heading.
+  DONE:    hold zero.
+  UNSTICK: lidar-reactive escape -- 1/r^3 anti-centroid of in-corridor
+           hits gives creep direction; corridor gate bypassed; bounded
+           by unstick.max_dist_m budget then GAVE_UP.
 
 Corridor: dir-aware lidar gate. Fwd/rev rects in lidar frame, both
 |yL| < halfwidth; cb_odom zeros vx in cmded dir if that rect's blocked.
@@ -53,9 +56,12 @@ from project.nodes.util         import MarkersCreator, TRANSLUCENT
 
 
 # Phase tags (str so they log nicely). GAVE_UP fires when planner pubs an
-# empty /path (cancel cmd); terminal until next non-empty /path.
-IDLE, ROTATE, DRIVE, ALIGN, DONE, GAVE_UP = (
-    'IDLE', 'ROTATE', 'DRIVE', 'ALIGN', 'DONE', 'GAVE_UP')
+# empty /path (cancel cmd); terminal until next non-empty /path. UNSTICK
+# is a lidar-reactive escape mode entered when path_blocked persists past
+# unstick.trigger_after_s; bypasses corridor gate, creeps along the
+# 1/r^3-weighted anti-centroid of in-corridor hits.
+IDLE, ROTATE, DRIVE, ALIGN, DONE, GAVE_UP, UNSTICK = (
+    'IDLE', 'ROTATE', 'DRIVE', 'ALIGN', 'DONE', 'GAVE_UP', 'UNSTICK')
 
 # /autodrive_status state enum (goals7 §2.2). Coarser than phase: brain
 # (goals8) doesn't care about ROTATE/DRIVE/ALIGN internal distinctions.
@@ -142,6 +148,16 @@ class AutoDriveNode(Node):
         # > stuck_debounce_s. Drives S_BLOCKED in /autodrive_status.
         self.blocked_since: Time | None = None
         self.path_blocked: bool = False
+
+        # UNSTICK state. _stuck_since: first tick where path_blocked latched
+        # True; crosses unstick.trigger_after_s -> _enter_unstick. _entry_xy
+        # is pose at UNSTICK entry; pose-delta vs entry is the dist budget.
+        # _unstick_hits_xL/yL: in-corridor lidar hits (lidar frame), refreshed
+        # in cb_scan, read by _compute_cmd_unstick for repulsion vec.
+        self._stuck_since:        Time | None = None
+        self._unstick_entry_xy:   tuple[float, float] | None = None
+        self._unstick_hits_xL:    np.ndarray = np.empty(0, dtype=np.float32)
+        self._unstick_hits_yL:    np.ndarray = np.empty(0, dtype=np.float32)
 
         # /autodrive_status path-id counter. Increments on every /path arrival
         # (incl. empty give-up cmds). Planner gates BLOCKED-trigger on this
@@ -340,6 +356,106 @@ class AutoDriveNode(Node):
         wz = self._compute_cmd_w(theta_err)
         return (vx, wz)
 
+    # ---- UNSTICK (lidar-reactive escape) -------------------------------
+
+    def _enter_unstick(self) -> None:
+        """Arm UNSTICK phase. Idempotent."""
+        if self.phase == UNSTICK:
+            return
+        self._unstick_entry_xy = (self.x, self.y)
+        self.get_logger().warn(
+            f"[unstick] entering UNSTICK after "
+            f"{AUTODRIVE_CONFIG.unstick.trigger_after_s:.1f}s of path_blocked")
+        self._set_phase(UNSTICK)
+
+    def _exit_unstick(self, reason: str, *, terminal: bool = False) -> None:
+        """Leave UNSTICK; clear bookkeeping.
+
+        terminal=True -> caller is transitioning to GAVE_UP/DONE; phase
+        left alone. Else phase resets to IDLE so next cb_odom picks
+        ROTATE/DRIVE from current goal.
+        """
+        self.get_logger().info(f"[unstick] exit ({reason})")
+        self._unstick_entry_xy = None
+        self._stuck_since      = None
+        # Reset corridor-block accounting so we don't immediately retrigger.
+        self.blocked_since = None
+        if self.path_blocked:
+            self.path_blocked = False
+        if not terminal and self.phase == UNSTICK:
+            self._set_phase(IDLE)
+
+    def _compute_cmd_unstick(self) -> tuple[float, float]:
+        """Lidar-reactive escape: 1/r^3 weighted repulsion -> creep direction.
+
+        Each scan refreshes _unstick_hits (in-corridor hits, lidar frame).
+        Repulsion vec = -sum(hit / |hit|^3). Bot rotates to face it (or face
+        away, whichever needs less spin) then creeps at v_unstick.
+
+        Exits:
+          - corridor clears -> IDLE (normal driving resumes next tick)
+          - dist budget exhausted -> GAVE_UP
+          - degenerate repulsion (|vec| < eps) -> GAVE_UP (boxed in)
+        """
+        cfg = AUTODRIVE_CONFIG.unstick
+
+        # Budget = pose delta from entry. Use real motion (not cmd integ) so
+        # wheel slip doesn't drift the budget.
+        if self._unstick_entry_xy is None:
+            self._unstick_entry_xy = (self.x, self.y)
+        ex, ey = self._unstick_entry_xy
+        budget = hypot(self.x - ex, self.y - ey)
+        if budget >= cfg.max_dist_m:
+            self.get_logger().warn(
+                f"[unstick] budget {budget:.2f}m >= {cfg.max_dist_m:.2f}m; -> GAVE_UP")
+            self._exit_unstick("budget exhausted", terminal=True)
+            self._set_phase(GAVE_UP)
+            return (0.0, 0.0)
+
+        # Corridor cleared -> done. Use the latched flags (refreshed in cb_scan).
+        if self.fwd_clear and self.rev_clear:
+            self._exit_unstick(f"corridor cleared ({budget:.2f}m used)")
+            return (0.0, 0.0)
+
+        hx = self._unstick_hits_xL
+        hy = self._unstick_hits_yL
+        if hx.size == 0:
+            # No cached in-corridor hits yet (e.g., scan hasn't arrived); hold.
+            return (0.0, 0.0)
+
+        # Per-hit repulsion: -hit / |hit|^3 (unit anti-direction * 1/|hit|^2).
+        # r_min floor avoids 1/0 blowup on very-near hits.
+        r2 = hx * hx + hy * hy
+        np.maximum(r2, cfg.r_min_m ** 2, out=r2)
+        r3 = r2 * np.sqrt(r2)
+        vx_rep = float(-np.sum(hx / r3))
+        vy_rep = float(-np.sum(hy / r3))
+        mag = hypot(vx_rep, vy_rep)
+        if mag < cfg.vec_eps:
+            self.get_logger().warn(
+                f"[unstick] repulsion vec degenerate (|vec|={mag:.3f}); "
+                f"likely boxed in -> GAVE_UP")
+            self._exit_unstick("degenerate vec", terminal=True)
+            self._set_phase(GAVE_UP)
+            return (0.0, 0.0)
+
+        # theta_esc in bot frame. Diff-drive: pick fwd vs rev driving to
+        # minimize required rotation. If escape is mostly behind (|theta|>pi/2),
+        # aim REAR at escape and drive backward.
+        theta_esc = atan2(vy_rep, vx_rep)
+        if abs(theta_esc) > pi / 2:
+            rot_err = wrap(theta_esc - pi)             # angle to rear-align
+            v_dir   = -1.0
+        else:
+            rot_err = theta_esc
+            v_dir   = 1.0
+
+        if abs(rot_err) > cfg.heading_tol:
+            wz = sat(rot_err / max(cfg.heading_tol, 1e-6) * cfg.wz_unstick,
+                     cfg.wz_unstick)
+            return (0.0, wz)
+        return (v_dir * cfg.v_unstick, 0.0)
+
     def compute_cmd_vel(self) -> tuple[float, float]:
         """Pick (vx, wz) from (pose, goal). Zero if no goal."""
         # DONE/GAVE_UP are terminal -- hold zero until next /path. Without
@@ -347,6 +463,11 @@ class AutoDriveNode(Node):
         # spontaneously (goals7 §1: "never freeze" / steady status reporting).
         if self.phase in (DONE, GAVE_UP):
             return (0.0, 0.0)
+
+        # UNSTICK takes priority over the normal control stack. Lidar-reactive
+        # escape; corridor gate is bypassed in cb_odom while we're in this phase.
+        if self.phase == UNSTICK:
+            return self._compute_cmd_unstick()
 
         if (AUTODRIVE_CONFIG.driving_strategy == 'trajopt'
                 and not self.qp_infeasible):
@@ -415,14 +536,16 @@ class AutoDriveNode(Node):
 
         # Corridor gate (dir-aware): zero vx if the cmded-dir rect is blocked.
         # Spin always allowed. Needed because always_drive_cos_scale can cmd
-        # vx<0 when cos(theta_err)<0 (goal behind bot).
+        # vx<0 when cos(theta_err)<0 (goal behind bot). UNSTICK bypasses the
+        # gate -- the whole point of the phase is to creep through it.
         gate_blocked = False
-        if vx > 0.0 and not self.fwd_clear:
-            vx = 0.0
-            gate_blocked = True
-        elif vx < 0.0 and not self.rev_clear:
-            vx = 0.0
-            gate_blocked = True
+        if self.phase != UNSTICK:
+            if vx > 0.0 and not self.fwd_clear:
+                vx = 0.0
+                gate_blocked = True
+            elif vx < 0.0 and not self.rev_clear:
+                vx = 0.0
+                gate_blocked = True
 
         cmd = Twist()
         cmd.linear.x  = vx
@@ -446,6 +569,19 @@ class AutoDriveNode(Node):
             self.get_logger().warn(
                 f"[blocked] {self.path_blocked} -> {new_blocked}")
             self.path_blocked = new_blocked
+
+        # UNSTICK trigger: path_blocked has been latched True > trigger_after_s
+        # while we have a goal and we're not already in a special-state phase.
+        ucfg = AUTODRIVE_CONFIG.unstick
+        if (ucfg.enable and self.path_blocked
+                and self.phase not in (UNSTICK, GAVE_UP, DONE, IDLE)):
+            if self._stuck_since is None:
+                self._stuck_since = now
+            stuck_dur = (now - self._stuck_since).nanoseconds * 1e-9
+            if stuck_dur > ucfg.trigger_after_s:
+                self._enter_unstick()
+        elif not self.path_blocked:
+            self._stuck_since = None
         self._publish_status()
 
     def _publish_status(self) -> None:
@@ -576,8 +712,12 @@ class AutoDriveNode(Node):
         self._pop_path()
         self._publish_status()
 
-    def _check_collision_corridor(self, xL, yL, valid) -> bool:
-        """Check if any points in the lidar scan are within the collision corridor."""
+    def _check_collision_corridor(self, xL, yL, valid):
+        """Per-scan collision check. Returns (fwd_clear, rev_clear, in_corr_mask).
+
+        in_corr_mask is the union of fwd_hit | rev_hit -- cached by cb_scan
+        as _unstick_hits_{xL,yL} for UNSTICK's repulsion-vec compute.
+        """
         within_width = np.abs(yL) < AUTODRIVE_CONFIG.corridor.halfwidth_m
 
         if AUTODRIVE_CONFIG.corridor.corridor_shape == CorridorShape.ELLIPSE:
@@ -594,7 +734,7 @@ class AutoDriveNode(Node):
         fwd_clear = not bool(fwd_hit.any())
         rev_clear = not bool(rev_hit.any())
 
-        return fwd_clear, rev_clear
+        return fwd_clear, rev_clear, (fwd_hit | rev_hit)
 
     def cb_robot_detections(self, msg: PoseArray) -> None:
         """Cache map-frame robot detections; TTL-gated in corridor check."""
@@ -675,12 +815,16 @@ class AutoDriveNode(Node):
         yL    = r * np.sin(phi)
 
         fwd_prev, rev_prev = self.fwd_clear, self.rev_clear
-        scan_fwd, scan_rev = self._check_collision_corridor(xL, yL, valid)
+        scan_fwd, scan_rev, in_corr = self._check_collision_corridor(xL, yL, valid)
         # AND in /robot_detections gate: catches the other bot's chassis when
         # raw scan sees only the (narrow) tower outside the corridor.
         det_fwd, det_rev = self._check_robot_corridor()
         self.fwd_clear = scan_fwd and det_fwd
         self.rev_clear = scan_rev and det_rev
+        # Cache in-corridor hits (lidar frame) for UNSTICK. Refresh every
+        # scan so the repulsion vec is closed-loop on bot motion / rotation.
+        self._unstick_hits_xL = xL[in_corr].astype(np.float32, copy=False)
+        self._unstick_hits_yL = yL[in_corr].astype(np.float32, copy=False)
         
 
         # Only log transitions on the currently-active side (avoid spam from

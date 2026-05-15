@@ -146,6 +146,26 @@ class AutoDriveCorridorConfig:
     robot_detection_ttl_s: float = 0.5
 
 
+@dataclass
+class AutoDriveUnstickConfig:
+    """Lidar-reactive escape when corridor-gating loops with replan.
+
+    Trigger: path_blocked has been continuously True > trigger_after_s.
+    Behavior: compute repulsion vec from in-corridor hits (1/r^3 weighted);
+    rotate to point away from / face away (whichever needs less spin), then
+    creep at v_unstick. Corridor gate is bypassed in this phase; exit when
+    both fwd+rev clear or distance budget exhausted.
+    """
+    enable:          bool  = True
+    trigger_after_s: float = 3.0    # path_blocked dwell -> UNSTICK [s]
+    v_unstick:       float = 0.05   # creep speed [m/s]
+    wz_unstick:      float = 0.5    # rotate-toward-escape spin [rad/s]
+    heading_tol:     float = 0.10   # rotate -> creep heading tol [rad]
+    max_dist_m:      float = 0.20   # total pose-delta budget [m]
+    r_min_m:         float = 0.05   # 1/r^3 weight floor (avoid blowup) [m]
+    vec_eps:         float = 0.1    # min |repulsion| else degenerate (bail)
+
+
 # =============================================================================
 # Per-node configs
 # =============================================================================
@@ -273,6 +293,7 @@ class AutoDriveNodeConfig:
     d_close_waypoint_m: float = 0.10    # intermediate-waypt advance
     # Subsystems
     corridor:         AutoDriveCorridorConfig = field(default_factory=AutoDriveCorridorConfig)
+    unstick:          AutoDriveUnstickConfig  = field(default_factory=AutoDriveUnstickConfig)
     trajopt_consumer: TrajoptConsumerConfig   = field(default_factory=TrajoptConsumerConfig)
 
 
