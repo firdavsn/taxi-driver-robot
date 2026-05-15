@@ -254,7 +254,7 @@ class AutoDriveNodeConfig:
     # ^ 'always_drive_cos_scale' (vx scales by cos(theta_err))
     #   'rotate_then_drive'      (rotate-in-place, then drive straight)
     #   'trajopt'                (MPC tracking)
-    fallback_strategy: str = 'rotate_then_drive'
+    fallback_strategy: str = 'always_drive_cos_scale'
     # ^ Used when driving_strategy == 'trajopt' AND qp_infeasible is True.
     #   Allowed: 'rotate_then_drive' | 'always_drive_cos_scale'.
     # Vel caps (mirrored in TrajoptNodeConfig so solver respects same
@@ -298,13 +298,13 @@ class PlannerNodeConfig:
         prm_n_samples        = 500,
         prm_k_neighbors      = 15,
         connect_step         = 0.05,
-        clearance_m          = 0.15, # + 0.05,   # AutoDriveCorridorConfig.halfwidth_m + 0.05
+        clearance_m          = 0.15 + 0.05,   # AutoDriveCorridorConfig.halfwidth_m + 0.05
         clearance_bias_alpha = 1.5,
         clearance_bias_scale = 0.10,
         escape_when_stuck    = True,
         escape_safety_dist_m = 0.2,
         postprocess          = True,
-        resample_spacing_m   = 0.0,
+        resample_spacing_m   = 0.60,
         # Sampler: 'uniform' (default) or 'medial_axis' (EDT-ridge biased).
         sampler_kind         = 'uniform',
         sampler_noise_m      = 0.10,
@@ -331,7 +331,7 @@ class TrajoptNodeConfig:
     v_max_auto:  float = 0.3
     wz_max_auto: float = 2.5
     t_drive_s:   float = 2.0
-    clearance_m: float = 0.15 #+ 0.05    # = planner clearance
+    clearance_m: float = 0.15 + 0.05    # = planner clearance
 
 
 @dataclass
