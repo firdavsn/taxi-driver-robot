@@ -367,15 +367,28 @@ class Planner:
             -margin / cfg.clearance_bias_scale)
 
     def _shortcut(self, path: list[Node]) -> list[Node]:
-        """Greedy: keep first; jump to farthest waypt that still connects."""
+        """Greedy: keep first; jump to farthest waypt that still connects.
+
+        Every appended segment is verified collision-free. Input invariant
+        (consecutive waypts connectable, e.g. A* output) means the j==i+1
+        fallback is always free in practice; defensive abort if violated.
+        """
         if len(path) <= 2:
             return path
         out: list[Node] = [path[0]]
         i, n = 0, len(path)
         while i < n - 1:
             j = n - 1
-            while j > i + 1 and not self._check_segment(path[i], path[j])[0]:
+            # Walk j down to find farthest connectable waypt; guard j>i so
+            # the j==i+1 segment is checked too (prior bug: silently trusted).
+            while j > i and not self._check_segment(path[i], path[j])[0]:
                 j -= 1
+            if j == i:
+                self.logger.warn(
+                    f"Shortcut: no collision-free edge from waypt {i}; "
+                    f"input violates connectivity invariant -- "
+                    f"returning original path")
+                return list(path)
             out.append(path[j])
             i = j
         return out
