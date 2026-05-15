@@ -459,6 +459,10 @@ class Planner:
         self._edge_blocked.clear()
         self._prm_world = self.world
 
+    def prm_nodes(self) -> list[Node] | None:
+        """Live PRM sample list (None until first plan call builds the roadmap)."""
+        return self._prm_nodes
+
     def _prm_edge_free(self, i: int, j: int) -> tuple[bool, float]:
         """Lazy edge validity (sticky). Returns (free, factor); factor=1 if blocked."""
         key = (i, j) if i < j else (j, i)

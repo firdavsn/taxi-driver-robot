@@ -43,7 +43,7 @@ from shared169.planartransform    import PlanarTransform
 from project.lowlevel.planner     import Node as PNode, Planner
 from project.lowlevel.world       import OccupancyGridWorld
 from project.config import PLANNER_CONFIG, DETECTOR_CONFIG
-from project.nodes.util           import MarkersCreator, BLUE, GREEN
+from project.nodes.util           import MarkersCreator, BLUE, GREEN, MAGENTA
 
 
 # Replan-event states (internal SM).
@@ -94,6 +94,8 @@ class PlannerNode(RclpyNode):
             OccupancyGrid, 'obstacle_map', latched_qos)
         self.pub_dyn_markers = self.create_publisher(
             MarkerArray, '/dynamic_obstacles_markers', 1)
+        self.pub_prm_samples = self.create_publisher(
+            MarkerArray, '/prm_samples_markers', 1)
 
         self.create_subscription(OccupancyGrid, 'map', self.cb_map, latched_qos)
         self.create_subscription(PoseStamped, 'pose_estimate', self.cb_pose, 10)
@@ -108,6 +110,8 @@ class PlannerNode(RclpyNode):
                           self.cb_pub_obstacle_map)
         self.create_timer(1.0 / float(PLANNER_CONFIG.obstacle.pub_hz),
                           self.cb_pub_dyn_obstacle_markers)
+        self.create_timer(float(PLANNER_CONFIG.prm_viz_period_s),
+                          self.cb_pub_prm_samples)
 
         self.tfBuffer = tf2_ros.Buffer()
         self.tflisten = tf2_ros.TransformListener(
@@ -396,6 +400,23 @@ class PlannerNode(RclpyNode):
         msg.info.origin.orientation.w = 1.0
         msg.data = self.world.occupancy_grid().reshape(-1).tolist()
         self.pubobsmap.publish(msg)
+
+    def cb_pub_prm_samples(self) -> None:
+        """PRM_VIZ Hz timer: pub roadmap nodes as POINTS for RVIZ debug.
+        Live-read each tick so any future resample auto-propagates within
+        one period. Empty MarkerArray clears RVIZ before first plan call.
+        """
+        if self.planner is None:
+            return
+        samples = self.planner.prm_nodes()
+        if not samples:
+            self.pub_prm_samples.publish(MarkerArray())
+            return
+        pts = [(n.x, n.y) for n in samples]
+        mc  = MarkersCreator(self)
+        mc.add_points(pts, ns='prm_samples', frame_id='map',
+                      color=MAGENTA, size=0.05)
+        mc.publish(self.pub_prm_samples)
 
     def cb_pub_dyn_obstacle_markers(self) -> None:
         """1 Hz timer: pub dyn obstacle cells as MarkerArray for RVIZ."""

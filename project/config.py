@@ -307,6 +307,9 @@ class PlannerNodeConfig:
     # still reports S_BLOCKED via /autodrive_status, but planner_node
     # ignores the trigger; obstacle map stays static-only.
     allow_replan: bool = True
+    # /prm_samples_markers pub period [s]. Periodic re-broadcast of the
+    # roadmap node set for RVIZ debug coverage.
+    prm_viz_period_s: float = 10.0
     # After K consecutive (commit -> plan -> clear -> plan) failures, planner
     # gives up: pubs empty Path, clears last_goal_msg, returns to IDLE.
     replan_max_attempts: int   = 3

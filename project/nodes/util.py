@@ -27,6 +27,7 @@ GREEN        = (0.0, 1.0, 0.0, 1.0)
 BLUE         = (0.0, 0.0, 1.0, 1.0)
 YELLOW       = (1.0, 0.9, 0.0, 1.0)
 ORANGE       = (1.0, 0.5, 0.0, 1.0)
+MAGENTA      = (1.0, 0.0, 1.0, 1.0)
 WHITE        = (1.0, 1.0, 1.0, 1.0)
 TRANSLUCENT  = 0.3          # alpha for fill regions (corridor, dyn obstacles)
 SEMI         = 0.6          # alpha for moderate-emphasis overlays
