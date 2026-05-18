@@ -135,6 +135,11 @@ class AutoDriveNode(Node):
         self.fwd_clear = True
         self.rev_clear = True
 
+        # Proximity scale factors [0,1] from _check_collision_corridor.
+        # 1.0 = no in-corridor threat; 0.0 = at or inside slow_start_m.
+        self._fwd_scale: float = 1.0
+        self._rev_scale: float = 1.0
+
         # Latest /robot_detections (typically map frame). TTL-gated in
         # _check_robot_corridor so a stale msg can't freeze the bot if
         # /detect crashes mid-run.
@@ -560,6 +565,18 @@ class AutoDriveNode(Node):
         self.vx_des = vx
         self.wz_des = wz
 
+        # Proximity slow-down: scale vx by nearest-in-corridor-hit distance
+        # before the hard gate. Ramps from 1.0 (threat at stop_dist_m) down
+        # to 0.0 (threat at slow_start_m). Hard gate below still zeroes vx
+        # completely once a hit is inside slow_start_m. UNSTICK bypasses both.
+        if self.phase != UNSTICK:
+            if vx > 0.0:
+                vx *= self._fwd_scale
+            elif vx < 0.0:
+                vx *= self._rev_scale
+        
+        self.get_logger().info(f'fwd_scale: {self._fwd_scale:.2f}, rev_scale: {self._rev_scale:.2f}')
+
         # Corridor gate (dir-aware): zero vx if the cmded-dir rect is blocked.
         # Spin always allowed. Needed because always_drive_cos_scale can cmd
         # vx<0 when cos(theta_err)<0 (goal behind bot). UNSTICK bypasses the
@@ -739,28 +756,70 @@ class AutoDriveNode(Node):
         self._publish_status()
 
     def _check_collision_corridor(self, xL, yL, valid):
-        """Per-scan collision check. Returns (fwd_clear, rev_clear, in_corr_mask).
+        """Per-scan collision check.
 
-        in_corr_mask is the union of fwd_hit | rev_hit -- cached by cb_scan
-        as _unstick_hits_{xL,yL} for UNSTICK's repulsion-vec compute.
+        Returns (fwd_clear, rev_clear, in_corr_mask, fwd_scale, rev_scale).
+
+        in_corr_mask: union of fwd_hit | rev_hit, cached by cb_scan for
+          UNSTICK's repulsion-vec compute.
+        fwd_scale / rev_scale: proximity speed-scale factors in [0, 1].
+          1.0 = no in-corridor threat; ramps to 0 as the closest in-corridor
+          hit (Euclidean) approaches slow_start_m; 0.0 at or inside slow_start_m.
+          Always 1.0 when proximity_slowdown is False.
+
+        With proximity_slowdown enabled, fwd_clear / rev_clear are True as
+        long as no hit is within slow_start_m (Euclidean). The speed cap in
+        cb_odom handles the gradual slow-down outside that inner zone.
+        Without proximity_slowdown, behaviour is the original hard binary
+        stop at the full corridor boundary.
         """
-        within_width = np.abs(yL) < AUTODRIVE_CONFIG.corridor.halfwidth_m
+        cfg = AUTODRIVE_CONFIG.corridor
+        stop_dist = cfg.stop_dist_m
+        halfwidth  = cfg.halfwidth_m
 
-        if AUTODRIVE_CONFIG.corridor.corridor_shape == CorridorShape.ELLIPSE:
+        if cfg.corridor_shape == CorridorShape.ELLIPSE:
             # For an elliptical corridor, also check if points are within the ellipse defined by (xL/stop_dist)^2 + (yL/halfwidth)^2 < 1
-            stop_dist = AUTODRIVE_CONFIG.corridor.stop_dist_m
-            halfwidth = AUTODRIVE_CONFIG.corridor.halfwidth_m
             within_ellipse = (xL / stop_dist) ** 2 + (yL / halfwidth) ** 2 < 1
             fwd_hit = valid & within_ellipse & (xL > 0.0)
             rev_hit = valid & within_ellipse & (xL < 0.0)
         else: # Default rectangular corridor
-            fwd_hit = valid & within_width & (xL > 0.0) & (xL <  AUTODRIVE_CONFIG.corridor.stop_dist_m)
-            rev_hit = valid & within_width & (xL < 0.0) & (xL > -AUTODRIVE_CONFIG.corridor.stop_dist_m)
+            within_width = np.abs(yL) < halfwidth
+            fwd_hit = valid & within_width & (xL > 0.0) & (xL <  stop_dist)
+            rev_hit = valid & within_width & (xL < 0.0) & (xL > -stop_dist)
+
+        if cfg.proximity_slowdown:
+            slow = cfg.slow_start_m
+            span = stop_dist - slow  # ramp width [m]; may be 0 if slow==stop_dist
+
+            # Euclidean distance to each in-corridor hit.
+            fwd_dist = np.where(fwd_hit, np.hypot(xL, yL), np.inf)
+            rev_dist = np.where(rev_hit, np.hypot(xL, yL), np.inf)
+
+            # Hard stop: any hit closer than slow_start_m.
+            fwd_clear = not bool((fwd_dist < slow).any())
+            rev_clear = not bool((rev_dist < slow).any())
+
+            # Speed scale: linear ramp from 1 at stop_dist down to 0 at slow_start_m.
+            if span > 0.0:
+                min_fwd = float(fwd_dist.min()) if fwd_hit.any() else np.inf
+                min_rev = float(rev_dist.min()) if rev_hit.any() else np.inf
+                fwd_scale = float(np.clip((min_fwd - slow) / span, 0.0, 1.0))
+                rev_scale = float(np.clip((min_rev - slow) / span, 0.0, 1.0))
+            else:
+                # slow_start_m >= stop_dist: full corridor is stop zone, no ramp.
+                fwd_scale = 1.0 if fwd_clear else 0.0
+                rev_scale = 1.0 if rev_clear else 0.0
+        else:
+            # Original hard-binary behaviour: blocked at full corridor boundary.
+            fwd_clear = not bool(fwd_hit.any())
+            rev_clear = not bool(rev_hit.any())
+            fwd_scale = rev_scale = 1.0
+
 
         fwd_clear = not bool(fwd_hit.any())
         rev_clear = not bool(rev_hit.any())
 
-        return fwd_clear, rev_clear, (fwd_hit | rev_hit)
+        return fwd_clear, rev_clear, (fwd_hit | rev_hit), fwd_scale, rev_scale
 
     def cb_robot_detections(self, msg: PoseArray) -> None:
         """Cache map-frame robot detections; TTL-gated in corridor check."""
@@ -841,7 +900,9 @@ class AutoDriveNode(Node):
         yL    = r * np.sin(phi)
 
         fwd_prev, rev_prev = self.fwd_clear, self.rev_clear
-        scan_fwd, scan_rev, in_corr = self._check_collision_corridor(xL, yL, valid)
+        scan_fwd, scan_rev, in_corr, fwd_scale, rev_scale = self._check_collision_corridor(xL, yL, valid)
+        self._fwd_scale = fwd_scale
+        self._rev_scale = rev_scale
         # AND in /robot_detections gate: catches the other bot's chassis when
         # raw scan sees only the (narrow) tower outside the corridor.
         det_fwd, det_rev = self._check_robot_corridor()

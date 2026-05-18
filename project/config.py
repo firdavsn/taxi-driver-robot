@@ -144,6 +144,28 @@ class AutoDriveCorridorConfig:
     # mirrors planner.world.augment_robot_detections.
     use_robot_detections:  bool  = True
     robot_detection_ttl_s: float = 0.5
+    # ---- Proximity-scaled velocity reduction --------------------------------
+    #
+    # When True, the corridor check no longer applies a hard binary stop the
+    # moment any lidar hit enters the full corridor region. Instead, vx is
+    # multiplied by a scale factor that ramps linearly from 1.0 to 0.0 as
+    # the closest in-corridor hit (measured by Euclidean distance) approaches
+    # from stop_dist_m down to slow_start_m. Below slow_start_m the hard stop
+    # is enforced (fwd_clear = False), so the robot cannot physically collide.
+    #
+    # Two-zone model:
+    #   slow zone  [slow_start_m .. stop_dist_m] : scale ramps 1.0 -> 0.0.
+    #     Robot slows progressively; useful for entering tight alleys without
+    #     stopping at the alley mouth just because the walls are in the corridor.
+    #   stop zone  [0 .. slow_start_m]           : fwd_clear = False, vx = 0.
+    #     Hard stop; equivalent to the old behaviour, but with a tighter
+    #     threshold so the robot can nose into an alley before halting.
+    #
+    # Set slow_start_m = 0 to collapse the slow zone entirely and restore the
+    # original hard-binary-stop-at-stop_dist_m behaviour.
+    # Set proximity_slowdown = False to disable this feature completely.
+    proximity_slowdown: bool  = True   # enable proximity-scaled slowdown
+    slow_start_m:       float = 0.20   # Euclidean hard-stop threshold [m]
 
 
 @dataclass
