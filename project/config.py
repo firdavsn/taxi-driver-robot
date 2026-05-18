@@ -358,6 +358,14 @@ class PlannerNodeConfig:
         sampler_kind         = 'uniform',
         sampler_noise_m      = 0.10,
         seed                 = None,
+        # Alley-dense supplementary sampling: after the primary sampler runs,
+        # concentrate extra nodes in tight corridors and doorways where the
+        # primary sampler places too few. See PlannerConfig.alley_dense_sampling.
+        alley_dense_sampling   = True,
+        alley_extra_samples    = 200,
+        alley_density_radius_m = 0.4,   # ~half expected alley width in this arena
+        alley_density_thresh   = 0.25,
+        alley_jitter_m         = 0.04,
     ))
     # Master toggle for replan + dyn obstacle accum. False => autodrive
     # still reports S_BLOCKED via /autodrive_status, but planner_node

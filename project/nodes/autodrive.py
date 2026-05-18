@@ -574,8 +574,6 @@ class AutoDriveNode(Node):
                 vx *= self._fwd_scale
             elif vx < 0.0:
                 vx *= self._rev_scale
-        
-        self.get_logger().info(f'fwd_scale: {self._fwd_scale:.2f}, rev_scale: {self._rev_scale:.2f}')
 
         # Corridor gate (dir-aware): zero vx if the cmded-dir rect is blocked.
         # Spin always allowed. Needed because always_drive_cos_scale can cmd

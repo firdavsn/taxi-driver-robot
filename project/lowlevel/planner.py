@@ -90,6 +90,45 @@ class PlannerConfig:
     sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
     sampler_bias_exponent: float = 2.0       # medial_axis: weight exponent on EDT
     seed: int | None = None
+    
+    # ---- Obstacle-density-biased supplementary sampling ----------------------
+    #
+    # When True, _prm_build appends a second batch of nodes after the primary
+    # sampler (uniform or medial_axis). This extra pass concentrates samples in
+    # map regions that are surrounded by many obstacle cells -- i.e. tight
+    # alleys, doorways, and pinch points -- where the primary sampler places too
+    # few nodes for the PRM roadmap to stay connected.
+    #
+    # How it works:
+    #   1. Convolve the static occupancy grid with a filled-disc kernel of
+    #      radius alley_density_radius_m. Each cell's response is the fraction
+    #      of nearby cells that are occupied (0 = open field, ~1 = solid wall).
+    #   2. Threshold at alley_density_thresh to get a binary "alley mask".
+    #   3. Intersect alley mask with free_mask so only drivable cells remain.
+    #   4. Draw alley_extra_samples candidate cell centres uniformly from the
+    #      masked set, apply gaussian jitter (std = alley_jitter_m), reject any
+    #      that land in obstacles, keep the first alley_extra_samples survivors.
+    #
+    # The extra nodes are merged into the node list before the KDTree and
+    # adjacency are built. Open regions receive no extra samples; total build
+    # cost scales with alley_extra_samples, not map area.
+    #
+    # Tuning guidance:
+    #   alley_density_radius_m -- set to ~half the expected alley width so the
+    #     convolution response is high throughout the gap, not just at edges.
+    #   alley_density_thresh   -- 0.2 catches any nearby walls; 0.5+ is very
+    #     selective (fully enclosed corridors only). Start around 0.25–0.35.
+    #   alley_extra_samples    -- add enough to give ~3–5 nodes per alley metre.
+    #
+    # Requires grid world attrs (.free_mask, .res, .ox, .oy) -- same as
+    # MedialAxisSampler. Silently skipped if world lacks these (no grid world).
+    #
+    # When False: _prm_build calls only the primary sampler (existing behavior).
+    alley_dense_sampling:   bool  = False   # master toggle; see above
+    alley_density_radius_m: float = 0.5     # disc-kernel radius [m]
+    alley_density_thresh:   float = 0.30    # fraction-occupied threshold (0–1)
+    alley_extra_samples:    int   = 150     # extra nodes to place in alley regions
+    alley_jitter_m:         float = 0.05    # gaussian jitter std on candidate pts [m]
 
 
 # ---- Sampler abstraction -------------------------------------------------
@@ -420,6 +459,86 @@ class Planner:
 
     # ---- PRM topology ----------------------------------------------------
 
+    def _sample_alley_nodes(self, n: int) -> list[Node]:
+        """Sample up to n free nodes concentrated in obstacle-dense regions.
+
+        Locates "alley" cells -- free cells that are surrounded by a high
+        fraction of obstacle cells within alley_density_radius_m -- using a
+        normalised disc convolution of the static occupancy grid, then draws
+        candidate positions uniformly from those cells with gaussian jitter.
+
+        Returns fewer than n nodes when the world lacks grid attrs, when no
+        cells exceed the density threshold, or when the free alley area is
+        exhausted. Never raises; degrades silently to an empty list.
+        """
+        from scipy.ndimage import convolve as _ndi_convolve
+        cfg = self.cfg
+        world = self.world
+        if not (hasattr(world, 'free_mask') and hasattr(world, 'res')):
+            return []
+        res = float(world.res)
+        # Disc kernel: radius in cells rounded to nearest integer.
+        # Larger radius -> averages over a wider neighbourhood, making the
+        # response high even in the centre of a wide alley (good for corridors
+        # that are many cells wide). Smaller radius -> only cells immediately
+        # adjacent to walls score high (good for doorways / single-cell gaps).
+        r_cells = max(1, int(round(cfg.alley_density_radius_m / res)))
+        ky, kx = np.ogrid[-r_cells:r_cells + 1, -r_cells:r_cells + 1]
+        kernel = (kx ** 2 + ky ** 2 <= r_cells ** 2).astype(np.float32)
+        kernel /= kernel.sum()  # normalise -> response = fraction of cells occupied
+
+        # Use structural (static) occupancy only. Dynamic obstacles appear and
+        # vanish; basing alley detection on them would make the roadmap topology
+        # non-deterministic across replans. Fall back if world hides _static_occ.
+        static_occ = getattr(world, '_static_occ', None)
+        if static_occ is None:
+            static_occ = ~world.free_mask  # approximate: inflated obstacles
+        occ_f = static_occ.astype(np.float32)
+
+        # mode='constant', cval=1.0: treat cells outside the map boundary as
+        # occupied. This conservatively marks map-edge free cells as alley-like,
+        # which is acceptable since they are rarely traversable anyway and avoids
+        # boundary artefacts (spurious low-density ring at the map edge).
+        density = _ndi_convolve(occ_f, kernel, mode='constant', cval=1.0)
+
+        # Intersection with free_mask: only drivable cells are candidates.
+        alley_mask = (density >= cfg.alley_density_thresh) & world.free_mask
+        flat_idx = np.where(alley_mask.ravel())[0]
+        if flat_idx.size == 0:
+            return []
+
+        H, W = world.free_mask.shape
+        ox = float(world.ox)
+        oy = float(world.oy)
+        rng = self._np_rng
+        # Oversample by 10x to absorb jitter-induced rejections; cap at the
+        # number of available alley cells so we don't draw duplicates more
+        # than necessary on very small alleys.
+        budget = min(max(n * 10, n + 1), flat_idx.size * 10)
+        chosen = rng.choice(flat_idx, size=budget, replace=True)
+        vs = (chosen // W).astype(np.float64)
+        us = (chosen %  W).astype(np.float64)
+        # Cell centre world coordinates + gaussian jitter. Jitter should be
+        # small relative to res so samples stay inside their source cell's
+        # neighbourhood; alley_jitter_m ~ res/2 to res is a sensible range.
+        xs = (us + 0.5) * res + ox + rng.normal(
+            scale=cfg.alley_jitter_m, size=budget)
+        ys = (vs + 0.5) * res + oy + rng.normal(
+            scale=cfg.alley_jitter_m, size=budget)
+
+        is_free_batch = getattr(world, 'is_free_batch', None)
+        if is_free_batch is not None:
+            free_arr = is_free_batch(xs, ys)
+        else:
+            free_arr = np.fromiter(
+                (world.is_free(float(x), float(y)) for x, y in zip(xs, ys)),
+                dtype=bool, count=budget)
+
+        keep = np.where(free_arr)[0][:n]
+        thetas = rng.uniform(-pi, pi, size=keep.size)
+        return [Node(float(xs[i]), float(ys[i]), float(thetas[k]))
+                for k, i in enumerate(keep)]
+
     def plan_prm(self, start: Node, goal: Node) -> list[Node] | None:
         """Lazy PRM. Topology cached per world; edge validity cached lazy
         + sticky-by-world-version.
@@ -447,6 +566,14 @@ class Planner:
         """Sample free nodes; KDTree K-NN -> adjacency (no validity check)."""
         cfg = self.cfg
         nodes = self.sampler.sample_n(cfg.prm_n_samples)
+        if cfg.alley_dense_sampling and cfg.alley_extra_samples > 0:
+            extra = self._sample_alley_nodes(cfg.alley_extra_samples)
+            if extra:
+                self.logger.info(
+                    f"Alley-dense sampling: +{len(extra)} nodes "
+                    f"(thresh={cfg.alley_density_thresh:.2f}, "
+                    f"r={cfg.alley_density_radius_m:.2f}m)")
+                nodes = nodes + extra
         n_count = len(nodes)
         adj: list[list[tuple[int, float]]] = [[] for _ in range(n_count)]
         adj_set: list[set[int]] = [set() for _ in range(n_count)]
