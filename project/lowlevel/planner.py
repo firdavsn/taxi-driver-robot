@@ -90,7 +90,39 @@ class PlannerConfig:
     sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
     sampler_bias_exponent: float = 2.0       # medial_axis: weight exponent on EDT
     seed: int | None = None
-    
+
+    # ---- Arrival-corridor edge filter ----------------------------------------
+    #
+    # When True, _check_segment performs an additional validity check at the
+    # destination node of each candidate PRM edge: it samples points inside the
+    # robot's forward collision corridor (oriented along the approach angle
+    # theta = atan2(dy, dx)) and verifies all of them are obstacle-free under
+    # the world's inflated free_mask.
+    #
+    # Motivation: the world's is_free() treats the robot as a circle of radius
+    # clearance_m. A node can be "free" by this circular test yet still be
+    # unreachable in practice because the robot's forward collision corridor --
+    # a rectangle or ellipse extending corridor_stop_dist_m ahead and
+    # corridor_halfwidth_m to each side -- clips a wall when the robot arrives
+    # from a specific direction. Autodrive detects this via its lidar corridor
+    # gate and immediately issues S_BLOCKED, triggering a replan loop. Filtering
+    # such edges at PRM build time eliminates this class of false-free nodes
+    # from the roadmap entirely.
+    #
+    # Cost: one batch is_free query (~20–80 pts) per validated edge. Edges that
+    # already fail the substep walk never reach this check. Only edges that pass
+    # the walk but fail the corridor check incur measurable overhead, which is
+    # small relative to total build time on typical arena maps.
+    #
+    # When False: _check_segment behaves exactly as before (substep walk only).
+    # Set False to: benchmark corridor-check overhead; use on open maps where
+    # no alley is narrower than corridor_stop_dist_m; or when the corridor
+    # params have not yet been calibrated to match AutoDriveCorridorConfig.
+    check_arrival_corridor: bool  = False       # master toggle; see above
+    corridor_halfwidth_m:   float = 0.15        # lateral half-extent [m]
+    corridor_stop_dist_m:   float = 0.4         # forward extent [m]
+    corridor_shape:         str   = 'ellipse'   # 'ellipse' | 'rectangle'
+
     # ---- Obstacle-density-biased supplementary sampling ----------------------
     #
     # When True, _prm_build appends a second batch of nodes after the primary
@@ -392,7 +424,44 @@ class Planner:
                        for x, y in zip(xs, ys))
         if not free or self._dist_batch_fn is None:
             return free, inf
+        theta = atan2(b.y - a.y, b.x - a.x)
+        if not self._check_corridor_at_node(b, theta):
+            return False, inf
         return free, float(self._dist_batch_fn(xs, ys).min())
+    
+    def _check_corridor_at_node(self, node: Node, theta: float) -> bool:
+        """True iff the arrival corridor at node (facing theta) is obstacle-free.
+
+        Samples a grid inside the ellipse/rectangle (corridor_halfwidth_m wide,
+        corridor_stop_dist_m long) in robot frame, rotates by theta, checks
+        world. Returns True immediately if corridor_halfwidth_m <= 0 (disabled).
+        """
+        cfg = self.cfg
+        if not cfg.check_arrival_corridor:
+            return True
+        hw = cfg.corridor_halfwidth_m
+        sd = cfg.corridor_stop_dist_m
+        if hw <= 0.0 or sd <= 0.0:
+            return True
+        n_fwd = max(2, int(ceil(sd / cfg.connect_step)))
+        n_lat = max(2, int(ceil(2.0 * hw / cfg.connect_step)))
+        xs_r = np.linspace(0.0, sd, n_fwd)
+        ys_r = np.linspace(-hw, hw, n_lat)
+        xg, yg = np.meshgrid(xs_r, ys_r)
+        xg = xg.ravel()
+        yg = yg.ravel()
+        if cfg.corridor_shape == 'ellipse':
+            inside = (xg / sd) ** 2 + (yg / hw) ** 2 < 1.0
+            xg = xg[inside]
+            yg = yg[inside]
+        cos_t = np.cos(theta)
+        sin_t = np.sin(theta)
+        xs_w = node.x + cos_t * xg - sin_t * yg
+        ys_w = node.y + sin_t * xg + cos_t * yg
+        if self._is_free_batch_fn is not None:
+            return bool(self._is_free_batch_fn(xs_w, ys_w).all())
+        return all(self._is_free_xy(float(x), float(y))
+                   for x, y in zip(xs_w, ys_w))
 
     def _cost_factor(self, dist_min: float) -> float:
         """Edge-cost multiplier from min wall-dist along edge.
@@ -605,6 +674,20 @@ class Planner:
     def prm_nodes(self) -> list[Node] | None:
         """Live PRM sample list (None until first plan call builds the roadmap)."""
         return self._prm_nodes
+
+    def prm_edges(self) -> list[tuple[Node, Node]] | None:
+        """Confirmed-free PRM edges (None until roadmap is built).
+
+        Returns one (a, b) pair per edge that A* has lazily validated as
+        collision-free (i.e. present in _edge_factor). Unchecked edges and
+        edges confirmed blocked (_edge_blocked) are excluded. Only edges
+        touched by at least one plan query appear here, so the set grows
+        as more of the roadmap is explored.
+        """
+        if self._prm_nodes is None:
+            return None
+        nodes = self._prm_nodes
+        return [(nodes[i], nodes[j]) for i, j in self._edge_factor]
 
     def _prm_edge_free(self, i: int, j: int) -> tuple[bool, float]:
         """Lazy edge validity (sticky). Returns (free, factor); factor=1 if blocked."""

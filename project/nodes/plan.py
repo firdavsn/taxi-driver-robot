@@ -415,7 +415,7 @@ class PlannerNode(RclpyNode):
         self.pubobsmap.publish(msg)
 
     def cb_pub_prm_samples(self) -> None:
-        """PRM_VIZ Hz timer: pub roadmap nodes as POINTS for RVIZ debug.
+        """PRM_VIZ Hz timer: pub roadmap nodes + edges as markers for RVIZ debug.
         Live-read each tick so any future resample auto-propagates within
         one period. Empty MarkerArray clears RVIZ before first plan call.
         """
@@ -425,10 +425,19 @@ class PlannerNode(RclpyNode):
         if not samples:
             self.pub_prm_samples.publish(MarkerArray())
             return
-        pts = [(n.x, n.y) for n in samples]
-        mc  = MarkersCreator(self)
-        mc.add_points(pts, ns='prm_samples', frame_id='map',
+        mc = MarkersCreator(self)
+        # Nodes: magenta dots.
+        mc.add_points([(n.x, n.y) for n in samples],
+                      ns='prm_samples', frame_id='map',
                       color=MAGENTA, size=0.05)
+        # Edges: blue line segments (one LINE_LIST marker, two pts per edge).
+        edges = self.planner.prm_edges()
+        if edges:
+            mc.add_line_list(
+                [(a.x, a.y) for a, _ in edges],
+                [(b.x, b.y) for _, b in edges],
+                ns='prm_edges', frame_id='map',
+                color=BLUE, width=0.01)
         mc.publish(self.pub_prm_samples)
 
     def cb_pub_dyn_obstacle_markers(self) -> None:

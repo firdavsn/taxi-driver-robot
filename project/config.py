@@ -358,6 +358,14 @@ class PlannerNodeConfig:
         sampler_kind         = 'uniform',
         sampler_noise_m      = 0.10,
         seed                 = None,
+        # Arrival-corridor edge filter: reject PRM edges whose destination node
+        # has a wall inside the robot's forward collision corridor. Mirrors
+        # AutoDriveCorridorConfig so the planner and autodrive agree on what
+        # is reachable. See PlannerConfig.check_arrival_corridor for full docs.
+        check_arrival_corridor = False,
+        corridor_halfwidth_m   = 0.1,
+        corridor_stop_dist_m   = 0.3,
+        corridor_shape         = 'ellipse',
         # Alley-dense supplementary sampling: after the primary sampler runs,
         # concentrate extra nodes in tight corridors and doorways where the
         # primary sampler places too few. See PlannerConfig.alley_dense_sampling.
