@@ -27,36 +27,16 @@ import traceback
 from math import pi
 import numpy as np
 
-from project.drivesystem.encoder import Encoder
-from project.drivesystem.driver  import Driver
+from project.lowlevel.encoder import Encoder
+from project.lowlevel.driver  import Driver
 
 from rclpy.node         import Node
 from sensor_msgs.msg    import JointState
 from std_msgs.msg       import Bool
 
 from project.config import WHEEL_CONTROL_PLUS_CONFIG, ENCODER_CONFIG
-from project.drivesystem.gyro import Gyro
+from project.lowlevel.gyro import Gyro
 
-
-#
-#   Constants
-#
-# Left/right definitions
-LEFT   = 0
-RIGHT  = 1
-MOTORS = 2
-
-LEFTNAME  = 'leftwheel'
-RIGHTNAME = 'rightwheel'
-GYRONAME  = 'gyro'
-MOTORNUM  = {LEFTNAME:LEFT, RIGHTNAME:RIGHT}
-assert MOTORS == len(MOTORNUM)
-
-
-
-#
-#   Utilities
-#
 def sat(x, limit):
     """Clamp x to [-limit, +limit]."""
     return min(max(x, -limit), limit)
@@ -73,10 +53,17 @@ def inflate(x, offset):
     elif (x < -1.0): return (x - offset)
     else:            return (x)
 
+# Left/right definitions
+LEFT   = 0
+RIGHT  = 1
+MOTORS = 2
 
-#
-#   Wheel Control Node Class
-#
+LEFTNAME  = 'leftwheel'
+RIGHTNAME = 'rightwheel'
+GYRONAME  = 'gyro'
+MOTORNUM  = {LEFTNAME:LEFT, RIGHTNAME:RIGHT}
+assert MOTORS == len(MOTORNUM)
+
 class WheelControlNode(Node):
     def __init__(self, name):
         """Initialize the node, hardware interfaces, publishers, subscriber, and timer."""

@@ -31,9 +31,10 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from shared169.planartransform import PlanarTransform
 
-from project.planning.world import OccupancyGridWorld
-from project.planning.trajopt.trajopt_solver import robot_kinematics, solve_sqp
+from project.lowlevel.world import OccupancyGridWorld
+from project.lowlevel.trajopt_solver import robot_kinematics, solve_sqp
 from project.config import TRAJOPT_CONFIG, AUTODRIVE_CONFIG, PLANNER_CONFIG
+from project.nodes.util     import MarkersCreator, YELLOW, ORANGE, RED
 
 
 def _wrap(a: float) -> float:
@@ -42,6 +43,48 @@ def _wrap(a: float) -> float:
 
 def _sat(v: float, lim: float) -> float:
     return max(-lim, min(lim, v))
+
+
+def _path_arc_states(
+        x_init: np.ndarray,
+        waypoints: list,
+        N: int,
+        dt: float,
+        v_max: float,
+) -> np.ndarray:
+    """Arc-length sample of (x_init -> waypts) polyline at v_max*dt/step.
+
+    Returns (N+1, 3) x_nom seed for SQP linearization. Theta is bearing
+    along the path segment containing each sample (last value held past
+    path end). Beats _dummy_rollout for x_nom because the planner already
+    routes waypts inside the EDT corridor (clearance >= dsafe), so this
+    seed satisfies (8c) by construction. _dummy_rollout's P-ctrl can cut
+    corners + drift through walls -- a violated linearization point that
+    used to crash OSQP and now just costs slack.
+    """
+    pts = np.empty((len(waypoints) + 1, 2), dtype=float)
+    pts[0] = (x_init[0], x_init[1])
+    for i, w in enumerate(waypoints):
+        pts[i + 1] = (w[0], w[1])
+    seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    cum = np.concatenate(([0.0], np.cumsum(seg)))
+    total = float(cum[-1])
+    step = v_max * dt
+
+    x_nom = np.zeros((N + 1, 3))
+    x_nom[0] = x_init
+    last_th = float(x_init[2])
+    for k in range(1, N + 1):
+        s = min(k * step, total)
+        i = max(0, min(int(np.searchsorted(cum, s)) - 1, len(seg) - 1))
+        alpha = (s - cum[i]) / seg[i] if seg[i] > 1e-9 else 0.0
+        px = pts[i, 0] + alpha * (pts[i + 1, 0] - pts[i, 0])
+        py = pts[i, 1] + alpha * (pts[i + 1, 1] - pts[i, 1])
+        dx, dy = pts[i + 1, 0] - pts[i, 0], pts[i + 1, 1] - pts[i, 1]
+        if dx * dx + dy * dy > 1e-12:
+            last_th = atan2(dy, dx)
+        x_nom[k] = (px, py, last_th)
+    return x_nom
 
 
 def _dummy_rollout(
@@ -140,6 +183,8 @@ class TrajoptNode(Node):
             MarkerArray,        'trajopt/markers',        1)
         self.pub_qp_infeasible = self.create_publisher(
             Bool,               'trajopt/qp_infeasible',  1)
+        self.pub_ref_markers = self.create_publisher(
+            MarkerArray,        'trajopt/ref_markers',    1)
 
         # Subscriptions
         # /obstacle_map = static | dyn so MPC sees dyn obstacles too;
@@ -198,8 +243,17 @@ class TrajoptNode(Node):
         self.w_cur = msg.twist.twist.angular.z
 
     def cb_path(self, msg: Path) -> None:
-        """Load global path waypoints (map frame from planner_node)."""
+        """Load global path waypoints (map frame from planner_node).
+
+        Empty path = planner give-up (goals7 §5): clear waypts + warm-start
+        so MPC stops publishing trajectories.
+        """
         if not msg.poses:
+            self.get_logger().warn(
+                "Empty /path -- clearing waypoints, halting trajopt")
+            self.waypoints.clear()
+            self.x_nom = None
+            self.u_nom = None
             return
         self.waypoints.clear()
         self.x_nom = None   # invalidate warm start for fresh path
@@ -232,6 +286,20 @@ class TrajoptNode(Node):
             np.array([self.v_cur, self.w_cur]),
             tcfg.delay_s)
 
+        # Warm-start sanity: invalidate on pose discontinuity btwn prev solve
+        # lin pt and current x_init. Compare to self.x_nom[0] (prev solve's
+        # x_init); accumulated drift across cb_pose ticks is what matters.
+        # Thresholds are starting values; measure typical delta from logs.
+        if self.x_nom is not None:
+            dxy = float(np.linalg.norm(x_init[:2] - self.x_nom[0, :2]))
+            dth = abs(_wrap(float(x_init[2] - self.x_nom[0, 2])))
+            if dxy > 0.10 or dth > 0.30:
+                self.get_logger().warn(
+                    f"pose discontinuity: dxy={dxy:.3f}m dth={dth:.3f}rad; "
+                    "invalidating warm start")
+                self.x_nom = None
+                self.u_nom = None
+
         # 2. Greedy waypoint advancement. Pop while inside d_accept_m, but cap
         # at 3 pops/tick so dense waypoints don't get race-skipped past the
         # bot's actual progress in a single solve cycle.
@@ -252,14 +320,23 @@ class TrajoptNode(Node):
         x_refs, u_refs = _dummy_rollout(
             x_init, wp_list, tcfg.horizon_n, tcfg.dt_s, v_max, wz_max)
 
-        # 4. Warm start: shift previous solution forward one step if available
+        # 3b. Publish reference trajectory markers for debugging
+        t_gen_ref = self.get_clock().now()
+
+        # 4. Warm start: shift previous solution forward one step if available.
+        # On first solve (or after invalidate), seed x_nom from arc-length
+        # interp of path waypts -- corridor-centered by construction, so
+        # the linearization starts in the feasible region. u_nom from the
+        # dummy P-ctrl is fine; SQP refines both.
         if self.x_nom is not None and self.u_nom is not None:
             x_nom = np.concatenate(
                 [self.x_nom[1:], self.x_nom[-1:]], axis=0)
             u_nom = np.concatenate(
                 [self.u_nom[1:], self.u_nom[-1:]], axis=0)
         else:
-            x_nom, u_nom = x_refs.copy(), u_refs.copy()
+            x_nom = _path_arc_states(
+                x_init, wp_list, tcfg.horizon_n, tcfg.dt_s, v_max)
+            u_nom = u_refs.copy()
 
         # 5. SQP solve
         Q      = np.diag([tcfg.q_xy, tcfg.q_xy, tcfg.q_theta])
@@ -284,6 +361,7 @@ class TrajoptNode(Node):
             if x_opt is None or u_opt is None:
                 self.get_logger().warn("QP infeasible -- publishing qp_infeasible flag")
                 self.pub_qp_infeasible.publish(Bool(data=True))
+                self._publish_ref_markers(x_refs, t_gen_ref, infeasible=True)
                 return
         except Exception as ex:
             self.get_logger().error(f"SQP solve error: {ex}")
@@ -296,6 +374,7 @@ class TrajoptNode(Node):
 
         self.pub_qp_infeasible.publish(Bool(data=False))
         t_gen = self.get_clock().now()
+        self._publish_ref_markers(x_refs, t_gen_ref, infeasible=False)
         self._publish_trajectory(x_opt, u_opt, t_gen)
         self._publish_markers(x_opt, t_gen)
 
@@ -335,74 +414,40 @@ class TrajoptNode(Node):
         self.pub_controls.publish(ctrl_msg)
 
     def _publish_markers(self, x_opt: np.ndarray, t_gen) -> None:
-        """Publish three marker types on /trajopt/markers for RViz debugging:
-        1. LINE_STRIP (green)   -- spatial path of optimized states
-        2. SPHERE_LIST (blue)   -- state positions
-        3. ARROW per state (yellow) -- heading at each state
+        """Pub 3 marker layers on /trajopt/markers for RVIZ debug:
+        LINE_STRIP (green) traj, SPHERE_LIST (blue) states, ARROW (yellow) hdg.
         """
-        stamp    = t_gen.to_msg()
-        frame_id = 'map'
-        markers  = []
-        N = TRAJOPT_CONFIG.trajopt.horizon_n
+        stamp = t_gen.to_msg()
+        N     = TRAJOPT_CONFIG.trajopt.horizon_n
+        pts   = [(float(x_opt[k, 0]), float(x_opt[k, 1])) for k in range(N + 1)]
 
-        pts = [Point(x=float(x_opt[k, 0]),
-                     y=float(x_opt[k, 1]),
-                     z=0.0)
-               for k in range(N + 1)]
-
-        # 1. LINE_STRIP
-        line = Marker()
-        line.header.stamp    = stamp
-        line.header.frame_id = frame_id
-        line.ns     = 'trajopt'
-        line.id     = 0
-        line.type   = Marker.LINE_STRIP
-        line.action = Marker.ADD
-        line.scale  = Vector3(x=0.025, y=0.0, z=0.0)
-        line.color.r = 0.0; line.color.g = 1.0
-        line.color.b = 0.0; line.color.a = 0.9
-        line.points  = pts
-        markers.append(line)
-
-        # 2. SPHERE_LIST
-        spheres = Marker()
-        spheres.header.stamp    = stamp
-        spheres.header.frame_id = frame_id
-        spheres.ns     = 'trajopt'
-        spheres.id     = 1
-        spheres.type   = Marker.SPHERE_LIST
-        spheres.action = Marker.ADD
-        spheres.scale  = Vector3(x=0.04, y=0.04, z=0.04)
-        spheres.color.r = 0.0; spheres.color.g = 0.4
-        spheres.color.b = 1.0; spheres.color.a = 0.8
-        spheres.points  = pts
-        markers.append(spheres)
-
-        # 3. ARROW per state (heading)
+        mc = MarkersCreator(self)
+        mc.add_line_strip(pts, ns='trajopt', id=0, stamp=stamp,
+                          color=(0.0, 1.0, 0.0, 0.9), width=0.025)
+        mc.add_sphere_list(pts, ns='trajopt', id=1, stamp=stamp,
+                           color=(0.0, 0.4, 1.0, 0.8), radius=0.02)
         for k in range(N + 1):
-            px, py, th = (float(x_opt[k, 0]),
-                          float(x_opt[k, 1]),
-                          float(x_opt[k, 2]))
-            arr = Marker()
-            arr.header.stamp    = stamp
-            arr.header.frame_id = frame_id
-            arr.ns     = 'trajopt_heading'
-            arr.id     = k
-            arr.type   = Marker.ARROW
-            arr.action = Marker.ADD
-            arr.pose.position.x = px
-            arr.pose.position.y = py
-            arr.pose.position.z = 0.0
-            arr.pose.orientation = Quaternion(
-                x=0.0, y=0.0,
-                z=float(sin(0.5 * th)),
-                w=float(cos(0.5 * th)))
-            arr.scale = Vector3(x=0.08, y=0.015, z=0.015)
-            arr.color.r = 1.0; arr.color.g = 0.9
-            arr.color.b = 0.0; arr.color.a = 0.7
-            markers.append(arr)
+            mc.add_arrow(float(x_opt[k, 0]), float(x_opt[k, 1]),
+                         float(x_opt[k, 2]),
+                         ns='trajopt_heading', id=k, stamp=stamp,
+                         shaft_len=0.08, shaft_dia=0.015, head_dia=0.015,
+                         color=(*YELLOW[:3], 0.7))
+        mc.publish(self.pub_markers)
 
-        self.pub_markers.publish(MarkerArray(markers=markers))
+    def _publish_ref_markers(self, x_refs: np.ndarray, t_gen, *, infeasible: bool = False) -> None:
+        """Pub reference trajectory on /trajopt/ref_markers for RVIZ debug.
+        Orange normally; red when the QP is infeasible."""
+        stamp = t_gen.to_msg()
+        N     = TRAJOPT_CONFIG.trajopt.horizon_n
+        pts   = [(float(x_refs[k, 0]), float(x_refs[k, 1])) for k in range(N + 1)]
+        base_color = RED if infeasible else ORANGE
+
+        mc = MarkersCreator(self)
+        mc.add_line_strip(pts, ns='ref', id=0, stamp=stamp,
+                          color=(*base_color[:3], 0.8), width=0.025)
+        mc.add_sphere_list(pts, ns='ref', id=1, stamp=stamp,
+                           color=(*base_color[:3], 0.7), radius=0.02)
+        mc.publish(self.pub_ref_markers)
 
     # -----------------------------------------------------------------------
     # Helpers

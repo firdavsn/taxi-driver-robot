@@ -64,9 +64,9 @@ def generate_launch_description():
 
 
     node_trajopt = Node(
-        name       = 'trajopt_node',
+        name       = 'trajopt',
         package    = 'project',
-        executable = 'trajopt_node',
+        executable = 'trajopt',
         output     = 'screen',
         on_exit    = Shutdown())
 

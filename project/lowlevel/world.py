@@ -209,6 +209,45 @@ class OccupancyGridWorld:
         self._refresh()
         self._version += 1
 
+    def augment_robot_detections(self, tower_radius_m: float,
+                                 body_radius_m: float) -> int:
+        """Find tower-shaped clusters in _dyn_mask -> inflate to body_radius.
+
+        Other robots show up as tiny lidar-tower clusters (~3.5 cm cylinder
+        is all we see; 30 cm chassis is below scan plane). Without this,
+        PRM routes through the chassis. _refresh + version++ iff any cell
+        flipped (PRM lazy edges re-validate). Returns detection count.
+        """
+        # NOTE: three detectors available -- swap by editing the import +
+        # call below. Tuning: scripts/tune_robot_detect.py.
+        from project.lowlevel.robot_detect import (
+            check_for_semicircles_simple,
+            # check_for_semicircles_kasa,
+            # check_for_semicircles_hough,
+        )
+        if not self._dyn_mask.any():
+            return 0
+        detections = check_for_semicircles_simple(
+            self._dyn_mask, self.res, (self.ox, self.oy), tower_radius_m)
+        if not detections:
+            return 0
+
+        yy, xx = np.ogrid[:self.H, :self.W]
+        body_cells = body_radius_m / self.res
+        changed = False
+        for cx, cy, _r in detections:
+            cu = (cx - self.ox) / self.res - 0.5
+            cv = (cy - self.oy) / self.res - 0.5
+            disk = (xx - cu) ** 2 + (yy - cv) ** 2 <= body_cells ** 2
+            if (disk & ~self._dyn_mask).any():
+                self._dyn_mask |= disk
+                changed = True
+
+        if changed:
+            self._refresh()
+            self._version += 1
+        return len(detections)
+
     def occupancy_grid(self) -> np.ndarray:
         """(H, W) int8: 100 where (static OR dyn), 0 elsewhere. RVIZ-ready."""
         return np.where(self._static_occ | self._dyn_mask,
@@ -220,3 +259,47 @@ class OccupancyGridWorld:
         dist = ndi.distance_transform_edt(~eff_occ) * self.res
         self.free_mask = np.ascontiguousarray(dist >= self.clearance_m)
         self.dist = np.ascontiguousarray(dist.astype(np.float32))
+
+    def _bresenham(self, u_start: int, v_start: int, u_end: int, v_end: int) -> list[tuple[int, int]]:
+        """Bresenham's line algorithm: grid cells along ray from start to end (inclusive).
+        
+        Used for ray-casting in scan accumulation: all cells along the ray from
+        origin (u_start, v_start) to hit (u_end, v_end) are marked as free with
+        decayed log-odds (they were traversed by the laser beam).
+        
+        Args:
+            u_start, v_start: Origin cell (u, v) in grid coordinates
+            u_end, v_end: Hit cell (u, v) in grid coordinates
+            
+        Returns:
+            List of (u, v) grid cells along the ray, inclusive of start and end.
+        """
+        du = abs(u_end - u_start)
+        dv = abs(v_end - v_start)
+        u_step = 1 if u_end > u_start else -1
+        v_step = 1 if v_end > v_start else -1
+        
+        cells = []
+        
+        if du > dv:
+            # More horizontal: step in u direction
+            err = du / 2.0
+            v = v_start
+            for u in range(u_start, u_end + u_step, u_step):
+                cells.append((u, v))
+                err -= dv
+                if err < 0:
+                    v += v_step
+                    err += du
+        else:
+            # More vertical: step in v direction
+            err = dv / 2.0
+            u = u_start
+            for v in range(v_start, v_end + v_step, v_step):
+                cells.append((u, v))
+                err -= du
+                if err < 0:
+                    u += u_step
+                    err += dv
+        
+        return cells

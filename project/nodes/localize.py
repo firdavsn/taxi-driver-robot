@@ -44,6 +44,7 @@ from visualization_msgs.msg     import Marker, MarkerArray
 from shared169.planartransform  import PlanarTransform
 
 from project.config import LOCALIZE_CONFIG
+from project.nodes.util         import MarkersCreator
 
 
 
@@ -232,9 +233,12 @@ class LocalizeNode(Node):
 
         # Wall-point viz (cached so cb_scan can re-publish with each scan).
         wall_xy = self._wall_xy_from_sparse(self.wallpts, res)
-        self._walls_marker = self._make_points_marker(
-            wall_xy, ns='walls', frame='grid', timestamp=mapmsg.header.stamp)
-        self._publish_markers([self._walls_marker])
+        mc = MarkersCreator(self)
+        self._walls_marker = mc.add_points(
+            wall_xy, ns='walls', frame_id='grid',
+            stamp=mapmsg.header.stamp,
+            color=(0.0, 0.0, 1.0, 1.0), size=0.03)
+        mc.publish(self.pubmarker)
 
         self.get_logger().info(
             "Received %dx%d map at resolution %4.3fm -> %5.3fm x %5.3fm" %
@@ -446,71 +450,19 @@ class LocalizeNode(Node):
                           scan_bad: np.ndarray, wall_bad: np.ndarray,
                           timestamp) -> None:
         """Walls + green good pairs + red outliers, all in one MarkerArray."""
-        markers: list[Marker] = [self._walls_marker]
+        mc = MarkersCreator(self)
+        mc.add(self._walls_marker)
         if scan_good.shape[0] > 0:
-            markers.append(self._make_lines_marker(
-                scan_good, wall_good, ns='scan_wall_pairs', frame='grid',
-                timestamp=timestamp,
-                color=(0.0, 1.0, 0.0, 0.8), scale=0.01))
+            mc.add_line_list(scan_good, wall_good,
+                             ns='scan_wall_pairs', frame_id='grid',
+                             stamp=timestamp,
+                             color=(0.0, 1.0, 0.0, 0.8), width=0.01)
         if scan_bad.shape[0] > 0:
-            markers.append(self._make_lines_marker(
-                scan_bad, wall_bad, ns='scan_wall_outliers', frame='grid',
-                timestamp=timestamp,
-                color=(1.0, 0.0, 0.0, 0.6), scale=0.01))
-        self._publish_markers(markers)
-
-    def _make_points_marker(self, points, ns: str = 'points',
-                            frame: str = 'grid', timestamp=None,
-                            color=(0.0, 0.0, 1.0, 1.0),
-                            scale: float = 0.03) -> Marker:
-        """Build a POINTS Marker from a list/array of (x,y) points."""
-        if timestamp is None:
-            timestamp = self.get_clock().now().to_msg()
-
-        m = Marker()
-        m.header.stamp    = timestamp
-        m.header.frame_id = frame
-        m.ns     = ns
-        m.id     = 0
-        m.action = Marker.ADD
-        m.type   = Marker.POINTS
-        m.pose   = Pose()
-        m.scale  = Vector3(x=scale, y=scale, z=scale)
-        m.color  = ColorRGBA(r=color[0], g=color[1], b=color[2], a=color[3])
-        m.points = [Point(x=float(p[0]), y=float(p[1]), z=0.0) for p in points]
-        return m
-
-    def _make_lines_marker(self, p1s, p2s, ns: str = 'lines',
-                           frame: str = 'grid', timestamp=None,
-                           color=(0.0, 1.0, 0.0, 1.0),
-                           scale: float = 0.01) -> Marker:
-        """Build a LINE_LIST Marker from paired (start, end) points."""
-        if timestamp is None:
-            timestamp = self.get_clock().now().to_msg()
-
-        m = Marker()
-        m.header.stamp    = timestamp
-        m.header.frame_id = frame
-        m.ns     = ns
-        m.id     = 0
-        m.action = Marker.ADD
-        m.type   = Marker.LINE_LIST
-        m.pose   = Pose()
-        # LINE_LIST: only scale.x (line width) is honored.
-        m.scale  = Vector3(x=scale, y=0.0, z=0.0)
-        m.color  = ColorRGBA(r=color[0], g=color[1], b=color[2], a=color[3])
-        pts = []
-        for p1, p2 in zip(p1s, p2s):
-            pts.append(Point(x=float(p1[0]), y=float(p1[1]), z=0.0))
-            pts.append(Point(x=float(p2[0]), y=float(p2[1]), z=0.0))
-        m.points = pts
-        return m
-
-    def _publish_markers(self, markers: list[Marker]) -> None:
-        """Pub a list of Markers as a single MarkerArray."""
-        arr = MarkerArray()
-        arr.markers.extend(markers)
-        self.pubmarker.publish(arr)
+            mc.add_line_list(scan_bad, wall_bad,
+                             ns='scan_wall_outliers', frame_id='grid',
+                             stamp=timestamp,
+                             color=(1.0, 0.0, 0.0, 0.6), width=0.01)
+        mc.publish(self.pubmarker)
 
 
 def main(args: list[str] | None = None) -> None:

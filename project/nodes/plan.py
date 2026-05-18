@@ -4,17 +4,17 @@ planner_node.py
 ROS2 wrapper around decoupled project.planning.Planner. Owns sub/pub +
 TF lookups + frame translation; algos live in project.planning.
 
-Replan flow (driven by /path_blocked from autodrive):
+Replan flow (driven by S_BLOCKED state in /autodrive_status):
   IDLE -> COLLECTING: clear obstacle log-odds + dyn_mask.
   COLLECTING: log-odds-accum N scans (hits filtered to free cells >=
               wall_margin from static walls).
   COLLECTING -> PLANNING: commit_obstacles -> dyn_mask, refresh, version++;
               PRM re-validates lazy edges, routes around. Pub path.
-  PLANNING -> IDLE: hold until next /path_blocked=True (brute reset).
+  PLANNING -> IDLE: hold until next BLOCKED rising-edge (brute reset).
 
 Node:         /planner
 Subscribe:    /pose, /planner_goal_pose, /map (TRANSIENT_LOCAL),
-              /initialpose (debug), /path_blocked, /scan
+              /initialpose (debug), /autodrive_status, /scan
 Publish:      /path (map frame), /obstacle_map (1 Hz, debug)
 TF Listen:    <any> -> map (goal-frame conv)
 """
@@ -35,18 +35,22 @@ from geometry_msgs.msg            import (Point, Pose, PoseStamped,
                                           Quaternion, Vector3)
 from nav_msgs.msg                 import OccupancyGrid, Path
 from sensor_msgs.msg              import LaserScan
-from std_msgs.msg                 import Bool, ColorRGBA
+from std_msgs.msg                 import ColorRGBA, Int32MultiArray
 from visualization_msgs.msg       import Marker, MarkerArray
 
 from shared169.planartransform    import PlanarTransform
 
-from project.planning.planner     import Node as PNode, Planner
-from project.planning.world       import OccupancyGridWorld
-from project.config import PLANNER_CONFIG
+from project.lowlevel.planner     import Node as PNode, Planner
+from project.lowlevel.world       import OccupancyGridWorld
+from project.config import PLANNER_CONFIG, DETECTOR_CONFIG
+from project.nodes.util           import MarkersCreator, BLUE, GREEN, MAGENTA
 
 
-# Replan-event states.
+# Replan-event states (internal SM).
 IDLE, COLLECTING, PLANNING = 'IDLE', 'COLLECTING', 'PLANNING'
+
+# /autodrive_status state enum (mirrors autodrive.py).
+S_IDLE, S_DRIVING, S_BLOCKED, S_DONE, S_GAVE_UP = 0, 1, 2, 3, 4
 
 
 class PlannerNode(RclpyNode):
@@ -65,6 +69,20 @@ class PlannerNode(RclpyNode):
         # Replan event state machine.
         self._state: str = IDLE
         self._scans_collected: int = 0
+        # Consecutive replan cycles since bot last escaped a block. Reset
+        # on (S_BLOCKED -> S_DRIVING on our latest path_id) -- i.e. the bot
+        # actually got moving again -- or on fresh goal. Plan-publication
+        # itself is NOT a reset: planner often produces valid paths through
+        # still-blocked corridors, so reset-on-publish would oscillate 0->1
+        # forever. >= replan_max_attempts -> give up.
+        self._replan_attempts: int = 0
+
+        # Path-ID gating (goals7 §2.2). _pub_path_id increments on every
+        # /path publish (incl. empty give-up); we ignore BLOCKED triggers
+        # until autodrive's /autodrive_status reports back the same path_id.
+        self._pub_path_id: int = 0
+        self._status_state: int = S_IDLE
+        self._status_path_id: int = 0
 
         self.cfg = PLANNER_CONFIG.planner
         self.algorithm = PLANNER_CONFIG.algorithm
@@ -78,17 +96,26 @@ class PlannerNode(RclpyNode):
         self.pubmarker = self.create_publisher(MarkerArray, '/path_markers', 1)
         self.pubobsmap = self.create_publisher(
             OccupancyGrid, 'obstacle_map', latched_qos)
+        self.pub_dyn_markers = self.create_publisher(
+            MarkerArray, '/dynamic_obstacles_markers', 1)
+        self.pub_prm_samples = self.create_publisher(
+            MarkerArray, '/prm_samples_markers', 1)
 
         self.create_subscription(OccupancyGrid, 'map', self.cb_map, latched_qos)
         self.create_subscription(PoseStamped, 'pose_estimate', self.cb_pose, 10)
         self.create_subscription(PoseStamped, 'planner_goal_pose', self.cb_goal, 10)
         self.create_subscription(
             PoseWithCovarianceStamped, 'initialpose', self.cb_initialpose, 10)
-        self.create_subscription(Bool, 'path_blocked', self.cb_path_blocked, 1)
+        self.create_subscription(
+            Int32MultiArray, 'autodrive_status', self.cb_autodrive_status, 1)
         self.create_subscription(LaserScan, 'scan', self.cb_scan, 1)
 
         self.create_timer(1.0 / float(PLANNER_CONFIG.obstacle.pub_hz),
                           self.cb_pub_obstacle_map)
+        self.create_timer(1.0 / float(PLANNER_CONFIG.obstacle.pub_hz),
+                          self.cb_pub_dyn_obstacle_markers)
+        self.create_timer(float(PLANNER_CONFIG.prm_viz_period_s),
+                          self.cb_pub_prm_samples)
 
         self.tfBuffer = tf2_ros.Buffer()
         self.tflisten = tf2_ros.TransformListener(
@@ -159,49 +186,74 @@ class PlannerNode(RclpyNode):
                 and self.world is not None):
             self.world.clear_obstacle_map()
         self.last_goal_msg = msg
+        # Reset replan attempt counter on fresh goal.
+        self._replan_attempts = 0
 
-        goal_pt = self._to_map(msg, msg.header.frame_id)
-        if goal_pt is None:
-            self.get_logger().warn("Goal TF failed; cannot plan")
-            return
-
-        s = PNode(self.start_pt.x(), self.start_pt.y(), self.start_pt.theta())
-        g = PNode(goal_pt.x(), goal_pt.y(), goal_pt.theta())
-
-        try:
-            path = self.planner.plan(s, g, algorithm=self.algorithm)
-        except Exception as ex:
-            self.get_logger().error(f"Planner crashed: {ex}")
-            traceback.print_exc()
-            self._publish_empty_path(msg.header.stamp)
-            return
-
+        # Try planning with the new goal
+        path = self._try_plan(msg)
+        
         if path is None or len(path) < 2:
             self.get_logger().warn(f"No path ({self.algorithm!r}); empty Path")
             self._publish_empty_path(msg.header.stamp)
             return
 
-        self._fix_orientations(path, g.theta)
-        self._publish_path(path, msg.header.stamp)
-        self.get_logger().info(f"Path published: {len(path)} waypoints")
+        # Get goal point for orientation fixing
+        goal_pt = self._to_map(msg, msg.header.frame_id)
+        if goal_pt is None:
+            self._publish_empty_path(msg.header.stamp)
+            return
+        
+        self._publish_and_finalize_path(path, goal_pt, msg.header.stamp)
 
     # ---- Replan flow --------------------------------------------------
 
-    def cb_path_blocked(self, msg: Bool) -> None:
-        """/path_blocked cb: True => IDLE -> COLLECTING (clear + fresh accum).
-        Re-True during in-flight events ignored. No-op if allow_replan = False.
+    def cb_autodrive_status(self, msg: Int32MultiArray) -> None:
+        """/autodrive_status cb: stash (state, path_id); clear last_goal_msg
+        on terminal states (DONE/GAVE_UP); reset _replan_attempts when bot
+        escapes a block on our latest path; trigger replan on rising-edge
+        into BLOCKED for our latest path (goals7 §2.2).
         """
+        if len(msg.data) < 2:
+            return
+        prev_state = self._status_state
+        self._status_state = int(msg.data[0])
+        self._status_path_id = int(msg.data[1])
+        # Bot escaped a block on the path we just pubbed: real progress, so
+        # the prior consecutive-failure streak no longer counts. Resetting
+        # here (not on plan-publication) prevents the counter oscillating
+        # 0->1->0 when the planner keeps producing valid-but-blocked paths.
+        if (self._status_path_id == self._pub_path_id
+                and prev_state == S_BLOCKED
+                and self._status_state == S_DRIVING):
+            self._replan_attempts = 0
+        # Drop goal once autodrive ack's terminal state on the latest path
+        # we pubbed. Until path_id matches, terminal state refers to an
+        # older path -- keep the goal so a delayed replan stays valid.
+        if (self._status_path_id == self._pub_path_id
+                and self._status_state in (S_DONE, S_GAVE_UP)):
+            self.last_goal_msg = None
+            return
+        # Replan trigger: rising-edge into BLOCKED on our latest path.
+        # Path-ID gate (autodrive's stuck_debounce_s suppresses oscillation
+        # so a rising-edge reflects a genuine multi-cycle block).
+        if not (self._status_state == S_BLOCKED and prev_state != S_BLOCKED):
+            return
         if not PLANNER_CONFIG.allow_replan:
             return
-        if not msg.data or self._state != IDLE:
+        if self._state != IDLE:
             return
         if self.last_goal_msg is None or self.world is None:
             return
-        self.world.clear_obstacle_map()
+        if self._status_path_id != self._pub_path_id:
+            self.get_logger().debug(
+                f"[replan] BLOCKED ignored: status_id={self._status_path_id} "
+                f"!= pub_id={self._pub_path_id}")
+            return
         self._state = COLLECTING
         self._scans_collected = 0
         self.get_logger().info(
-            f"[replan] path blocked -- collecting {PLANNER_CONFIG.obstacle.scan_count} scans")
+            f"[replan] BLOCKED on path {self._status_path_id} -- "
+            f"collecting {PLANNER_CONFIG.obstacle.scan_count} scans")
 
     def cb_scan(self, msg: LaserScan) -> None:
         """/scan cb: accum log-odds when COLLECTING; commit + plan + IDLE
@@ -214,16 +266,63 @@ class PlannerNode(RclpyNode):
         self.get_logger().debug(
             f"[replan] scan {self._scans_collected}/{PLANNER_CONFIG.obstacle.scan_count} "
             f"({n} hits accumulated)")
+
+        # Try Replanning after collected sufficient scans
         if self._scans_collected >= PLANNER_CONFIG.obstacle.scan_count:
             self._state = PLANNING
+            self._replan_attempts += 1
             blocked = self.world.commit_obstacles(PLANNER_CONFIG.obstacle.logodds_threshold)
+            # Inflate other-robot lidar towers to chassis radius (otherwise
+            # PRM routes through their body since only the tower is seen).
+            aug = self.world.augment_robot_detections(
+                DETECTOR_CONFIG.robot_tower_radius_m,
+                DETECTOR_CONFIG.robot_body_radius_m)
             self.get_logger().info(
-                f"[replan] {blocked} cells blocked -> replanning")
+                f"[replan] attempt {self._replan_attempts}/"
+                f"{PLANNER_CONFIG.replan_max_attempts}: "
+                f"{blocked} cells blocked, {aug} robot tower(s) inflated "
+                f"-> replanning")
             # Push fresh /obstacle_map so trajopt sees new dyn cells in ~100ms
             # (not 1Hz timer tick) -- keeps MPC + global plan in sync on commit.
             self.cb_pub_obstacle_map()
-            self.cb_goal(self.last_goal_msg)
-            self._state = IDLE
+
+            # Try to plan with current (static + dynamic) obstacles
+            path = self._try_plan(self.last_goal_msg)
+            goal_pt = self._to_map(self.last_goal_msg, self.last_goal_msg.header.frame_id)
+
+            if path is not None:
+                # Path found; publish. Counter is NOT reset here -- the path
+                # may still route through a blocked corridor. Reset is driven
+                # by autodrive's S_BLOCKED -> S_DRIVING ack (see cb_autodrive_status).
+                self._publish_and_finalize_path(path, goal_pt, self.last_goal_msg.header.stamp)
+                return
+
+            # No path; clear dyn obstacles + retry once (within same attempt).
+            self.get_logger().warn(
+                "[replan] No path found to goal. "
+                "Clearing dynamic obstacles and retrying.")
+            self.world.clear_obstacle_map()
+            path = self._try_plan(self.last_goal_msg)
+            if path is not None:
+                self._publish_and_finalize_path(path, goal_pt, self.last_goal_msg.header.stamp)
+                return
+
+            # Both attempts failed. Either retry from COLLECTING (let bot
+            # gather fresh scans -- maybe it moved) or give up after K.
+            if self._replan_attempts < PLANNER_CONFIG.replan_max_attempts:
+                self.get_logger().warn(
+                    f"[replan] attempt {self._replan_attempts} failed; "
+                    f"re-collecting scans for next attempt")
+                self._state = COLLECTING
+                self._scans_collected = 0
+            else:
+                self.get_logger().error(
+                    f"[give-up] {self._replan_attempts} consecutive replan "
+                    f"failures; halting bot. New goal needed to reset.")
+                self._publish_empty_path(self.last_goal_msg.header.stamp)
+                self.last_goal_msg = None
+                self._replan_attempts = 0
+                self._state = IDLE
 
     def _accumulate_scan(self, scan: LaserScan) -> int:
         """Project scan -> map, filter (in-bounds, free, EDT-margin),
@@ -246,8 +345,56 @@ class PlannerNode(RclpyNode):
         free = self.world.is_free_batch(xm, ym)
         wall_dist = self.world.dist_at_batch(xm, ym)
         keep = free & (wall_dist >= PLANNER_CONFIG.obstacle.wall_margin_m)
+
+        # Decay free cells
+        ou = int((self.start_pt.x() - self.world.ox) / self.world.res)
+        ov = int((self.start_pt.y() - self.world.oy) / self.world.res)
+        hu = ((xm[keep] - self.world.ox) / self.world.res).astype(np.intp)
+        hv = ((ym[keep] - self.world.oy) / self.world.res).astype(np.intp)
+        free_us, free_vs = [], []
+        for hu_i, hv_i in zip(hu, hv):
+            # Bresenham ray from origin to hit, excluding the hit cell itself
+            # (hit is accumulated separately with obstacle log-odds)
+            for cu, cv in self.world._bresenham(ou, ov, hu_i, hv_i)[:-1]:
+                free_us.append(cu)
+                free_vs.append(cv)
+        free_xs = np.array(free_us) * self.world.res + self.world.ox
+        free_ys = np.array(free_vs) * self.world.res + self.world.oy
+        self.world.accumulate_scan_logodds(free_xs, free_ys, -PLANNER_CONFIG.obstacle.logodds_decay)
+
         return self.world.accumulate_scan_logodds(
             xm[keep], ym[keep], PLANNER_CONFIG.obstacle.logodds_hit)
+
+    def _try_plan(self, goal_msg: PoseStamped) -> list[PNode] | None:
+        """Attempt to plan from current start to goal. Returns path or None."""
+        if self.planner is None or self.start_pt is None:
+            return None
+        
+        goal_pt = self._to_map(goal_msg, goal_msg.header.frame_id)
+        if goal_pt is None:
+            self.get_logger().warn("Goal TF failed in _try_plan; cannot plan")
+            return None
+
+        s = PNode(self.start_pt.x(), self.start_pt.y(), self.start_pt.theta())
+        g = PNode(goal_pt.x(), goal_pt.y(), goal_pt.theta())
+
+        try:
+            path = self.planner.plan(s, g, algorithm=self.algorithm)
+            return path
+        except Exception as ex:
+            self.get_logger().error(f"Planner crashed in _try_plan: {ex}")
+            traceback.print_exc()
+            return None
+
+    def _publish_and_finalize_path(self, path: list[PNode], goal_pt: PlanarTransform, stamp) -> None:
+        """Align path orientations, publish, log, and mark replan complete.
+        
+        Sets state to IDLE to end the replan state machine.
+        """
+        self._fix_orientations(path, goal_pt.theta())
+        self._publish_path(path, stamp)
+        self.get_logger().info(f"Path published: {len(path)} waypoints")
+        self._state = IDLE
 
     # ---- Obstacle-map publish ------------------------------------------
 
@@ -266,6 +413,55 @@ class PlannerNode(RclpyNode):
         msg.info.origin.orientation.w = 1.0
         msg.data = self.world.occupancy_grid().reshape(-1).tolist()
         self.pubobsmap.publish(msg)
+
+    def cb_pub_prm_samples(self) -> None:
+        """PRM_VIZ Hz timer: pub roadmap nodes + edges as markers for RVIZ debug.
+        Live-read each tick so any future resample auto-propagates within
+        one period. Empty MarkerArray clears RVIZ before first plan call.
+        """
+        if self.planner is None:
+            return
+        samples = self.planner.prm_nodes()
+        if not samples:
+            self.pub_prm_samples.publish(MarkerArray())
+            return
+        mc = MarkersCreator(self)
+        # Nodes: magenta dots.
+        mc.add_points([(n.x, n.y) for n in samples],
+                      ns='prm_samples', frame_id='map',
+                      color=MAGENTA, size=0.05)
+        # Edges: blue line segments (one LINE_LIST marker, two pts per edge).
+        edges = self.planner.prm_edges()
+        if edges:
+            mc.add_line_list(
+                [(a.x, a.y) for a, _ in edges],
+                [(b.x, b.y) for _, b in edges],
+                ns='prm_edges', frame_id='map',
+                color=BLUE, width=0.01)
+        mc.publish(self.pub_prm_samples)
+
+    def cb_pub_dyn_obstacle_markers(self) -> None:
+        """1 Hz timer: pub dyn obstacle cells as MarkerArray for RVIZ."""
+        if self.world is None:
+            return
+
+        dyn_cells = np.where(self.world._dyn_mask)
+        if len(dyn_cells[0]) == 0:
+            # Empty arr clears prev RVIZ markers.
+            self.pub_dyn_markers.publish(MarkerArray())
+            return
+
+        stamp = self.get_clock().now().to_msg()
+        res   = self.map_resolution
+        mc    = MarkersCreator(self)
+        for idx, (v, u) in enumerate(zip(dyn_cells[0], dyn_cells[1])):
+            # Grid (u,v) -> world (x,y) cell-center.
+            x = self.map_origin[0] + (u + 0.5) * res
+            y = self.map_origin[1] + (v + 0.5) * res
+            mc.add_cube(x, y, ns='dynamic_obstacles', id=int(idx),
+                        stamp=stamp, size=(res, res, 0.01),
+                        color=(1.0, 0.5, 0.0, 0.6))   # orange, semi-trans
+        mc.publish(self.pub_dyn_markers)
 
     # ---- Helpers ------------------------------------------------------
 
@@ -298,6 +494,7 @@ class PlannerNode(RclpyNode):
         path[-1].theta = goal_theta
 
     def _publish_path(self, path: list[PNode], stamp) -> None:
+        self._pub_path_id += 1
         msg = Path()
         msg.header.stamp = stamp
         msg.header.frame_id = 'map'
@@ -315,36 +512,19 @@ class PlannerNode(RclpyNode):
         self._publish_path_markers(path, stamp)
 
     def _publish_path_markers(self, path: list[PNode], stamp) -> None:
-        pts = [Point(x=n.x, y=n.y, z=0.0) for n in path]
-
-        line = Marker()
-        line.header.stamp = stamp
-        line.header.frame_id = 'map'
-        line.ns = 'planner_path'
-        line.id = 0
-        line.action = Marker.ADD
-        line.type = Marker.LINE_STRIP
-        line.pose = Pose()
-        line.scale = Vector3(x=0.03, y=0.0, z=0.0)
-        line.color = ColorRGBA(r=0.0, g=1.0, b=0.0, a=1.0)
-        line.points = pts
-
-        points = Marker()
-        points.header.stamp = stamp
-        points.header.frame_id = 'map'
-        points.ns = 'planner_path'
-        points.id = 1
-        points.action = Marker.ADD
-        points.type = Marker.POINTS
-        points.pose = Pose()
-        points.scale = Vector3(x=0.06, y=0.06, z=0.0)
-        points.color = ColorRGBA(r=0.0, g=0.0, b=1.0, a=1.0)
-        points.points = pts
-
-        self.pubmarker.publish(MarkerArray(markers=[line, points]))
+        pts = [(n.x, n.y) for n in path]
+        mc  = MarkersCreator(self)
+        mc.add_line_strip(pts, ns='planner_path', id=0, stamp=stamp,
+                          color=GREEN, width=0.03)
+        mc.add_points(pts, ns='planner_path', id=1, stamp=stamp,
+                      color=BLUE, size=0.06)
+        mc.publish(self.pubmarker)
 
     def _publish_empty_path(self, stamp) -> None:
-        """Empty Path = autodrive halt signal (Goals 6 Sec 7)."""
+        """Empty Path = autodrive halt cmd (goals7 §5 give-up). Increments
+        _pub_path_id so autodrive's status ack uses the new id.
+        """
+        self._pub_path_id += 1
         msg = Path()
         msg.header.stamp = stamp
         msg.header.frame_id = 'map'
