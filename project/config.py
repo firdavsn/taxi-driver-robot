@@ -411,6 +411,14 @@ class BrainNodeConfig:
     play_game:        bool  = True
     tick_hz:          float = 2.0       # decision-loop rate
     goal_dedup_tol_m: float = 0.05      # don't republish goal if within tol
+    # Taxi cab capacity (max simultaneous passengers). Used by the DFS
+    # route solver to enforce load <= capacity at every plan step.
+    capacity:         int   = 2
+    # Weight used in the distance matrix when A* cannot connect two key
+    # nodes via the published PRM edges. Finite (not inf) so the solver
+    # still produces a sequence; large so unreachable hops are strongly
+    # de-prioritized.
+    unreachable_cost: float = 1.0e6
 
 
 @dataclass
