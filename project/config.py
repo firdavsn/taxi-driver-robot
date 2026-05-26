@@ -408,7 +408,7 @@ class BrainNodeConfig:
     a planner goal. Set False when debugging localization / planner in
     isolation.
     """
-    play_game:        bool  = True
+    play_game:        bool  = False
     tick_hz:          float = 2.0       # decision-loop rate
     goal_dedup_tol_m: float = 0.05      # don't republish goal if within tol
 
