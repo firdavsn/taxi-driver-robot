@@ -408,7 +408,7 @@ class BrainNodeConfig:
     received but nothing is published. Set False when debugging
     localization / planner in isolation.
     """
-    play_game:        bool  = False
+    play_game:        bool  = True
     tick_hz:          float = 2.0       # decision-loop rate
     goal_dedup_tol_m: float = 0.05      # don't republish goal if within tol
 
