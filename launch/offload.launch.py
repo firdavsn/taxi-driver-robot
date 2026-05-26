@@ -1,6 +1,7 @@
 """
 Launch all nodes to be offloaded onto an external laptop:
   - rviz2             (viewbot.rviz)
+  - brain             (strategy / waypoint selection)
 
     ros2 launch project offload.launch.py
 """
@@ -70,9 +71,17 @@ def generate_launch_description():
         output     = 'screen',
         on_exit    = Shutdown())
 
+    node_brain = Node(
+        name       = 'brain',
+        package    = 'project',
+        executable = 'brain',
+        output     = 'screen',
+        on_exit    = Shutdown())
+
     return LaunchDescription([
         node_rviz,
         node_map_server,
         node_lifecycle,
         node_trajopt,
+        node_brain,
     ])

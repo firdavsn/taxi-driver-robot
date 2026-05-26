@@ -45,7 +45,8 @@ setup(
             'gyro         = project.nodes.gyro:main',
             'trajopt      = project.nodes.trajopt:main',
             'detect       = project.nodes.detect:main',
-            
+            'brain        = project.nodes.brain:main',
+
             # other
             'encoder      = project.nodes.encoder:main',
             'driver = project.nodes.driver:main',

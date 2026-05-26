@@ -253,6 +253,19 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /autodrive/goal_marker
       Value: true
+    - Class: rviz_default_plugins/Marker
+      Enabled: true
+      Name: BrainTarget
+      Namespaces:
+        brain_target: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /brain_target_marker
+      Value: true
     - Alpha: 0.699999988079071
       Binary representation: false
       Binary threshold: 100
