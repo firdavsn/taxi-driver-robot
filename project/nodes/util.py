@@ -214,6 +214,20 @@ class MarkersCreator:
         m.color = _rgba(color)
         return self._push(m)
 
+    def add_text(self, text: str, x: float, y: float, *,
+                 ns: str, id: int = 0, frame_id: str = 'map',
+                 stamp: Stamp = None,
+                 z: float = 0.0,
+                 color: Color | ColorRGBA = WHITE,
+                 size: float = 0.18) -> Marker:
+        """TEXT_VIEW_FACING at (x,y,z). `size` = text height [m]; only scale.z is honored."""
+        m = self._base(Marker.TEXT_VIEW_FACING, ns, id, frame_id, stamp)
+        m.pose = _pose(x, y, z, 0.0)
+        m.scale = Vector3(x=0.0, y=0.0, z=float(size))
+        m.color = _rgba(color)
+        m.text = text
+        return self._push(m)
+
     def add_arrow(self, x: float, y: float, theta: float, *,
                   ns: str, id: int = 0, frame_id: str = 'map',
                   stamp: Stamp = None,

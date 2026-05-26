@@ -253,7 +253,7 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /autodrive/goal_marker
       Value: true
-    - Class: rviz_default_plugins/Marker
+    - Class: rviz_default_plugins/MarkerArray
       Enabled: true
       Name: BrainTarget
       Namespaces:
@@ -261,7 +261,6 @@ Visualization Manager:
       Topic:
         Depth: 5
         Durability Policy: Volatile
-        Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /brain_target_marker
@@ -280,6 +279,18 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /brain_rides_marker
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: BrainLegend
+      Namespaces:
+        brain_legend: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /brain_legend_marker
       Value: true
     - Alpha: 0.699999988079071
       Binary representation: false

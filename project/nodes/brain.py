@@ -18,29 +18,28 @@ from rclpy.node import Node
 
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped
 from std_msgs.msg import Int32MultiArray
-from visualization_msgs.msg import Marker, MarkerArray
+from visualization_msgs.msg import MarkerArray
 
 from game_msgs.msg import GameState, TaxiState
 
 from project.config import BRAIN_CONFIG
+from project.nodes.util import GREEN, MarkersCreator, ORANGE, RED, YELLOW
 
 # /autodrive_status state enum (mirrors autodrive.py:66).
 S_IDLE, S_DRIVING, S_BLOCKED, S_DONE, S_GAVE_UP = 0, 1, 2, 3, 4
 
 # Ride viz: small sphere at the point, label nudged to the side so the dot
-# and the text don't overlap in a top-down RViz view.
-DOT_DIAM      = 0.10                 # m -- sphere diameter
-PICKUP_COLOR  = (0.2, 0.9, 0.2)      # green
-DROPOFF_COLOR = (1.0, 0.5, 0.1)      # orange
+# and the text don't overlap in a top-down RViz view. Colors come from the
+# shared util presets (GREEN for pickup, ORANGE for dropoff).
+DOT_RADIUS    = 0.05                 # m -- sphere radius (diameter = 0.10)
 LABEL_SIZE    = 0.22                 # m -- text height
 LABEL_OFFSET  = 0.18                 # m -- horizontal nudge off the dot
 
 # Legend: single multi-line text marker in the map frame, off to the side
 # of the play area. Shows everything game-related in one place: clock,
-# score, per-ride price + time-left, and the brain's current pick.
+# score, per-ride price + time-left, and the brain's plan.
 LEGEND_POS  = (-1.2, 1.5, 0.0)     # map-frame (x, y, z); tweak to taste
 LEGEND_SIZE = 0.12                 # text height [m]
-LEGEND_COLOR = (1.0, 1.0, 0.2)     # yellow
 
 
 class BrainNode(Node):
@@ -96,15 +95,16 @@ class BrainNode(Node):
         self.create_subscription(
             PoseWithCovarianceStamped, 'initialpose', self.cb_initialpose, 10)
 
-        # Publishers.
+        # Publishers. All three viz topics are MarkerArray so we can use
+        # MarkersCreator uniformly across the node.
         self.pub_goal = self.create_publisher(
             PoseStamped, 'planner_goal_pose', 10)
         self.pub_marker = self.create_publisher(
-            Marker, '/brain_target_marker', 10)
+            MarkerArray, '/brain_target_marker', 10)
         self.pub_rides = self.create_publisher(
             MarkerArray, '/brain_rides_marker', 10)
         self.pub_legend = self.create_publisher(
-            Marker, '/brain_legend_marker', 10)
+            MarkerArray, '/brain_legend_marker', 10)
 
         self.create_timer(1.0 / BRAIN_CONFIG.tick_hz, self.tick)
         self.get_logger().info(
@@ -507,40 +507,37 @@ class BrainNode(Node):
         self.get_logger().info(f'sent goal: ({pt.x:.2f}, {pt.y:.2f})')
 
     def publish_rides_markers(self) -> None:
-        """Pub a MarkerArray showing every ride: up-arrow at pickup,
-        down-arrow at dropoff, numbered text label for each. All markers
-        share a color; the number distinguishes passengers.
+        """Pub a MarkerArray showing every ride: pickup + dropoff dots in
+        distinct colors and a numbered text label next to each.
         """
         if not BRAIN_CONFIG.play_game:
             return
         if self.game_state is None:
             return
 
-        arr = MarkerArray()
-        now = self.get_clock().now().to_msg()
-
+        mc = MarkersCreator(self)
         # Wipe previous markers first so vanished rides disappear.
-        clear = Marker()
-        clear.header.stamp = now
-        clear.header.frame_id = 'map'
-        clear.action = Marker.DELETEALL
-        arr.markers.append(clear)
+        mc.add(MarkersCreator.delete_all().markers[0])
 
-        for i, ride in enumerate(self.game_state.rides):
-            arr.markers.append(self._dot_marker(
-                ns='rides_pickup',  mid=i, pt=ride.start_point,
-                color=PICKUP_COLOR, now=now))
-            arr.markers.append(self._dot_marker(
-                ns='rides_dropoff', mid=i, pt=ride.end_point,
-                color=DROPOFF_COLOR, now=now))
-            arr.markers.append(self._label_marker(
-                ns='rides_pickup_lbl',  mid=i, pt=ride.start_point,
-                text=f'P{i}', color=PICKUP_COLOR, now=now))
-            arr.markers.append(self._label_marker(
-                ns='rides_dropoff_lbl', mid=i, pt=ride.end_point,
-                text=f'D{i}', color=DROPOFF_COLOR, now=now))
+        rides = self.game_state.rides
+        pickup_pts  = [(r.start_point.x, r.start_point.y) for r in rides]
+        dropoff_pts = [(r.end_point.x,   r.end_point.y)   for r in rides]
+        if pickup_pts:
+            mc.add_sphere_list(
+                pickup_pts, ns='rides_pickup',
+                color=GREEN, radius=DOT_RADIUS)
+            mc.add_sphere_list(
+                dropoff_pts, ns='rides_dropoff',
+                color=ORANGE, radius=DOT_RADIUS)
+        for i, (pu, do) in enumerate(zip(pickup_pts, dropoff_pts)):
+            mc.add_text(
+                f'P{i}', pu[0] + LABEL_OFFSET, pu[1],
+                ns='rides_pickup_lbl',  id=i, color=GREEN,  size=LABEL_SIZE)
+            mc.add_text(
+                f'D{i}', do[0] + LABEL_OFFSET, do[1],
+                ns='rides_dropoff_lbl', id=i, color=ORANGE, size=LABEL_SIZE)
 
-        self.pub_rides.publish(arr)
+        mc.publish(self.pub_rides)
 
     def publish_legend(self) -> None:
         """One multi-line text marker that summarizes game state.
@@ -600,22 +597,12 @@ class BrainNode(Node):
         else:
             lines.append('Plan: -')
 
-        m = Marker()
-        m.header.stamp = self.get_clock().now().to_msg()
-        m.header.frame_id = 'map'
-        m.ns = 'brain_legend'
-        m.id = 0
-        m.type = Marker.TEXT_VIEW_FACING
-        m.action = Marker.ADD
-        m.pose.position.x = LEGEND_POS[0]
-        m.pose.position.y = LEGEND_POS[1]
-        m.pose.position.z = LEGEND_POS[2]
-        m.pose.orientation.w = 1.0
-        m.scale.z = LEGEND_SIZE
-        m.color.r, m.color.g, m.color.b = LEGEND_COLOR
-        m.color.a = 1.0
-        m.text = '\n'.join(lines)
-        self.pub_legend.publish(m)
+        mc = MarkersCreator(self)
+        mc.add_text(
+            '\n'.join(lines), LEGEND_POS[0], LEGEND_POS[1],
+            z=LEGEND_POS[2], ns='brain_legend',
+            color=YELLOW, size=LEGEND_SIZE)
+        mc.publish(self.pub_legend)
 
     @staticmethod
     def _time_to_s(t) -> float:
@@ -625,62 +612,13 @@ class BrainNode(Node):
     def _duration_to_s(d) -> float:
         return d.sec + d.nanosec * 1e-9
 
-    def _dot_marker(self, ns: str, mid: int, pt: Point,
-                    color: tuple[float, float, float], now) -> Marker:
-        m = Marker()
-        m.header.stamp = now
-        m.header.frame_id = 'map'
-        m.ns = ns
-        m.id = mid
-        m.type = Marker.SPHERE
-        m.action = Marker.ADD
-        m.pose.position.x = pt.x
-        m.pose.position.y = pt.y
-        m.pose.position.z = 0.0
-        m.pose.orientation.w = 1.0
-        m.scale.x = m.scale.y = m.scale.z = DOT_DIAM
-        m.color.r, m.color.g, m.color.b = color
-        m.color.a = 1.0
-        return m
-
-    def _label_marker(self, ns: str, mid: int, pt: Point,
-                      text: str, color: tuple[float, float, float],
-                      now) -> Marker:
-        m = Marker()
-        m.header.stamp = now
-        m.header.frame_id = 'map'
-        m.ns = ns
-        m.id = mid
-        m.type = Marker.TEXT_VIEW_FACING
-        m.action = Marker.ADD
-        # Nudge the text off the dot so they don't overlap in top-down
-        # view. The offset direction here is +x; in a top-down view that
-        # places the label just east of the point.
-        m.pose.position.x = pt.x + LABEL_OFFSET
-        m.pose.position.y = pt.y
-        m.pose.position.z = 0.0
-        m.pose.orientation.w = 1.0
-        m.scale.z = LABEL_SIZE
-        m.color.r, m.color.g, m.color.b = color
-        m.color.a = 1.0
-        m.text = text
-        return m
-
     def publish_marker(self, pt: Point) -> None:
-        m = Marker()
-        m.header.stamp = self.get_clock().now().to_msg()
-        m.header.frame_id = 'map'
-        m.ns = 'brain_target'
-        m.id = 0
-        m.type = Marker.SPHERE
-        m.action = Marker.ADD
-        m.pose.position.x = pt.x
-        m.pose.position.y = pt.y
-        m.pose.position.z = 0.1
-        m.pose.orientation.w = 1.0
-        m.scale.x = m.scale.y = m.scale.z = 0.25
-        m.color.r, m.color.g, m.color.b, m.color.a = 1.0, 0.2, 0.2, 1.0
-        self.pub_marker.publish(m)
+        """Pub the current-target dot at pt (red sphere, /brain_target_marker)."""
+        mc = MarkersCreator(self)
+        mc.add_sphere_list(
+            [(pt.x, pt.y, 0.1)],
+            ns='brain_target', color=RED, radius=0.125)
+        mc.publish(self.pub_marker)
 
 
 def main():
