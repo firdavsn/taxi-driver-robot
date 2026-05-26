@@ -201,6 +201,8 @@ class BrainNode(Node):
         down-arrow at dropoff, numbered text label for each. All markers
         share a color; the number distinguishes passengers.
         """
+        if not BRAIN_CONFIG.play_game:
+            return
         if self.game_state is None:
             return
 

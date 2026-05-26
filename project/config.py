@@ -403,10 +403,10 @@ class TrajoptNodeConfig:
 class BrainNodeConfig:
     """Strategy / waypoint-selection node (brain.py).
 
-    play_game = master switch. When False the brain still publishes ride
-    markers for RViz visualization but never picks a passenger or sends
-    a planner goal. Set False when debugging localization / planner in
-    isolation.
+    play_game = master switch. When False the brain is fully silent: no
+    planner goals, no ride markers, no BrainTarget. Game state is still
+    received but nothing is published. Set False when debugging
+    localization / planner in isolation.
     """
     play_game:        bool  = False
     tick_hz:          float = 2.0       # decision-loop rate
