@@ -43,6 +43,10 @@ class BrainNode(Node):
         self.prm_node_positions: list[tuple[float, float]] = []
         self.initialpose_received: bool = False
         self.goal_in_flight: bool = False
+        # Last goal position actually published (x, y). Used to suppress
+        # republishing the same goal each tick -- the planner needs time
+        # to plan and the autodrive_status flapping was making us spam.
+        self.last_goal_pt: tuple[float, float] | None = None
 
         # Subscriptions.
         self.create_subscription(GameState, 'game_state', self.cb_game, 10)
@@ -115,9 +119,24 @@ class BrainNode(Node):
         if target is None:
             return
 
-        self.publish_goal(target.start_point)
-        self.publish_marker(target.start_point)
+        pt = target.start_point
+        if self._same_as_last_goal(pt):
+            # Same ride as last time -- don't re-publish; let the planner
+            # work on the goal it already has. Mark in-flight so we don't
+            # re-pick on the next tick.
+            self.goal_in_flight = True
+            return
+
+        self.publish_goal(pt)
+        self.publish_marker(pt)
+        self.last_goal_pt = (pt.x, pt.y)
         self.goal_in_flight = True
+
+    def _same_as_last_goal(self, pt: Point, tol: float = 0.05) -> bool:
+        if self.last_goal_pt is None:
+            return False
+        lx, ly = self.last_goal_pt
+        return abs(pt.x - lx) < tol and abs(pt.y - ly) < tol
 
     # --- strategy ---
     def pick_passenger(self):
