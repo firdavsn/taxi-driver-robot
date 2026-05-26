@@ -266,6 +266,21 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /brain_target_marker
       Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Rides
+      Namespaces:
+        rides_pickup: true
+        rides_dropoff: true
+        rides_pickup_lbl: true
+        rides_dropoff_lbl: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /brain_rides_marker
+      Value: true
     - Alpha: 0.699999988079071
       Binary representation: false
       Binary threshold: 100

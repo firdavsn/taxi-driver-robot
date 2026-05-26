@@ -25,6 +25,12 @@ S_IDLE, S_DRIVING, S_BLOCKED, S_DONE, S_GAVE_UP = 0, 1, 2, 3, 4
 
 TICK_HZ = 2.0
 
+# Ride viz: same color for all arrows; label distinguishes passengers.
+ARROW_LEN = 0.4    # m -- arrow shaft length above/below ground
+RIDE_COLOR = (1.0, 1.0, 1.0)   # white; readable against the map
+LABEL_HEIGHT = 0.5 # m -- text floats above the arrow tip
+LABEL_SIZE   = 0.18  # m -- text height
+
 
 class BrainNode(Node):
     def __init__(self):
@@ -54,6 +60,8 @@ class BrainNode(Node):
             PoseStamped, 'planner_goal_pose', 10)
         self.pub_marker = self.create_publisher(
             Marker, '/brain_target_marker', 10)
+        self.pub_rides = self.create_publisher(
+            MarkerArray, '/brain_rides_marker', 10)
 
         self.create_timer(1.0 / TICK_HZ, self.tick)
         self.get_logger().info(
@@ -62,6 +70,8 @@ class BrainNode(Node):
     # --- callbacks: stash latest ---
     def cb_game(self, msg: GameState) -> None:
         self.game_state = msg
+        self.publish_rides_markers()
+        self.publish_rides_markers()
 
     def cb_taxi(self, msg: TaxiState) -> None:
         self.taxi_state = msg
@@ -134,6 +144,83 @@ class BrainNode(Node):
         msg.pose.orientation.w = 1.0
         self.pub_goal.publish(msg)
         self.get_logger().info(f'sent goal: ({pt.x:.2f}, {pt.y:.2f})')
+
+    def publish_rides_markers(self) -> None:
+        """Pub a MarkerArray showing every ride: up-arrow at pickup,
+        down-arrow at dropoff, numbered text label for each. All markers
+        share a color; the number distinguishes passengers.
+        """
+        if self.game_state is None:
+            return
+
+        arr = MarkerArray()
+        now = self.get_clock().now().to_msg()
+
+        # Wipe previous markers first so vanished rides disappear.
+        clear = Marker()
+        clear.header.stamp = now
+        clear.header.frame_id = 'map'
+        clear.action = Marker.DELETEALL
+        arr.markers.append(clear)
+
+        for i, ride in enumerate(self.game_state.rides):
+            arr.markers.append(self._arrow_marker(
+                ns='rides_pickup',  mid=i, pt=ride.start_point, up=True,  now=now))
+            arr.markers.append(self._arrow_marker(
+                ns='rides_dropoff', mid=i, pt=ride.end_point,   up=False, now=now))
+            arr.markers.append(self._label_marker(
+                ns='rides_pickup_lbl',  mid=i, pt=ride.start_point,
+                text=f'P{i}', now=now))
+            arr.markers.append(self._label_marker(
+                ns='rides_dropoff_lbl', mid=i, pt=ride.end_point,
+                text=f'D{i}', now=now))
+
+        self.pub_rides.publish(arr)
+
+    def _arrow_marker(self, ns: str, mid: int, pt: Point,
+                      up: bool, now) -> Marker:
+        m = Marker()
+        m.header.stamp = now
+        m.header.frame_id = 'map'
+        m.ns = ns
+        m.id = mid
+        m.type = Marker.ARROW
+        m.action = Marker.ADD
+        # Two-point form: tail -> tip. Tip always at ground (z=0) so the
+        # arrow's point marks the exact ride location.
+        if up:
+            tail = Point(x=pt.x, y=pt.y, z=ARROW_LEN)
+            tip  = Point(x=pt.x, y=pt.y, z=0.0)
+        else:
+            tail = Point(x=pt.x, y=pt.y, z=-ARROW_LEN)
+            tip  = Point(x=pt.x, y=pt.y, z=0.0)
+        m.points = [tail, tip]
+        # scale.x = shaft diameter, scale.y = head diameter, scale.z = head len.
+        m.scale.x = 0.04
+        m.scale.y = 0.10
+        m.scale.z = 0.10
+        m.color.r, m.color.g, m.color.b = RIDE_COLOR
+        m.color.a = 1.0
+        return m
+
+    def _label_marker(self, ns: str, mid: int, pt: Point,
+                      text: str, now) -> Marker:
+        m = Marker()
+        m.header.stamp = now
+        m.header.frame_id = 'map'
+        m.ns = ns
+        m.id = mid
+        m.type = Marker.TEXT_VIEW_FACING
+        m.action = Marker.ADD
+        m.pose.position.x = pt.x
+        m.pose.position.y = pt.y
+        m.pose.position.z = LABEL_HEIGHT
+        m.pose.orientation.w = 1.0
+        m.scale.z = LABEL_SIZE
+        m.color.r, m.color.g, m.color.b = RIDE_COLOR
+        m.color.a = 1.0
+        m.text = text
+        return m
 
     def publish_marker(self, pt: Point) -> None:
         m = Marker()
