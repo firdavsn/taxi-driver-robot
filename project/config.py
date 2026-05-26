@@ -400,6 +400,20 @@ class TrajoptNodeConfig:
 
 
 @dataclass
+class BrainNodeConfig:
+    """Strategy / waypoint-selection node (brain.py).
+
+    play_game = master switch. When False the brain still publishes ride
+    markers for RViz visualization but never picks a passenger or sends
+    a planner goal. Set False when debugging localization / planner in
+    isolation.
+    """
+    play_game:        bool  = True
+    tick_hz:          float = 2.0       # decision-loop rate
+    goal_dedup_tol_m: float = 0.05      # don't republish goal if within tol
+
+
+@dataclass
 class DetectorNodeConfig:
     """Detector node. Scan -> /robot_detections; future: camera -> ArUco.
 
@@ -440,5 +454,6 @@ LOCALIZE_CONFIG           = LocalizeNodeConfig()
 PLANNER_CONFIG            = PlannerNodeConfig()
 TRAJOPT_CONFIG            = TrajoptNodeConfig()
 DETECTOR_CONFIG           = DetectorNodeConfig()
+BRAIN_CONFIG              = BrainNodeConfig()
 # Cross-cutting MapConfig alias (launch files use this).
 MAP_CONFIG                = LOCALIZE_CONFIG.map

@@ -20,10 +20,10 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from game_msgs.msg import GameState, TaxiState
 
+from project.config import BRAIN_CONFIG
+
 # /autodrive_status state enum (mirrors autodrive.py:66).
 S_IDLE, S_DRIVING, S_BLOCKED, S_DONE, S_GAVE_UP = 0, 1, 2, 3, 4
-
-TICK_HZ = 2.0
 
 # Ride viz: same color for all arrows; label distinguishes passengers.
 ARROW_LEN = 0.4    # m -- arrow shaft length above/below ground
@@ -67,9 +67,10 @@ class BrainNode(Node):
         self.pub_rides = self.create_publisher(
             MarkerArray, '/brain_rides_marker', 10)
 
-        self.create_timer(1.0 / TICK_HZ, self.tick)
+        self.create_timer(1.0 / BRAIN_CONFIG.tick_hz, self.tick)
         self.get_logger().info(
-            'brain up; waiting for /initialpose before issuing goals')
+            f'brain up (play_game={BRAIN_CONFIG.play_game}); '
+            'waiting for /initialpose before issuing goals')
 
     # --- callbacks: stash latest ---
     def cb_game(self, msg: GameState) -> None:
@@ -108,6 +109,10 @@ class BrainNode(Node):
 
     # --- main loop ---
     def tick(self) -> None:
+        if not BRAIN_CONFIG.play_game:
+            # Game-play disabled: ride markers still publish from cb_game,
+            # but the brain doesn't pick passengers or send planner goals.
+            return
         if not self.initialpose_received:
             return
         if self.game_state is None or self.robot_pose is None:
@@ -119,24 +124,51 @@ class BrainNode(Node):
         if target is None:
             return
 
-        pt = target.start_point
-        if self._same_as_last_goal(pt):
+        raw = target.start_point
+        if self._same_as_last_goal(raw):
             # Same ride as last time -- don't re-publish; let the planner
             # work on the goal it already has. Mark in-flight so we don't
             # re-pick on the next tick.
             self.goal_in_flight = True
             return
 
-        self.publish_goal(pt)
-        self.publish_marker(pt)
-        self.last_goal_pt = (pt.x, pt.y)
-        self.goal_in_flight = True
+        # Snap to the nearest PRM node so we never command a goal inside
+        # a wall or off the roadmap (which the planner silently rejects).
+        snapped = self._snap_to_prm(raw)
+        if snapped is None:
+            # PRM not received yet -- skip this tick; we'll try again.
+            self._log_throttled('no PRM yet; cannot snap goal, waiting')
+            return
 
-    def _same_as_last_goal(self, pt: Point, tol: float = 0.05) -> bool:
+        send_pt = Point(x=snapped[0], y=snapped[1], z=0.0)
+        self.publish_goal(send_pt)
+        self.publish_marker(send_pt)
+        self.last_goal_pt = (raw.x, raw.y)   # dedup on the raw ride pt
+        self.goal_in_flight = True
+        self.get_logger().info(
+            f'snapped pickup ({raw.x:.2f}, {raw.y:.2f}) -> '
+            f'({snapped[0]:.2f}, {snapped[1]:.2f})')
+
+    def _same_as_last_goal(self, pt: Point) -> bool:
         if self.last_goal_pt is None:
             return False
         lx, ly = self.last_goal_pt
+        tol = BRAIN_CONFIG.goal_dedup_tol_m
         return abs(pt.x - lx) < tol and abs(pt.y - ly) < tol
+
+    def _snap_to_prm(self, pt: Point) -> tuple[float, float] | None:
+        """Return the nearest PRM node to pt, or None if no PRM yet."""
+        if not self.prm_node_positions:
+            return None
+        return min(self.prm_node_positions,
+                   key=lambda n: (n[0] - pt.x) ** 2 + (n[1] - pt.y) ** 2)
+
+    def _log_throttled(self, msg: str) -> None:
+        now = self.get_clock().now().nanoseconds
+        prev_t, prev_msg = getattr(self, '_log_state', (0, ''))
+        if msg != prev_msg or now - prev_t > 3_000_000_000:
+            self.get_logger().info(msg)
+            self._log_state = (now, msg)
 
     # --- strategy ---
     def pick_passenger(self):
