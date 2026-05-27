@@ -148,7 +148,7 @@ class RepulsionConfig:
     enabled:                   bool  = True
     k_rep:                     float = 0.05      # FIRAS gain
     # R_inf > slow_start_m so repulsion has room above the hard-stop zone.
-    R_inf_m:                   float = 0.50      # influence radius [m]
+    R_inf_m:                   float = 0.30      # influence radius [m]
     d_min_m:                   float = 0.07      # singularity clamp [m]
     # FIRAS ~ k_rep / d^3 explodes near d_min: alpha_w=1.0 saturates wz_max
     # even at moderate d. 0.15 keeps mid-band deflection ~ O(1 rad/s).
