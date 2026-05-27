@@ -113,6 +113,9 @@ class PlannerNode(RclpyNode):
         self._mpc_solve_window: deque[float] = deque(maxlen=100)   # solve dur [s]
         self._mpc_skip_count:   int = 0
         self._mpc_tick_count:   int = 0
+        # Consecutive infeasible-solve count -- rises while QP can't find a
+        # solution; reset on first feasible. Published in /trajopt/diag.
+        self._mpc_consec_infeasible: int = 0
 
         # Publish-on-change gates (TRANSIENT_LOCAL latches handle late subs).
         self._last_pub_world_version_obstacle: int = -1
@@ -140,6 +143,12 @@ class PlannerNode(RclpyNode):
         self.pub_qp_infeasible = self.create_publisher(Bool,              'trajopt/qp_infeasible',  1)
         self.pub_traj_markers  = self.create_publisher(MarkerArray,       'trajopt/markers',        1)
         self.pub_ref_markers   = self.create_publisher(MarkerArray,       'trajopt/ref_markers',    1)
+        # MPC diagnostics for dashboard. Float64MultiArray field order:
+        #   [solve_ms_mean, solve_ms_max, tick_dt_ms_mean, tick_dt_ms_std,
+        #    nominal_dt_ms, skips_since_log, warm_invalidations_cumulative,
+        #    waypts_remaining, consec_infeasible_solves, slack_active(0/1),
+        #    tick_count_cumulative]
+        self.pub_mpc_diag      = self.create_publisher(Float64MultiArray, 'trajopt/diag',          10)
 
         self.create_subscription(OccupancyGrid, 'map', self.cb_map, latched_qos,
                                  callback_group=self._cg_io)
@@ -640,10 +649,12 @@ class PlannerNode(RclpyNode):
         if AUTODRIVE_CONFIG.driving_strategy != 'trajopt':
             self._mpc_skip_count += 1
             self._log_mpc_jitter_if_due()
+            self._publish_mpc_diag()
             return
         if self.world is None or self.start_pt is None:
             self._mpc_skip_count += 1
             self._log_mpc_jitter_if_due()
+            self._publish_mpc_diag()
             return
 
         # t_gen = solve_start + delay_s (= when x_init is valid). Sampling post-
@@ -659,6 +670,7 @@ class PlannerNode(RclpyNode):
         if start_pt_local is None:
             self._mpc_skip_count += 1
             self._log_mpc_jitter_if_due()
+            self._publish_mpc_diag()
             return
         v_cur_local = self.v_cur
         w_cur_local = self.w_cur
@@ -677,17 +689,49 @@ class PlannerNode(RclpyNode):
             self._publish_empty_trajectory(t_gen)
             self._mpc_skip_count += 1
             self._log_mpc_jitter_if_due()
+            self._publish_mpc_diag()
             return
         if sol.infeasible:
+            self._mpc_consec_infeasible += 1
             self.pub_qp_infeasible.publish(Bool(data=True))
             self._publish_ref_markers(sol.x_refs, t_gen, infeasible=True)
             self._log_mpc_jitter_if_due()
+            self._publish_mpc_diag()
             return
+        self._mpc_consec_infeasible = 0
         self.pub_qp_infeasible.publish(Bool(data=False))
         self._publish_ref_markers(sol.x_refs, t_gen, infeasible=False)
         self._publish_trajectory(sol.x_opt, sol.u_opt, t_gen)
         self._publish_traj_markers(sol.x_opt, t_gen)
         self._log_mpc_jitter_if_due()
+        self._publish_mpc_diag()
+
+    def _publish_mpc_diag(self) -> None:
+        """Publish /trajopt/diag once per tick. See pub_mpc_diag header for fields."""
+        dts = list(self._mpc_dt_window)
+        slv = list(self._mpc_solve_window)
+        dt_mean = 1000.0 * statistics.mean(dts) if len(dts) >= 2 else 0.0
+        dt_std  = 1000.0 * statistics.stdev(dts) if len(dts) >= 2 else 0.0
+        slv_mean = 1000.0 * statistics.mean(slv) if slv else 0.0
+        slv_max  = 1000.0 * max(slv) if slv else 0.0
+        nominal_ms = 1000.0 / float(TRAJOPT_CONFIG.trajopt.solve_hz)
+        slack_active = 1.0 if (
+            self.mpc._qp_solver is not None
+            and getattr(self.mpc._qp_solver, '_slack_active', False)
+        ) else 0.0
+        msg = Float64MultiArray()
+        msg.data = [
+            slv_mean, slv_max,
+            dt_mean, dt_std,
+            nominal_ms,
+            float(self._mpc_skip_count),
+            float(self.mpc._warm_invalidations),
+            float(len(self.mpc.waypoints)),
+            float(self._mpc_consec_infeasible),
+            slack_active,
+            float(self._mpc_tick_count),
+        ]
+        self.pub_mpc_diag.publish(msg)
 
     def _log_mpc_jitter_if_due(self) -> None:
         """One-line jitter summary every 100 ticks (~10s @ 10Hz)."""

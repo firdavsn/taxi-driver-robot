@@ -13,6 +13,7 @@ export default class PlannerPanel extends PanelBase {
     {name: '/path_markers'}, {name: '/prm_samples_markers'},
     {name: '/dynamic_obstacles_markers'},
     {name: '/trajopt/qp_infeasible'}, {name: '/trajopt/traj_states'},
+    {name: '/trajopt/diag'},
     {name: '/pose_estimate'},
   ];
   static defaultPlacement = 'hero';
@@ -40,8 +41,68 @@ export default class PlannerPanel extends PanelBase {
     stats.textContent = pathLen != null ? `path: ${pathLen.toFixed(2)} m` : 'no path';
     this.body.appendChild(stats);
 
+    this._renderMpcDiag();
+
     const {ctx, w, h} = createCanvas(this.body, {width: 180, height: 140});
     this._drawMap(ctx, w, h);
+  }
+
+  _renderMpcDiag() {
+    // /trajopt/diag = Float64MultiArray; field order in plan.py pub_mpc_diag.
+    const diag = this._lastByTopic.get('/trajopt/diag')?.last_msg?.data;
+    if (!Array.isArray(diag) || diag.length < 11) return;
+    const [
+      solveMean, solveMax,
+      dtMean, dtStd,
+      nominalMs,
+      skips, warmInval, waypts, consecInfeas, slack, tickCount,
+    ] = diag;
+
+    const box = document.createElement('div');
+    box.style.cssText = 'margin-top:6px; padding:6px; background:#1a1a1a; border:1px solid #333; border-radius:3px; font-size:0.8em; line-height:1.4;';
+
+    // Health summary line — color rolls up worst signal.
+    const idle = nominalMs > 0 && dtMean > nominalMs * 1.5;
+    const healthColor = (
+      consecInfeas > 5 || (warmInval > 50 && dtStd > nominalMs * 0.5) ? '#f85149'
+      : (consecInfeas > 0 || slack > 0.5 || idle) ? '#d29922'
+      : '#3fb950'
+    );
+    const healthLabel = (
+      consecInfeas > 0 ? `INFEASIBLE × ${consecInfeas|0}`
+      : slack > 0.5 ? 'slack engaged'
+      : idle ? 'idle/skipping'
+      : 'healthy'
+    );
+    const header = document.createElement('div');
+    header.style.cssText = 'display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;';
+    header.innerHTML = `<b style="color:${healthColor};">MPC: ${healthLabel}</b><span style="color:#888;">tick #${tickCount|0}</span>`;
+    box.appendChild(header);
+
+    // Grid of metrics — 2 columns.
+    const grid = document.createElement('div');
+    grid.style.cssText = 'display:grid; grid-template-columns:1fr 1fr; gap:2px 8px; color:#bbb;';
+    const dtColor = nominalMs > 0 && Math.abs(dtMean - nominalMs) > nominalMs * 0.3 ? '#d29922' : '#bbb';
+    const solveColor = solveMax > nominalMs * 0.9 ? '#d29922' : '#bbb';
+    const warmColor = warmInval > 20 ? '#d29922' : '#bbb';
+    grid.innerHTML = `
+      <div>solve <span style="color:${solveColor};">${solveMean.toFixed(1)} / ${solveMax.toFixed(1)} ms</span></div>
+      <div>tick <span style="color:${dtColor};">${dtMean.toFixed(1)} ± ${dtStd.toFixed(1)} ms</span></div>
+      <div>nominal <span style="color:#888;">${nominalMs.toFixed(0)} ms</span></div>
+      <div>skips <span style="color:#888;">${skips|0}</span></div>
+      <div>warm inval <span style="color:${warmColor};">${warmInval|0}</span></div>
+      <div>waypts <span style="color:#888;">${waypts|0}</span></div>
+    `;
+    box.appendChild(grid);
+
+    if (slack > 0.5) {
+      const slackEl = document.createElement('div');
+      slackEl.style.cssText = 'margin-top:4px; color:#d29922; font-size:0.85em;';
+      slackEl.textContent = '⚠ obstacle-slack engaged — path hugging walls within dsafe';
+      box.appendChild(slackEl);
+    }
+
+    this.body.appendChild(box);
   }
 
   _inferState() {
