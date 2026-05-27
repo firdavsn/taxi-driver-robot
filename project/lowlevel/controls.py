@@ -132,6 +132,11 @@ class DriveController:
         # Bumps on set_path/giveup; planner gates BLOCKED-trigger on match.
         self.path_id: int = 0
 
+        # Runtime active strategy -- mirrors what _compute_cmd_vel used last
+        # tick (may differ from cfg.driving_strategy when trajopt falls back).
+        # Read by autodrive node for dashboard telemetry.
+        self.active_strategy: str = self.cfg.driving_strategy
+
         # Lock-guarded vs concurrent scan-cb writer + odom-cb reader (diff MTE cb groups).
         self._F_rep: tuple[float, float] = (0.0, 0.0)
         self._F_rep_lock = threading.Lock()
@@ -240,6 +245,10 @@ class DriveController:
                 f"{len(self.traj_states) - 1}; ignoring this msg")
             return
         self.traj_controls = controls
+
+    def refresh_traj_watchdog(self, now_s: float) -> None:
+        """Bump _traj_last_t (liveness only); call on discarded-but-received traj msgs."""
+        self._traj_last_t = now_s
 
     def set_qp_infeasible(self, flag: bool, now_s: float) -> None:
         # Don't refresh _traj_last_t -- watchdog tracks traj_states freshness,
@@ -577,6 +586,7 @@ class DriveController:
         if (self.cfg.driving_strategy == 'trajopt'
                 and not self.qp_infeasible
                 and not self._in_terminal_approach):
+            self.active_strategy = 'trajopt'
             return self._compute_cmd_trajopt(now_s)
 
         if self.goal is None:
@@ -590,6 +600,7 @@ class DriveController:
             if (self.cfg.driving_strategy == 'trajopt'
                 and (self.qp_infeasible or self._in_terminal_approach))
             else self.cfg.driving_strategy)
+        self.active_strategy = active_strategy
 
         dx = self.goal.x() - self.x
         dy = self.goal.y() - self.y

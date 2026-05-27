@@ -10,7 +10,7 @@ import threading
 import traceback
 from collections import deque
 from dataclasses import dataclass
-from math import atan2, hypot, pi
+from math import atan2, copysign, hypot, pi
 
 import numpy as np
 
@@ -63,8 +63,10 @@ def _path_arc_states(x_init: np.ndarray, waypoints: list, N: int, dt: float,
 
 def _dummy_rollout(x_init: np.ndarray, waypoints: list, N: int, dt: float,
                    v_max: float, wz_max: float, d_accept: float,
-                   t_drive: float) -> tuple[np.ndarray, np.ndarray]:
-    """P-ctrl rollout -> kin-feasible (x_refs (N+1,3), u_refs (N,2))."""
+                   t_drive: float,
+                   align_thresh: float = 0.10,
+                   align_exp: float = 4.0) -> tuple[np.ndarray, np.ndarray]:
+    """P-ctrl rollout -> (x_refs, u_refs); rotate-in-place above align_thresh, cos^k drive below."""
     x = np.array(x_init, dtype=float)
     x_refs = np.zeros((N + 1, 3))
     u_refs = np.zeros((N, 2))
@@ -76,22 +78,29 @@ def _dummy_rollout(x_init: np.ndarray, waypoints: list, N: int, dt: float,
             wx, wy, _ = waypoints[wi]
             dx, dy = wx - x[0], wy - x[1]
             d = hypot(dx, dy)
-            # Loop (not single bump) so clustered waypts can skip per step.
             while d < d_accept and wi + 1 < len(waypoints):
                 wi += 1
                 wx, wy, _ = waypoints[wi]
                 dx, dy = wx - x[0], wy - x[1]
                 d = hypot(dx, dy)
             heading_err = _wrap(atan2(dy, dx) - x[2])
-            # Waypt behind bot: back up vs 180; keeps SQP warm start out of
-            # spin-then-drive local min.
+            # Waypt behind bot: back up vs 180 (avoids spin-then-drive local min).
             if abs(heading_err) > pi / 2:
                 heading_err = _wrap(heading_err + pi)
                 v_signed = -d
             else:
                 v_signed = d
-            v  = _sat(v_signed / t_drive, v_max)
-            wz = _sat(heading_err / t_drive, wz_max)
+            # Intermediate waypts: no slowdown; greedy advance pops at d<d_accept.
+            if wi + 1 < len(waypoints):
+                v_drive = copysign(v_max, v_signed) if v_signed != 0 else 0.0
+            else:
+                v_drive = _sat(v_signed / t_drive, v_max)
+            if abs(heading_err) >= align_thresh:
+                v  = 0.0
+                wz = _sat(heading_err / 0.3, wz_max)    # 0.3s snap; faster than t_drive
+            else:
+                v  = v_drive * np.cos(heading_err) ** align_exp
+                wz = _sat(heading_err / t_drive, wz_max)
         else:
             v = wz = 0.0
 
@@ -192,10 +201,14 @@ class MpcController:
             return None
 
         # 3. Dummy-ctrl rollout -> kin-feasible reference.
+        # align_thresh=0.10 rad (~5.7deg) + cos**4 fwd ramp turns the seed
+        # into "rotate-in-place then drive" -- kills alley-entry swing
+        # w/o adding a state machine in controls.
         wp_list = list(self.waypoints)
         x_refs, u_refs = _dummy_rollout(
             x_init, wp_list, tcfg.horizon_n, tcfg.dt_s,
-            v_max, wz_max, tcfg.d_accept_m, self.t_drive_s)
+            v_max, wz_max, tcfg.d_accept_m, self.t_drive_s,
+            align_thresh=0.10, align_exp=4.0)
 
         # 4. Warm start: shift prev fwd 1 step; else arc-length seed.
         if self.x_nom is not None and self.u_nom is not None:

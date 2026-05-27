@@ -212,13 +212,12 @@ class AutoDriveNode(Node):
         self._publish_goal_marker()
 
     def cb_traj_states(self, msg: Path) -> None:
-        """/trajopt/traj_states: parse MPC ref states -> ctrl.
-
-        frame_id "map#N" tags the traj with the path_id MPC solved for.
-        Discard if N != ctrl.path_id (stale traj for a prior path that
-        would otherwise drive the bot toward the abandoned goal for ~1
-        MPC tick). Legacy "map" (no '#') always accepted.
-        """
+        """/trajopt/traj_states -> ctrl; discard stale path_id but always bump watchdog."""
+        # Watchdog bumped before discard: cross-topic ordering can deliver
+        # "map#N+1" trajs before /path "map#N+1" updates ctrl.path_id;
+        # gating would starve the 1s timeout into fallback every replan.
+        now_s = self._now_s()
+        self.ctrl.refresh_traj_watchdog(now_s)
         frame_id_raw = msg.header.frame_id or 'map'
         _frame, _, pid_str = frame_id_raw.partition('#')
         if pid_str:
@@ -237,7 +236,7 @@ class AutoDriveNode(Node):
             y = ps.pose.position.y
             theta = 2.0 * atan2(ps.pose.orientation.z, ps.pose.orientation.w)
             states.append((t, x, y, theta))
-        self.ctrl.set_traj_states(states, self._now_s())
+        self.ctrl.set_traj_states(states, now_s)
 
     def cb_traj_controls(self, msg: Float64MultiArray) -> None:
         """/trajopt/traj_controls: parse [v0,w0,...] -> ctrl."""
