@@ -1,0 +1,8 @@
+# Coverage scope for the lowlevel/ unit suite. HW wrappers (driver/encoder/gyro)
+# are Pi-only (smbus/pigpio) and intentionally untested -- omit so the report
+# reflects only the modules the suite targets.
+[run]
+omit =
+    */lowlevel/driver.py
+    */lowlevel/encoder.py
+    */lowlevel/gyro.py

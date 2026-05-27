@@ -3,9 +3,11 @@ Launch the full drive system including autonomous driving:
   - wheelcontrolplus  (low-level wheel loop + /stationary)
   - odometry          (/cmd_vel -> /wheel_command; /wheel_state -> /odom + TF)
   - autodrive         (/odom + /goal_pose + /scan -> /cmd_vel)
-  - planner           (/pose + /planner_goal_pose + /map -> /path)
+  - localize, detect
   - robot_state_publisher (URDF -> TF)
-  - rviz2             (viewbot.rviz)
+
+The planning brain (plan = planner + merged MPC) is offboarded -- launched by
+offload.launch.py when OFFLOAD, or added below when OFFLOAD=False.
 
     ros2 launch project drivesystem.launch.py
 
@@ -25,10 +27,11 @@ from launch_ros.actions import Node
 from project.config import MAP_CONFIG
 
 OFFLOAD = True # Whether to offload to external laptop
-# Additional nodes launched when not offloading:
+# Additional nodes launched when not offloading (else see offload.launch.py):
 #   - rviz2
 #   - nav2_map_server
 #   - nav2_lifecycle_manager
+#   - plan (planner + merged MPC)
 
 
 def generate_launch_description():
@@ -93,7 +96,6 @@ def generate_launch_description():
         node_wheelcontrol,
         node_odometry,
         node_localize,
-        node_plan,
         node_detect,
         node_autodrive,
         node_robot_state_publisher
@@ -108,13 +110,6 @@ def generate_launch_description():
             arguments  = ['-d', rvizcfg],
             on_exit    = Shutdown())
 
-        
-        node_trajopt = Node(
-            name       = 'trajopt',
-            package    = 'project',
-            executable = 'trajopt',
-            output     = 'screen',
-            on_exit    = Shutdown())
         
         ####### Map Server and Lifecycle Manager #############################
 
@@ -143,6 +138,6 @@ def generate_launch_description():
                         {'node_names':   ['map_server']}])
         
         ###############################################################
-        nodes += [node_rviz, node_map_server, node_lifecycle, node_trajopt]
+        nodes += [node_rviz, node_map_server, node_lifecycle, node_plan]
 
     return LaunchDescription(nodes)

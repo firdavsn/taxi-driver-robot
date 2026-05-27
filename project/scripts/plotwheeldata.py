@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-#
-#   plotwheeldata.py [bagfoldername] [--start T] [--end T]
-#
-#   Plot the wheel command, desired, and actual for left/right wheels.
-#   Saves plot.png in the bag folder.
-#
+"""
+plotwheeldata.py
+
+Plot wheel cmd/desired/actual (L+R) from a ROS2 bag -> PNG in bag dir.
+"""
 import argparse
 import numpy as np
 import matplotlib
@@ -39,7 +38,7 @@ def wheeldata(msgs, t0, jointname):
 
 
 def filter_by_time(t, arrays, t_start, t_end):
-    """Filter time array and associated arrays to [t_start, t_end]."""
+    """Filter t + arrays to [t_start, t_end]."""
     if len(t) == 0:
         return [t] + list(arrays)
     mask = np.ones(len(t), dtype=bool)
@@ -59,7 +58,6 @@ def plotwheel(commandmsgs, desiredmsgs, statemsgs, t0, bagname, jointname, t_sta
         print(f"Skipping plot for '{jointname}': No actual data found.")
         return
 
-    # Apply time filtering
     tc, pc, vc, ec = filter_by_time(tc, (pc, vc, ec), t_start, t_end)
     td, pd, vd, ed = filter_by_time(td, (pd, vd, ed), t_start, t_end)
     ta, pa, va, ea = filter_by_time(ta, (pa, va, ea), t_start, t_end)
@@ -68,12 +66,11 @@ def plotwheel(commandmsgs, desiredmsgs, statemsgs, t0, bagname, jointname, t_sta
         print(f"Skipping plot for '{jointname}': No data in time range.")
         return
 
-    # Compute velocity statistics over active (non-zero) regions
-    vel_threshold = 0.01
+    vel_threshold = 0.01  # rad/s; below this counted as deadzone
     active_mask = np.abs(va) > vel_threshold
 
-    # Noise: deviation of actual velocity from its moving average
-    window = min(17, max(3, len(va) // 10))  # adaptive window, odd
+    # Noise = va - moving-avg(va); adaptive odd window
+    window = min(17, max(3, len(va) // 10))
     if window % 2 == 0:
         window += 1
     kernel = np.ones(window) / window
@@ -86,7 +83,6 @@ def plotwheel(commandmsgs, desiredmsgs, statemsgs, t0, bagname, jointname, t_sta
     else:
         noise_mean, noise_std = np.nan, np.nan
 
-    # Average error between desired and actual velocity
     if len(td) > 0 and len(ta) > 0:
         vd_interp = np.interp(ta, td, vd)
         err = np.abs(vd_interp - va)
@@ -102,14 +98,12 @@ def plotwheel(commandmsgs, desiredmsgs, statemsgs, t0, bagname, jointname, t_sta
             ax.plot(t, data, color=color, linestyle=style, marker=marker,
                     markersize=2, label=label, alpha=0.8)
 
-    # Position
     plot_set(axs[0], tc, pc, 'Command', 'b', '--', 'o')
     plot_set(axs[0], td, pd, 'Desired', 'r', ':', 'o')
     plot_set(axs[0], ta, pa, 'Actual',  'g', '-', 'x')
     axs[0].set_ylabel('Position (rad)')
     axs[0].legend(loc='upper right', fontsize='small')
 
-    # Velocity
     plot_set(axs[1], tc, vc, 'Command', 'b', '--', 'o')
 
     des_label = 'Desired'
@@ -125,14 +119,12 @@ def plotwheel(commandmsgs, desiredmsgs, statemsgs, t0, bagname, jointname, t_sta
     axs[1].set_ylabel('Velocity (rad/sec)')
     axs[1].legend(loc='upper right', fontsize='small')
 
-    # Effort/PWM
     plot_set(axs[2], tc, ec, 'Command', 'b', '--', 'o')
     plot_set(axs[2], td, ed, 'Desired', 'r', ':', 'o')
     plot_set(axs[2], ta, ea, 'Actual',  'g', '-', 'x')
     axs[2].set_ylabel('PWM (level)')
     axs[2].set_xlabel('Time (sec)')
 
-    # Formatting
     time_range = ''
     if t_start is not None or t_end is not None:
         time_range = f' [{t_start or 0:.1f}s - {t_end or "end"}s]'
@@ -146,7 +138,7 @@ def plotwheel(commandmsgs, desiredmsgs, statemsgs, t0, bagname, jointname, t_sta
 
 
 def find_bag(bagname):
-    """Resolve 'latest' or validate the given bag path."""
+    """Resolve 'latest' or pass through a bag path."""
     if bagname == 'latest':
         print("Looking for latest ROS bag...")
         bag_files = glob.glob('*/*.mcap') + glob.glob('*/*.db3')
@@ -159,7 +151,7 @@ def find_bag(bagname):
 
 
 def read_bag(bagname):
-    """Open and read all relevant messages from a bag."""
+    """Read /wheel_command, /wheel_desired, /wheel_state from a bag."""
     storage_id = 'sqlite3'
     if glob.glob(os.path.join(bagname, '*.mcap')):
         storage_id = 'mcap'
@@ -223,18 +215,13 @@ def main():
     plotwheel(commandmsgs, desiredmsgs, statemsgs, t0, bagname, 'leftwheel',  args.start, args.end)
     plotwheel(commandmsgs, desiredmsgs, statemsgs, t0, bagname, 'rightwheel', args.start, args.end)
 
-    # Save to bag directory
-    # savefig saves all open figures only if using a single figure; use plt to save all
-    # Since we have 2 figures (left + right), save them combined or separately
     bagname_base = os.path.basename(bagname)
     figs = [plt.figure(n) for n in plt.get_fignums()]
     if len(figs) == 1:
         figs[0].savefig(os.path.join(bagname, f'{bagname_base}-plot.png'), dpi=150)
     elif len(figs) >= 2:
-        # Save each wheel as separate file, and a combined one
         for i, (fig, name) in enumerate(zip(figs, ['leftwheel', 'rightwheel'])):
             fig.savefig(os.path.join(bagname, f'{bagname_base}-plot_{name}.png'), dpi=150)
-        # Also save a combined figure with both
 
     print(f"\nPlot(s) saved to {bagname}/")
     plt.show()

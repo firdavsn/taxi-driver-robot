@@ -1,15 +1,7 @@
 """
 trajopt_solver.py
 
-Pure-Python trajectory optimization math for the MPC-based driving strategy.
-No ROS dependencies -- only numpy, scipy.sparse, and osqp.
-
-Public API:
-    robot_kinematics(x, u, dt)              -> next state (Eq. 2)
-    kinematics_jacobians(x, u, dt)          -> (Ak, Bk, Fk) (Eqs. 3, 4)
-    obstacle_constraint(world, x_bar)       -> (Ck, Dk)     (Eqs. 6, 7)
-    solve_sqp(x_init, x_ref_traj, x_nom, u_nom, world, ...)
-                                            -> (x_opt, u_opt)
+QP/SQP math for MPC: kinematics, jacobians, obstacle lin, OSQP solve.
 """
 from math import pi
 
@@ -20,26 +12,15 @@ import osqp
 from project.config import TRAJOPT_CONFIG
 
 
-# ---------------------------------------------------------------------------
-# Kinematics
-# ---------------------------------------------------------------------------
+# ---- Kinematics ----------------------------------------------------------
 
 def _sinc_unnorm(z: float) -> float:
-    """Unnormalized sinc: sin(z)/z, equals 1 at z=0 (numerically stable).
-
-    np.sinc is the normalized sinc: sinc(x) = sin(pi*x)/(pi*x).
-    Passing z/pi recovers the unnormalized sinc sin(z)/z.
-    """
+    """Unnormalized sinc sin(z)/z; np.sinc is normalized so pass z/pi."""
     return float(np.sinc(z / pi))
 
 
 def _dsinc_unnorm(z: float) -> float:
-    """Derivative of unnormalized sinc w.r.t. z: (z*cos(z)-sin(z))/z^2.
-    Approaches 0 as z -> 0 (L'Hopital).
-
-    For |z| < 1e-3 use the Taylor expansion -z/3 + z^3/30 to avoid
-    catastrophic cancellation in (z*cos(z) - sin(z)).
-    """
+    """d/dz sin(z)/z = (z*cos(z)-sin(z))/z^2. Taylor for |z|<1e-3 (cancellation)."""
     if abs(z) < 1e-3:
         z2 = z * z
         return -z / 3.0 + z * z2 / 30.0
@@ -47,11 +28,7 @@ def _dsinc_unnorm(z: float) -> float:
 
 
 def robot_kinematics(x: np.ndarray, u: np.ndarray, dt: float) -> np.ndarray:
-    """Discrete-time unicycle (Eq. 2). Sinc handles omega -> 0.
-
-    Args:    x [px,py,theta]; u [v,omega]; dt [s].
-    Returns: next state (3,).
-    """
+    """Discrete-time unicycle (Eq. 2). x=[px,py,th]; u=[v,w]."""
     px, py, th = float(x[0]), float(x[1]), float(x[2])
     v,  w      = float(u[0]), float(u[1])
     half_dth   = 0.5 * w * dt
@@ -65,19 +42,13 @@ def robot_kinematics(x: np.ndarray, u: np.ndarray, dt: float) -> np.ndarray:
     ])
 
 
-# ---------------------------------------------------------------------------
-# Jacobians
-# ---------------------------------------------------------------------------
+# ---- Jacobians -----------------------------------------------------------
 
 def kinematics_jacobians(
         x: np.ndarray, u: np.ndarray, dt: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """First-order Taylor lin of f(x, u) at (x, u).
-
-    Returns: Ak (3,3) state jac (Eq. 3); Bk (3,2) ctrl jac (Eq. 4);
-             Fk (3,) affine offset = f(x,u) - Ak@x - Bk@u
-             s.t. xk+1 = Ak*xk + Bk*uk + Fk at lin point.
-    """
+    """1st-order Taylor lin -> (Ak (3,3), Bk (3,2), Fk (3,))."""
+    # xk+1 = Ak*xk + Bk*uk + Fk at lin pt. Fk = f - Ak@x - Bk@u.
     th        = float(x[2])
     v, w      = float(u[0]), float(u[1])
     half_dth  = 0.5 * w * dt
@@ -88,18 +59,16 @@ def kinematics_jacobians(
     cs        = np.cos(mid_th)
     sn        = np.sin(mid_th)
 
-    # --- State Jacobian (Eq. 3) ---
     Ak = np.array([
         [1.0,  0.0,  -d * sn * s],
         [0.0,  1.0,   d * cs * s],
         [0.0,  0.0,   1.0],
     ])
 
-    # --- Control Jacobian (Eq. 4 + page-3 partials) ---
     dfx_dv = dt * cs * s
     dfy_dv = dt * sn * s
-    # Product rule: d/dw [v*dt * cos(mid_th) * sinc(half_dth)]
-    # mid_th differentiates to dt/2, half_dth also to dt/2
+    # Product rule d/dw [v*dt * cos(mid_th) * sinc(half_dth)]; mid_th and
+    # half_dth each differentiate to dt/2.
     dfx_dw = d * (-sn * (dt / 2.0) * s  +  cs * ds * (dt / 2.0))
     dfy_dw = d * ( cs * (dt / 2.0) * s  +  sn * ds * (dt / 2.0))
     Bk = np.array([
@@ -113,40 +82,66 @@ def kinematics_jacobians(
     return Ak, Bk, Fk
 
 
-# ---------------------------------------------------------------------------
-# Obstacle constraint
-# ---------------------------------------------------------------------------
+# ---- Obstacle constraint -------------------------------------------------
 
 def obstacle_constraint(
         world, x_bar: np.ndarray
 ) -> tuple[np.ndarray, float]:
-    """Linearize EDT dist constraint at x_bar (Eqs. 6, 7).
-    Ck @ x + Dk >= dsafe. Grad via central finite diffs over world.res.
-
-    Args: world (provides dist_at_batch); x_bar (3,) [px, py, theta].
-    """
+    """Lin EDT dist constraint at x_bar -> (Ck, Dk); Ck@x + Dk >= dsafe."""
     px, py = float(x_bar[0]), float(x_bar[1])
     R = world.res
+    xmin, xmax, ymin, ymax = world.bounds()
 
-    # One batched EDT call over 5 stacked stencil pts (center + 4 neighbors).
+    if not (xmin <= px <= xmax and ymin <= py <= ymax):
+        return np.zeros(3), 1e9       # bot center literally off map
+
+    if TRAJOPT_CONFIG.trajopt.use_sobel_stencil:
+        # 9-sample 3x3 stencil; clip OOB neighbors to bounds (graceful degrade).
+        # Order: C, E, W, N, S, NE, NW, SE, SW
+        xs = np.array([px, px+R, px-R, px,   px,   px+R, px-R, px+R, px-R],
+                      dtype=np.float32)
+        ys = np.array([py, py,   py,   py+R, py-R, py+R, py+R, py-R, py-R],
+                      dtype=np.float32)
+        # Pre-clip world coords so dist_at_batch's OOB-zero mask stays False;
+        # we want real boundary EDT, not 0.
+        xs = np.clip(xs, xmin, xmax)
+        ys = np.clip(ys, ymin, ymax)
+        d = world.dist_at_batch(xs, ys)
+        d_C, d_E, d_W, d_N, d_S, d_NE, d_NW, d_SE, d_SW = (float(v) for v in d)
+        gx = (2.0*(d_E - d_W) + (d_NE - d_NW) + (d_SE - d_SW)) / (8.0 * R)
+        gy = (2.0*(d_N - d_S) + (d_NW - d_SW) + (d_NE - d_SE)) / (8.0 * R)
+        grad = np.array([gx, gy, 0.0])
+        Ck = grad
+        Dk = d_C - grad @ np.asarray(x_bar, dtype=float)
+        return Ck, float(Dk)
+
+    # Cardinal stencil w/ one-sided diff at the bound (Fix 2 fallback path).
+    xp_ok = (px + R) <= xmax
+    xm_ok = (px - R) >= xmin
+    yp_ok = (py + R) <= ymax
+    ym_ok = (py - R) >= ymin
+
     xs = np.array([px, px + R, px - R, px,     px    ], dtype=np.float32)
     ys = np.array([py, py,     py,     py + R, py - R], dtype=np.float32)
     d_arr = world.dist_at_batch(xs, ys)
     d_c, d_xp, d_xm, d_yp, d_ym = (float(v) for v in d_arr)
 
-    grad = np.array([
-        (d_xp - d_xm) / (2.0 * R),
-        (d_yp - d_ym) / (2.0 * R),
-        0.0,
-    ])
+    if   xp_ok and xm_ok: gx = (d_xp - d_xm) / (2.0 * R)
+    elif xp_ok:           gx = (d_xp - d_c) / R
+    elif xm_ok:           gx = (d_c - d_xm) / R
+    else:                 gx = 0.0
+    if   yp_ok and ym_ok: gy = (d_yp - d_ym) / (2.0 * R)
+    elif yp_ok:           gy = (d_yp - d_c) / R
+    elif ym_ok:           gy = (d_c - d_ym) / R
+    else:                 gy = 0.0
+
+    grad = np.array([gx, gy, 0.0])
     Ck = grad
     Dk = d_c - grad @ np.asarray(x_bar, dtype=float)
     return Ck, float(Dk)
 
 
-# ---------------------------------------------------------------------------
-# QP assembly and solve
-# ---------------------------------------------------------------------------
+# ---- QP assembly + solve -------------------------------------------------
 
 def _build_and_solve_qp(
         x_init:   np.ndarray,
@@ -163,22 +158,12 @@ def _build_and_solve_qp(
 ) -> tuple[np.ndarray | None, np.ndarray | None]:
     """Assemble + solve linearized QP via OSQP (Eq. 8) w/ obstacle slack.
 
-    z = [x0, ..., xN, u0, ..., u_{N-1}, s0, ..., sN]
-    min  sum_k (1/2 xk'Qxk + qk'xk) + sum_k (1/2 uk'Ruk) + sum_k lambda*sk^2,
-                                                          qk = -Q @ x_refs[k]
-    s.t. (8b) Ak*xk + Bk*uk - x_{k+1} = -Fk        [dyn, eq]
-         (8c) Ck @ xk + Dk + sk >= dsafe           [obs, soft ineq]
-         (8c') sk >= 0                             [slack bound]
-         (8d) -[v_max, wz_max] <= uk <= [v_max, wz_max]
-         (8e) x0 = x_init                          [IC, eq]
+    z = [x0..xN, u0..u_{N-1}, s0..sN]
+    (8b) dyn eq; (8c) Ck@xk + Dk + sk >= dsafe (soft); (8c') sk>=0;
+    (8d) ctrl bounds; (8e) x0 = x_init.
 
-    Slack makes (8c) always-feasible; lambda (TrajoptConfig.obstacle_slack_
-    weight) prices a violation. Was hard ineq -> if x_nom drifted past walls,
-    OSQP returned infeasible; now bad x_nom = high-cost solution that SQP
-    can drive back inside dsafe over its iterations.
-
-    Returns (x_opt (N+1,3), u_opt (N,2)) or (None, None) on solver failure
-    (status != 'solved'/'solved_inaccurate'; e.g. max_iter, primal_infeas).
+    Soft (8c) avoids OSQP infeas when x_nom strays past walls; SQP iters
+    drive it back inside dsafe.
     """
     nx, nu, ns = 3, 2, 1
     nz_xu  = nx * (N + 1) + nu * N
@@ -187,7 +172,6 @@ def _build_and_solve_qp(
     INF    = 1e9
     slack_weight = float(TRAJOPT_CONFIG.trajopt.obstacle_slack_weight)
 
-    # --- Objective: P (quadratic) and q (linear) ---
     P = sp.block_diag(
         [Q] * (N + 1) + [R_ctrl] * N
         + [slack_weight * sp.eye(N + 1, format='csc')],
@@ -196,15 +180,16 @@ def _build_and_solve_qp(
     q_vec = np.zeros(nz)
     for k in range(N + 1):
         q_vec[nx * k: nx * (k + 1)] = -Q @ x_refs[k]
-    # No linear cost on slack: just the quadratic penalty above.
+    # L1 slack = exact-penalty (Kerrigan-Maciejowski); else sub-mm violations
+    # ~free, QP grazes walls vs detour.
+    q_vec[s_base:] = float(TRAJOPT_CONFIG.trajopt.obstacle_slack_l1_weight)
 
-    # --- Constraint matrix A ---
-    # Rows: [IC | dynamics | obstacle (w/ slack) | control_bounds | slack>=0]
-    n_ic    = nx            # 3
-    n_dyn   = N * nx        # 3N
-    n_obs   = N + 1         # N+1
-    n_ctrl  = N * nu        # 2N
-    n_slack = N + 1         # N+1  (s_k >= 0 bound rows)
+    # Rows: [IC | dyn | obs (w/ slack) | ctrl bounds | slack>=0]
+    n_ic    = nx
+    n_dyn   = N * nx
+    n_obs   = N + 1
+    n_ctrl  = N * nu
+    n_slack = N + 1
     n_con   = n_ic + n_dyn + n_obs + n_ctrl + n_slack
 
     row_l, col_l, val_l = [], [], []
@@ -212,14 +197,14 @@ def _build_and_solve_qp(
     u_vec = np.full(n_con,  INF)
     row = 0
 
-    # (8e) Initial condition: x0 = x_init (equality -> l = u = x_init)
+    # (8e) IC: x0 = x_init
     for i in range(nx):
         row_l.append(row + i); col_l.append(i); val_l.append(1.0)
     l_vec[row: row + nx] = x_init
     u_vec[row: row + nx] = x_init
     row += nx
 
-    # (8b) Dynamics equalities: Ak*xk + Bk*uk - x_{k+1} = -Fk
+    # (8b) Dyn eq: Ak*xk + Bk*uk - x_{k+1} = -Fk
     for k in range(N):
         Ak, Bk, Fk = Aks[k], Bks[k], Fks[k]
         bx_k  = nx * k
@@ -246,7 +231,7 @@ def _build_and_solve_qp(
         u_vec[row: row + nx] = -Fk
         row += nx
 
-    # (8c) Soft obstacle: Ck @ xk + s_k >= dsafe - Dk
+    # (8c) Soft obstacle: Ck@xk + s_k >= dsafe - Dk
     for k in range(N + 1):
         Ck, Dk = Cks[k], Dks[k]
         bx_k = nx * k
@@ -254,13 +239,12 @@ def _build_and_solve_qp(
             v = float(Ck[j])
             if v != 0.0:
                 row_l.append(row); col_l.append(bx_k + j); val_l.append(v)
-        # Slack: +1 * s_k
         row_l.append(row); col_l.append(s_base + k); val_l.append(1.0)
-        l_vec[row] = dsafe - Dk   # lower bound
-        u_vec[row] = INF          # no upper bound
+        l_vec[row] = dsafe - Dk
+        u_vec[row] = INF
         row += 1
 
-    # (8d) Control bounds
+    # (8d) Ctrl bounds
     for k in range(N):
         bu_k = nx * (N + 1) + nu * k
         row_l.append(row);     col_l.append(bu_k);     val_l.append(1.0)
@@ -271,7 +255,7 @@ def _build_and_solve_qp(
         u_vec[row + 1] =  wz_max
         row += nu
 
-    # (8c') Slack lower bound: s_k >= 0
+    # (8c') s_k >= 0
     for k in range(N + 1):
         row_l.append(row); col_l.append(s_base + k); val_l.append(1.0)
         l_vec[row] = 0.0
@@ -280,7 +264,6 @@ def _build_and_solve_qp(
 
     A_con = sp.csc_matrix((val_l, (row_l, col_l)), shape=(n_con, nz))
 
-    # --- OSQP solve ---
     prob = osqp.OSQP()
     prob.setup(
         P, q_vec, A_con, l_vec, u_vec,
@@ -289,16 +272,14 @@ def _build_and_solve_qp(
         max_iter=2000,
         polish=False,
         adaptive_rho=True,
+        time_limit=0.5 / float(TRAJOPT_CONFIG.trajopt.solve_hz),   # half-tick
     )
     res = prob.solve()
 
     status = res.info.status
-    # OSQP status triage:
-    #   solved, solved_inaccurate  -> accept
-    #   max_iter_reached           -> accept iff dyn residual ok
-    #   primal_infeasible*, dual_infeasible*, non_convex, unsolved -> None
+    # solved* -> accept; max_iter -> accept iff dyn residual ok; else None.
     if status in ('solved', 'solved_inaccurate'):
-        pass  # accept
+        pass
     elif status == 'max_iter_reached':
         z_chk = res.x
         x_chk = z_chk[: nx * (N + 1)].reshape(N + 1, nx)
@@ -317,6 +298,9 @@ def _build_and_solve_qp(
         logger.warn(
             f"QP max_iter_reached (iter={res.info.iter}) accepted: "
             f"max dyn residual={max_res:.4f}m")
+    elif status == 'time_limit_reached':
+        logger.warn(f"QP time_limit_reached; rejecting")
+        return None, None
     else:
         logger.warn(f"QP solve failed w/ status {status}; returning None")
         return None, None
@@ -336,8 +320,7 @@ def _build_and_solve_qp(
     x_opt = z[: nx * (N + 1)].reshape(N + 1, nx)
     u_opt = z[nx * (N + 1): nz_xu].reshape(N, nu)
     s_opt = z[nz_xu:]
-    # Slack diagnostic: report max obstacle violation when nonzero so we
-    # know when the path's hugging walls badly enough to ride on slack.
+    # Diagnostic: report when path hugs walls badly enough to ride on slack.
     s_max = float(s_opt.max()) if s_opt.size else 0.0
     if s_max > 1e-3:
         logger.warn(
@@ -346,9 +329,272 @@ def _build_and_solve_qp(
     return x_opt, u_opt
 
 
-# ---------------------------------------------------------------------------
-# SQP loop
-# ---------------------------------------------------------------------------
+# ---- Persistent OSQP workspace -------------------------------------------
+
+class QpSolver:
+    """Persistent OSQP workspace. Setup once; per-solve Ax/l/u/q update."""
+    # Unicycle Ak/Bk/Ck have fixed sparsity -> OSQP keeps factorization
+    # across update() calls (vs setup-each-solve).
+
+    def __init__(self, N: int, Q: np.ndarray, R_ctrl: np.ndarray,
+                 dsafe: float, v_max: float, wz_max: float,
+                 slack_weight: float, slack_l1_weight: float,
+                 solve_hz: float, logger: object) -> None:
+        self.N = N
+        self.dsafe = dsafe
+        self.v_max = v_max
+        self.wz_max = wz_max
+        self.slack_l1_weight = slack_l1_weight
+        self.log = logger
+        self.INF = 1e9
+        self._slack_active: bool = False        # edge-tracker for slack warn
+
+        self.nx, self.nu, self.ns = 3, 2, 1
+        nz_xu = self.nx * (N + 1) + self.nu * N
+        self.nz = nz_xu + self.ns * (N + 1)
+        self.s_base = nz_xu
+
+        # ---- Row layout ----
+        self.n_ic    = self.nx
+        self.n_dyn   = N * self.nx
+        self.n_obs   = N + 1
+        self.n_ctrl  = N * self.nu
+        self.n_slack = N + 1
+        self.n_con   = (self.n_ic + self.n_dyn + self.n_obs
+                        + self.n_ctrl + self.n_slack)
+        self._row_ic    = 0
+        self._row_dyn   = self.n_ic
+        self._row_obs   = self.n_ic + self.n_dyn
+        self._row_ctrl  = self._row_obs + self.n_obs
+        self._row_slack = self._row_ctrl + self.n_ctrl
+
+        # P: block-diag constants. L2 slack here; L1 lives in q.
+        P = sp.block_diag(
+            [Q] * (N + 1) + [R_ctrl] * N
+            + [slack_weight * sp.eye(N + 1, format='csc')],
+            format='csc')
+
+        A_con, l_vec, u_vec, idx = self._build_A_with_placeholders()
+
+        q_vec = np.zeros(self.nz)
+        q_vec[self.s_base:] = slack_l1_weight
+
+        self._prob = osqp.OSQP()
+        self._prob.setup(
+            P, q_vec, A_con, l_vec, u_vec,
+            verbose=False,
+            eps_abs=1e-4, eps_rel=1e-4,
+            max_iter=2000,
+            polish=False,
+            adaptive_rho=False,                 # deterministic per-tick
+            time_limit=0.5 / float(solve_hz),
+        )
+
+        # Px never changes after setup; only Ax/l/u/q refilled per solve.
+        self._Ax = A_con.data.copy()
+        self._l_vec = l_vec.copy()
+        self._u_vec = u_vec.copy()
+        self._q_vec = q_vec.copy()
+        self._idx = idx
+
+    def _build_A_with_placeholders(self) -> tuple:
+        """A_con CSC w/ 1.0 placeholders at every always-nonzero (row,col).
+
+        Returns (A_csc, l, u, idx); idx maps each Ak/Bk/Ck cell to .data idx.
+        Nonzero patterns (skipped entries are always 0):
+          Ak: (0,0), (0,2), (1,1), (1,2), (2,2)
+          Bk: (0,0), (0,1), (1,0), (1,1), (2,1)   -- skip (2,0)
+          Ck: (0), (1) per obs row                -- skip theta col
+        """
+        N = self.N
+        nx, nu = self.nx, self.nu
+        INF = self.INF
+
+        rows, cols, vals = [], [], []
+        l_vec = np.full(self.n_con, -INF)
+        u_vec = np.full(self.n_con,  INF)
+
+        # Resolve (row, col) -> .data idx after CSC.
+        ak_pos = [None] * N
+        bk_pos = [None] * N
+        ck_pos = [None] * (N + 1)
+
+        # (8e) IC: I on x_0
+        for i in range(nx):
+            r = self._row_ic + i
+            rows.append(r); cols.append(i); vals.append(1.0)
+
+        # (8b) Dyn: Ak | Bk | -I per step
+        ak_nz = [(0, 0), (0, 2), (1, 1), (1, 2), (2, 2)]
+        bk_nz = [(0, 0), (0, 1), (1, 0), (1, 1), (2, 1)]
+        for k in range(N):
+            bx_k  = nx * k
+            bx_k1 = nx * (k + 1)
+            bu_k  = nx * (N + 1) + nu * k
+            r0 = self._row_dyn + nx * k
+            ak_entries = []
+            for (i, j) in ak_nz:
+                rows.append(r0 + i); cols.append(bx_k + j); vals.append(1.0)
+                ak_entries.append((r0 + i, bx_k + j))
+            ak_pos[k] = ak_entries
+            bk_entries = []
+            for (i, j) in bk_nz:
+                rows.append(r0 + i); cols.append(bu_k + j); vals.append(1.0)
+                bk_entries.append((r0 + i, bu_k + j))
+            bk_pos[k] = bk_entries
+            for i in range(nx):
+                rows.append(r0 + i); cols.append(bx_k1 + i); vals.append(-1.0)
+
+        # (8c) Obs: Ck on x_k + slack
+        for k in range(N + 1):
+            r = self._row_obs + k
+            bx_k = nx * k
+            ck_entries = []
+            for j in (0, 1):
+                rows.append(r); cols.append(bx_k + j); vals.append(1.0)
+                ck_entries.append((r, bx_k + j))
+            ck_pos[k] = ck_entries
+            rows.append(r); cols.append(self.s_base + k); vals.append(1.0)
+            u_vec[r] = INF
+
+        # (8d) Ctrl bounds: I on u_k
+        for k in range(N):
+            bu_k = nx * (N + 1) + nu * k
+            r = self._row_ctrl + nu * k
+            rows.append(r);     cols.append(bu_k);     vals.append(1.0)
+            rows.append(r + 1); cols.append(bu_k + 1); vals.append(1.0)
+            l_vec[r]     = -self.v_max
+            u_vec[r]     =  self.v_max
+            l_vec[r + 1] = -self.wz_max
+            u_vec[r + 1] =  self.wz_max
+
+        # (8c') s_k >= 0
+        for k in range(N + 1):
+            r = self._row_slack + k
+            rows.append(r); cols.append(self.s_base + k); vals.append(1.0)
+            l_vec[r] = 0.0
+            u_vec[r] = INF
+
+        A_con = sp.csc_matrix((vals, (rows, cols)),
+                              shape=(self.n_con, self.nz))
+
+        # (row, col) -> .data index. No dup (row, col) entries.
+        rc_to_di: dict[tuple[int, int], int] = {}
+        indptr  = A_con.indptr
+        indices = A_con.indices
+        for col in range(A_con.shape[1]):
+            for di in range(indptr[col], indptr[col + 1]):
+                rc_to_di[(int(indices[di]), col)] = di
+
+        idx = {
+            'Ak': [[rc_to_di[rc] for rc in entries] for entries in ak_pos],
+            'Bk': [[rc_to_di[rc] for rc in entries] for entries in bk_pos],
+            'Ck': [[rc_to_di[rc] for rc in entries] for entries in ck_pos],
+        }
+        return A_con, l_vec, u_vec, idx
+
+    def solve(self, x_init: np.ndarray, x_refs: np.ndarray,
+              Aks: list, Bks: list, Fks: list,
+              Cks: list, Dks: list, Q: np.ndarray,
+              ) -> tuple[np.ndarray | None, np.ndarray | None]:
+        """One QP solve. Updates Ax/l/u/q in place; sparsity fixed."""
+        N, nx, nu = self.N, self.nx, self.nu
+        nz_xu = nx * (N + 1) + nu * N
+        ak_nz = ((0, 0), (0, 2), (1, 1), (1, 2), (2, 2))
+        bk_nz = ((0, 0), (0, 1), (1, 0), (1, 1), (2, 1))
+
+        for k in range(N):
+            Ak, Bk = Aks[k], Bks[k]
+            ak_di = self._idx['Ak'][k]
+            bk_di = self._idx['Bk'][k]
+            for m, (i, j) in enumerate(ak_nz):
+                self._Ax[ak_di[m]] = float(Ak[i, j])
+            for m, (i, j) in enumerate(bk_nz):
+                self._Ax[bk_di[m]] = float(Bk[i, j])
+        for k in range(N + 1):
+            Ck = Cks[k]
+            ck_di = self._idx['Ck'][k]
+            self._Ax[ck_di[0]] = float(Ck[0])
+            self._Ax[ck_di[1]] = float(Ck[1])
+
+        self._l_vec[self._row_ic: self._row_ic + nx] = x_init
+        self._u_vec[self._row_ic: self._row_ic + nx] = x_init
+        for k in range(N):
+            r = self._row_dyn + nx * k
+            self._l_vec[r: r + nx] = -Fks[k]
+            self._u_vec[r: r + nx] = -Fks[k]
+        for k in range(N + 1):
+            self._l_vec[self._row_obs + k] = self.dsafe - float(Dks[k])
+
+        # q: tracking only; slack L1 stays at init.
+        self._q_vec[: nx * (N + 1)] = 0.0
+        for k in range(N + 1):
+            self._q_vec[nx * k: nx * (k + 1)] = -Q @ x_refs[k]
+
+        # Px omitted -- P weights never change after setup.
+        self._prob.update(Ax=self._Ax, l=self._l_vec, u=self._u_vec,
+                          q=self._q_vec)
+        res = self._prob.solve()
+
+        status = res.info.status
+        if status in ('solved', 'solved_inaccurate'):
+            pass
+        elif status == 'max_iter_reached':
+            z_chk = res.x
+            x_chk = z_chk[: nx * (N + 1)].reshape(N + 1, nx)
+            u_chk = z_chk[nx * (N + 1): nz_xu].reshape(N, nu)
+            max_res = 0.0
+            for k in range(N):
+                x_next_pred = Aks[k] @ x_chk[k] + Bks[k] @ u_chk[k] + Fks[k]
+                step_res = float(np.linalg.norm(x_chk[k + 1] - x_next_pred))
+                if step_res > max_res:
+                    max_res = step_res
+            if max_res > 0.02:
+                self.log.warn(
+                    f"QP max_iter_reached + dyn residual={max_res:.4f}m > "
+                    "0.02m; rejecting")
+                return None, None
+            self.log.warn(
+                f"QP max_iter_reached (iter={res.info.iter}) accepted: "
+                f"max dyn residual={max_res:.4f}m")
+        elif status == 'time_limit_reached':
+            self.log.warn(f"QP time_limit_reached; rejecting")
+            return None, None
+        else:
+            self.log.warn(f"QP solve failed w/ status {status}; returning None")
+            return None, None
+
+        if status == 'solved_inaccurate':
+            self.log.warn(
+                f"QP solved_inaccurate (iter={res.info.iter}, "
+                f"obj={res.info.obj_val:.3f}); accepting")
+
+        if TRAJOPT_CONFIG.trajopt.debug:
+            self.log.info(
+                f"QP status: {status}, iter: {res.info.iter}, "
+                f"obj: {res.info.obj_val:.3f}, "
+                f"time: {res.info.solve_time:.3f}s")
+
+        z = res.x
+        x_opt = z[: nx * (N + 1)].reshape(N + 1, nx)
+        u_opt = z[nx * (N + 1): nz_xu].reshape(N, nu)
+        s_opt = z[nz_xu:]
+        s_max = float(s_opt.max()) if s_opt.size else 0.0
+        # Edge-trigger else SQP inner loop spams ~4 lines/tick @ 10Hz in tight corridors.
+        if s_max > 1e-3:
+            if not self._slack_active:
+                self.log.warn(
+                    f"obstacle slack engaged: max={s_max:.3f}m "
+                    "(path hugging walls within dsafe)")
+                self._slack_active = True
+        else:
+            if self._slack_active:
+                self.log.info("obstacle slack cleared")
+                self._slack_active = False
+        return x_opt, u_opt
+
+
+# ---- SQP loop ------------------------------------------------------------
 
 def solve_sqp(
         x_init:     np.ndarray,
@@ -365,19 +611,12 @@ def solve_sqp(
         wz_max:     float,
         n_iters:    int,
         logger,
+        qp_solver:  QpSolver | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """SQP loop: linearize dyn + obs at (x_nom, u_nom), solve QP, update nom.
-    Cost always tracks x_ref_traj.
+    """SQP loop: lin dyn+obs at (x_nom, u_nom), solve QP, update nom.
 
-    Args:
-        x_init      (3,)      delay-comp initial state (hard x0 = x_init)
-        x_ref_traj  (N+1, 3)  kin-feasible ref from dummy rollout
-        x_nom       (N+1, 3)  warm-start nominal for lin
-        u_nom       (N, 2)    warm-start ctrl nominal
-        world                 OccupancyGridWorld or None (no-obs if None)
-        n_iters               SQP iters
-    Returns: (x_opt, u_opt) -- last successful QP solution.
-        Inner QP fail => last good if any, else (None, None).
+    Returns last successful QP solution (None,None if all iters fail).
+    world=None disables obs constraint.
     """
     last_good: tuple[np.ndarray, np.ndarray] | None = None
     converge_thresh = TRAJOPT_CONFIG.trajopt.sqp_converge_tol * np.sqrt(N + 1)
@@ -385,32 +624,34 @@ def solve_sqp(
     for _ in range(n_iters):
         prev_x_nom = x_nom
 
-        # Linearize dynamics at each step of the current nominal
         Aks, Bks, Fks = [], [], []
         for k in range(N):
             A, B, F = kinematics_jacobians(x_nom[k], u_nom[k], dt)
             Aks.append(A); Bks.append(B); Fks.append(F)
 
-        # Linearize obstacle constraints at each nominal state
         Cks, Dks = [], []
         for k in range(N + 1):
             if world is not None:
                 C, D = obstacle_constraint(world, x_nom[k])
             else:
-                # No map yet: disable obstacle constraint (very loose lower bound)
+                # Disable obs row. D large +ve so lower bound = dsafe - D
+                # stays well below; -ve D blows past +INF -> OSQP rejects.
                 C = np.zeros(3)
-                D = -1e9
+                D = 1e9
             Cks.append(C); Dks.append(float(D))
 
-        x_opt, u_opt = _build_and_solve_qp(
-            x_init, x_ref_traj,
-            Aks, Bks, Fks,
-            Cks, Dks,
-            N, Q, R_ctrl, dsafe, v_max, wz_max, logger
-        )
+        if qp_solver is not None:
+            x_opt, u_opt = qp_solver.solve(
+                x_init, x_ref_traj, Aks, Bks, Fks, Cks, Dks, Q)
+        else:
+            x_opt, u_opt = _build_and_solve_qp(
+                x_init, x_ref_traj,
+                Aks, Bks, Fks,
+                Cks, Dks,
+                N, Q, R_ctrl, dsafe, v_max, wz_max, logger
+            )
 
         if x_opt is None:
-            # Inner QP failed -- fall back to last successful iter if any.
             if last_good is not None:
                 return last_good
             return None, None
@@ -418,7 +659,6 @@ def solve_sqp(
         last_good = (x_opt, u_opt)
         x_nom, u_nom = x_opt, u_opt
 
-        # Early-exit: avg per-cell change btwn nominals below tol.
         if float(np.linalg.norm(x_nom - prev_x_nom)) < converge_thresh:
             break
 

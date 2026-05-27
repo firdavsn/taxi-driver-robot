@@ -1,6 +1,8 @@
 """
-Launch all nodes to be offloaded onto an external laptop:
+Launch all nodes offloaded onto an external laptop:
   - rviz2             (viewbot.rviz)
+  - map_server + lifecycle_manager
+  - plan              (planner + merged MPC -- the planning brain)
 
     ros2 launch project offload.launch.py
 """
@@ -63,10 +65,12 @@ def generate_launch_description():
     ###############################################################
 
 
-    node_trajopt = Node(
-        name       = 'trajopt',
+    # Merged planning brain (PRM planner + MPC). Was a separate trajopt node
+    # + a plan node on the Pi; now one node, offboarded here.
+    node_plan = Node(
+        name       = 'plan',
         package    = 'project',
-        executable = 'trajopt',
+        executable = 'plan',
         output     = 'screen',
         on_exit    = Shutdown())
 
@@ -74,5 +78,5 @@ def generate_launch_description():
         node_rviz,
         node_map_server,
         node_lifecycle,
-        node_trajopt,
+        node_plan,
     ])

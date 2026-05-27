@@ -1,22 +1,12 @@
 """
 world.py
 
-Project-side World impl backed by an OccupancyGrid + Euclidean distance
-transform. Decoupled: knows about numpy/scipy but not about ROS or
-nav_msgs. The planner ROS node unpacks nav_msgs/OccupancyGrid into
-(occupied mask, resolution, origin) and calls OccupancyGridWorld.build.
-
-Robot is treated as a circle: collision reduces to a 2D distance lookup
-against clearance_m (R_robot + safety margin). clearance_m is folded
-into a precomputed free_mask (bool) at build time so per-call lookups
-are a single fancy-indexed read -- no compare, no float fetch.
-
-Obstacle-map flow:
-  accumulate_scan_logodds(...)  -- per-scan, increment log-odds at hits
-  commit_obstacles(threshold)   -- threshold log-odds -> dyn_mask, refresh
-  clear_obstacle_map()          -- reset log-odds + dyn_mask
-  occupancy_grid()              -- (H, W) int8 (0/100) for RVIZ pub
+OccupancyGrid + EDT world. Bot = circle; clearance_m folded into
+free_mask at build (lookup = single fancy-index read).
+Obstacle-map flow: accumulate_scan_logodds -> commit_obstacles -> _refresh.
 """
+from contextlib import contextmanager
+
 import numpy as np
 import scipy.ndimage as ndi
 
@@ -25,9 +15,9 @@ class OccupancyGridWorld:
     """Free-mask + EDT world (slots; hot-path).
 
     Invariants:
-    - free_mask[v, u] = (dist >= clearance_m); u = int((x-ox)/res), v = int((y-oy)/res).
-    - Dyn layer: _logodds (float, per-scan accum) + _dyn_mask (bool, set on commit);
-      both reset by clear_obstacle_map; _refresh re-runs EDT over static | dyn.
+    - free_mask[v, u] = (dist >= clearance_m); u=int((x-ox)/res), v=int((y-oy)/res).
+    - Dyn layer: _logodds (accum) + _dyn_mask (set on commit); _refresh
+      re-runs EDT over static | dyn.
     - _version bumps on commit/clear -> PRM lazy-edge cache invalidates.
     """
     __slots__ = ("free_mask", "dist", "res", "inv_res",
@@ -57,7 +47,7 @@ class OccupancyGridWorld:
     def build(cls, occupied: np.ndarray, resolution: float,
               origin_xy: tuple[float, float], clearance_m: float
               ) -> "OccupancyGridWorld":
-        """Build from a raw occupancy mask via scipy EDT."""
+        """Build from raw occ mask via scipy EDT."""
         if occupied.dtype != bool:
             occupied = occupied.astype(bool)
         dist = ndi.distance_transform_edt(~occupied) * float(resolution)
@@ -68,13 +58,10 @@ class OccupancyGridWorld:
                    float(clearance_m), static_occ=occupied.copy())
 
     def is_free(self, x: float, y: float) -> bool:
-        """True iff (x, y) is in-bounds and the inflated robot fits.
-
-        Uses / res (not * inv_res) to stay numerically identical to
-        any caller that converts world->grid via / res. The two are
-        math-equal but float-wise can disagree by +/-1 cell at exact-integer
-        indices -- silently kills planners w/ a "start not free" false neg.
-        """
+        """True iff (x, y) in-bounds + inflated bot fits."""
+        # Uses /res not *inv_res to stay float-identical w/ callers that
+        # convert world->grid via /res; mismatch = +/-1 cell at integer
+        # indices -> silent "start not free" false neg.
         u = int((x - self.ox) / self.res)
         v = int((y - self.oy) / self.res)
         if not (0 <= u < self.W and 0 <= v < self.H):
@@ -104,17 +91,12 @@ class OccupancyGridWorld:
         return out
 
     def bounds(self) -> tuple[float, float, float, float]:
-        """World extent [m]: (xmin, xmax, ymin, ymax). Cached."""
+        """World extent [m]: (xmin, xmax, ymin, ymax)."""
         return self._bounds
 
     def nearest_free(self, x: float, y: float, max_radius_m: float
                      ) -> tuple[float, float] | None:
-        """Nearest free-mask cell center to (x, y) within max_radius_m.
-
-        Used to snap an illegal planner start (bot parked inside inflation
-        buffer) onto the closest legal cell so a path can still be produced.
-        Returns world (x, y) [m] or None if no free cell within radius.
-        """
+        """Nearest free-mask cell center to (x, y) w/in radius; None if absent."""
         u0 = int((x - self.ox) / self.res)
         v0 = int((y - self.oy) / self.res)
         r = int(max_radius_m / self.res) + 1
@@ -139,13 +121,7 @@ class OccupancyGridWorld:
 
     def nearest_safe(self, x: float, y: float, min_dist_m: float,
                      max_radius_m: float) -> tuple[float, float] | None:
-        """Nearest cell whose EDT distance >= min_dist_m, within max_radius_m.
-
-        Used for stuck-recovery: when the bot is parked inside the inflation
-        buffer, finds the closest cell that is genuinely past min_dist_m of
-        clearance (not just barely on the free-mask boundary) so it can be
-        used as an escape waypoint.
-        """
+        """Nearest cell w/ EDT >= min_dist_m w/in radius (stuck-recovery escape waypt)."""
         u0 = int((x - self.ox) / self.res)
         v0 = int((y - self.oy) / self.res)
         r = int(max_radius_m / self.res) + 1
@@ -169,18 +145,14 @@ class OccupancyGridWorld:
                 (v + 0.5) * self.res + self.oy)
 
     def version(self) -> int:
-        """Mutation counter. PRM lazy-edge cache invalidates on bump."""
+        """Mutation counter; PRM lazy-edge cache invalidates on bump."""
         return int(self._version)
 
     # ---- Obstacle map --------------------------------------------------
 
     def accumulate_scan_logodds(self, xs: np.ndarray, ys: np.ndarray,
                                 l_hit: float) -> int:
-        """Increment log-odds at hit cells. xs, ys are world-frame hit
-        coords (already filtered for free + wall margin upstream). Each
-        beam contributes l_hit to its single cell; multiple beams in
-        same scan or across scans accumulate. Returns in-bounds hit count.
-        """
+        """+l_hit at each hit cell (world-frame, prefiltered). Returns in-bounds count."""
         u = ((xs - self.ox) / self.res).astype(np.intp)
         v = ((ys - self.oy) / self.res).astype(np.intp)
         in_b = (u >= 0) & (u < self.W) & (v >= 0) & (v < self.H)
@@ -189,9 +161,7 @@ class OccupancyGridWorld:
         return int(in_b.sum())
 
     def commit_obstacles(self, threshold: float) -> int:
-        """Threshold log-odds -> dyn_mask, _refresh, version++. Returns
-        count of cells now marked blocked. Idempotent if no cells cross.
-        """
+        """Threshold log-odds -> dyn_mask; _refresh + version++ iff changed."""
         new_dyn = self._logodds > float(threshold)
         if np.array_equal(new_dyn, self._dyn_mask):
             return int(new_dyn.sum())
@@ -201,8 +171,19 @@ class OccupancyGridWorld:
         return int(new_dyn.sum())
 
     def clear_obstacle_map(self) -> None:
-        """Zero log-odds + dyn_mask. _refresh + version++ iff dyn changed."""
+        """Zero log-odds + dyn_mask; _refresh + version++ iff dyn changed."""
         self._logodds[:] = 0.0
+        if not self._dyn_mask.any():
+            return
+        self._dyn_mask = np.zeros_like(self._static_occ)
+        self._refresh()
+        self._version += 1
+
+    def reset_dyn_mask(self) -> None:
+        """Zero _dyn_mask only; preserve _logodds. Lets the next commit
+        regenerate the mask from current evidence -- so stale augmented
+        bubbles (robot tower inflations) decay even without log-odds clearing
+        the cells they cover."""
         if not self._dyn_mask.any():
             return
         self._dyn_mask = np.zeros_like(self._static_occ)
@@ -211,15 +192,10 @@ class OccupancyGridWorld:
 
     def augment_robot_detections(self, tower_radius_m: float,
                                  body_radius_m: float) -> int:
-        """Find tower-shaped clusters in _dyn_mask -> inflate to body_radius.
-
-        Other robots show up as tiny lidar-tower clusters (~3.5 cm cylinder
-        is all we see; 30 cm chassis is below scan plane). Without this,
-        PRM routes through the chassis. _refresh + version++ iff any cell
-        flipped (PRM lazy edges re-validate). Returns detection count.
-        """
-        # NOTE: three detectors available -- swap by editing the import +
-        # call below. Tuning: scripts/tune_robot_detect.py.
+        """Find tower clusters in _dyn_mask -> inflate to body_radius."""
+        # Lidar sees only ~3.5cm tower; 30cm chassis below scan plane. Else
+        # PRM routes through chassis. _refresh + version++ on change.
+        # Three detectors available -- swap import below.
         from project.lowlevel.robot_detect import (
             check_for_semicircles_simple,
             # check_for_semicircles_kasa,
@@ -248,8 +224,66 @@ class OccupancyGridWorld:
             self._version += 1
         return len(detections)
 
+    def set_dynamic_from_detections(self, centers_xy: list[tuple[float, float]],
+                                    body_radius_m: float,
+                                    accumulate: bool = False) -> int:
+        """Paint body-radius disks at detection centers into dyn layer.
+
+        accumulate=False replaces _dyn_mask (frame-independent); True ORs in
+        so prior detections persist (caller drives reset). _refresh +
+        version++ iff mask changed.
+        """
+        if accumulate:
+            new_dyn = self._dyn_mask.copy()
+        else:
+            new_dyn = np.zeros_like(self._static_occ)
+        if centers_xy:
+            yy, xx = np.ogrid[:self.H, :self.W]
+            body_cells = body_radius_m / self.res
+            for cx, cy in centers_xy:
+                cu = (cx - self.ox) / self.res - 0.5
+                cv = (cy - self.oy) / self.res - 0.5
+                new_dyn |= (xx - cu) ** 2 + (yy - cv) ** 2 <= body_cells ** 2
+        if np.array_equal(new_dyn, self._dyn_mask):
+            return int(new_dyn.sum())
+        self._dyn_mask = new_dyn
+        self._refresh()
+        self._version += 1
+        return int(new_dyn.sum())
+
+    @contextmanager
+    def transient_detections(self, centers_xy: list[tuple[float, float]],
+                             body_radius_m: float):
+        """Scoped dyn-mask overlay: bake disks on enter, restore on exit."""
+        if not centers_xy:
+            yield
+            return
+        snapshot = self._dyn_mask.copy()
+        try:
+            yy, xx = np.ogrid[:self.H, :self.W]
+            body_cells = body_radius_m / self.res
+            new_dyn = self._dyn_mask.copy()
+            for cx, cy in centers_xy:
+                cu = (cx - self.ox) / self.res - 0.5
+                cv = (cy - self.oy) / self.res - 0.5
+                new_dyn |= (xx - cu) ** 2 + (yy - cv) ** 2 <= body_cells ** 2
+            # Bake inside try: _refresh exception still triggers finally restore.
+            if not np.array_equal(new_dyn, self._dyn_mask):
+                self._dyn_mask = new_dyn
+                self._refresh()
+                self._version += 1
+            yield
+        finally:
+            if not np.array_equal(snapshot, self._dyn_mask):
+                self._dyn_mask = snapshot
+                try:
+                    self._refresh()
+                except Exception:
+                    pass
+                self._version += 1
+
     def occupancy_grid(self) -> np.ndarray:
-        """(H, W) int8: 100 where (static OR dyn), 0 elsewhere. RVIZ-ready."""
+        """(H, W) int8: 100 where (static | dyn), 0 else; RVIZ-ready."""
         return np.where(self._static_occ | self._dyn_mask,
                         np.int8(100), np.int8(0))
 
@@ -257,32 +291,21 @@ class OccupancyGridWorld:
         """Re-derive free_mask + dist via EDT over static | dyn occupancy."""
         eff_occ = self._static_occ | self._dyn_mask
         dist = ndi.distance_transform_edt(~eff_occ) * self.res
-        self.free_mask = np.ascontiguousarray(dist >= self.clearance_m)
+        # Race window: cg_mpc reads dist concurrently via dist_at_batch.
+        # Write dist first so a free_mask=True cell never points at stale dist.
         self.dist = np.ascontiguousarray(dist.astype(np.float32))
+        self.free_mask = np.ascontiguousarray(dist >= self.clearance_m)
 
     def _bresenham(self, u_start: int, v_start: int, u_end: int, v_end: int) -> list[tuple[int, int]]:
-        """Bresenham's line algorithm: grid cells along ray from start to end (inclusive).
-        
-        Used for ray-casting in scan accumulation: all cells along the ray from
-        origin (u_start, v_start) to hit (u_end, v_end) are marked as free with
-        decayed log-odds (they were traversed by the laser beam).
-        
-        Args:
-            u_start, v_start: Origin cell (u, v) in grid coordinates
-            u_end, v_end: Hit cell (u, v) in grid coordinates
-            
-        Returns:
-            List of (u, v) grid cells along the ray, inclusive of start and end.
-        """
+        """Bresenham line: grid cells along ray start->end (inclusive)."""
         du = abs(u_end - u_start)
         dv = abs(v_end - v_start)
         u_step = 1 if u_end > u_start else -1
         v_step = 1 if v_end > v_start else -1
-        
+
         cells = []
-        
+
         if du > dv:
-            # More horizontal: step in u direction
             err = du / 2.0
             v = v_start
             for u in range(u_start, u_end + u_step, u_step):
@@ -292,7 +315,6 @@ class OccupancyGridWorld:
                     v += v_step
                     err += du
         else:
-            # More vertical: step in v direction
             err = dv / 2.0
             u = u_start
             for v in range(v_start, v_end + v_step, v_step):
@@ -301,5 +323,5 @@ class OccupancyGridWorld:
                 if err < 0:
                     u += u_step
                     err += dv
-        
+
         return cells

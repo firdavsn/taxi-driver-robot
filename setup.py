@@ -47,10 +47,10 @@ setup(
             'detect       = project.nodes.detect:main',
             
             # other
-            'encoder      = project.nodes.encoder:main',
-            'driver = project.nodes.driver:main',
-            'dashboard = project.dashboard.server:main',
-            'vel_vs_pwm   = project.scripts.vel_vs_pwm:main',
+            'encoder       = project.lowlevel.encoder:main',
+            'driver        = project.lowlevel.driver:main',
+            'dashboard     = project.dashboard.server:main',
+            'vel_vs_pwm    = project.scripts.vel_vs_pwm:main',
             'plotwheeldata = project.scripts.plotwheeldata:main',
         ],
     },

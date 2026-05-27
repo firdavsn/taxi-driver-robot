@@ -17,9 +17,6 @@ from itertools import chain
 from project.config import DRIVER_CONFIG
 
 
-#
-#   Driver Object
-#
 class Driver:
     """
     Left/right motor driver over I2C.
@@ -110,9 +107,6 @@ class Driver:
         self.set_drive(self.mtrR, self.dirR, pwmR)
 
 
-#
-#   Main
-#
 def main(args=None):
     # Grab the I2C bus.
     i2cbus = smbus.SMBus(1)
