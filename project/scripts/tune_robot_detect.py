@@ -12,7 +12,7 @@ from math import pi
 
 import numpy as np
 
-from project.lowlevel import robot_detect as rd
+from project.lowlevel.detection_tracker import DetectionTracker as rd
 
 
 # ---- Synthetic lidar ----------------------------------------------------

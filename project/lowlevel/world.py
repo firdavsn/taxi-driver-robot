@@ -196,11 +196,8 @@ class OccupancyGridWorld:
         # Lidar sees only ~3.5cm tower; 30cm chassis below scan plane. Else
         # PRM routes through chassis. _refresh + version++ on change.
         # Three detectors available -- swap import below.
-        from project.lowlevel.robot_detect import (
-            check_for_semicircles_simple,
-            # check_for_semicircles_kasa,
-            # check_for_semicircles_hough,
-        )
+        from project.lowlevel.detection_tracker import DetectionTracker
+        check_for_semicircles_simple = DetectionTracker.check_for_semicircles_simple
         if not self._dyn_mask.any():
             return 0
         detections = check_for_semicircles_simple(

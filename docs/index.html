@@ -374,7 +374,7 @@
     <tr><td><a href="../project/lowlevel/trajopt_solver.py">trajopt_solver.py</a></td><td><code>robot_kinematics</code>, <code>kinematics_jacobians</code>, <code>obstacle_constraint</code>, <code>solve_sqp</code> (OSQP).</td><td>mpc</td></tr>
     <tr><td><a href="../project/lowlevel/planner.py">planner.py</a></td><td><code>Planner</code>: lazy-PRM with clearance / medial-axis bias + postprocessing.</td><td>plan</td></tr>
     <tr><td><a href="../project/lowlevel/world.py">world.py</a></td><td><code>OccupancyGridWorld</code>: static+dynamic occupancy, EDT, log-odds, robot-detection inflation.</td><td>plan, detect, localize</td></tr>
-    <tr><td><a href="../project/lowlevel/robot_detect.py">robot_detect.py</a></td><td>Semicircle-fit detectors (<code>_kasa</code> default).</td><td>detect</td></tr>
+    <tr><td><a href="../project/lowlevel/detection_tracker.py">detection_tracker.py</a></td><td>Kasa fit + per-track NMS association.</td><td>detect</td></tr>
     <tr><td><a href="../project/lowlevel/driver.py">driver.py</a></td><td><code>Driver</code>: I²C 0x5D motor PWM.</td><td>wheelcontrol</td></tr>
     <tr><td><a href="../project/lowlevel/encoder.py">encoder.py</a></td><td><code>Encoder</code>: pigpio quadrature decoder.</td><td>wheelcontrol</td></tr>
     <tr><td><a href="../project/lowlevel/gyro.py">gyro.py</a></td><td><code>Gyro</code>: I²C 0x68 IMU, auto-calibration.</td><td>wheelcontrolplus</td></tr>

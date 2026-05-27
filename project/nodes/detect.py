@@ -8,8 +8,9 @@ Subscribe:   /scan, /pose_estimate, /map (TRANSIENT_LOCAL)
 Publish:     /robot_detections          PoseArray
              /robot_detections_markers  MarkerArray
 """
+import time
 import traceback
-from collections import deque
+from collections import deque                 # kept for perf-instrumentation ring buffer
 from math import cos, sin
 
 import numpy as np
@@ -27,7 +28,7 @@ from visualization_msgs.msg     import MarkerArray
 from shared169.planartransform  import PlanarTransform
 
 from project.config import DETECTOR_CONFIG, MAP_CONFIG
-from project.lowlevel.robot_detect import check_for_semicircles_kasa
+from project.lowlevel.detection_tracker import DetectionTracker
 from project.lowlevel.world    import OccupancyGridWorld
 from project.nodes.util         import MarkersCreator, ORANGE, TRANSLUCENT
 
@@ -39,13 +40,17 @@ class DetectorNode(RclpyNode):
         super().__init__(name)
         self.cfg = DETECTOR_CONFIG
         self.pose: PlanarTransform | None = None
-        # Static-map EDT: drops wall-corner FPs. None until /map.
         self.world: OccupancyGridWorld | None = None
-        # (t_ns, cx, cy); pruned by detection_ttl_s each cb_scan.
-        self._window: deque = deque()
+
+        # Tracker owns kasa fit + per-scan NMS + association + emission.
+        self.tracker = DetectionTracker(
+            self.cfg, lambda: self.get_clock().now().nanoseconds)
+
+        # Perf instrumentation (rolling P50/P95 every 5s).
+        self._cb_times_ms: deque = deque(maxlen=200)
+        self._last_perf_log_s: float = 0.0
 
         slowgroup = MutuallyExclusiveCallbackGroup()
-
         latched_qos = QoSProfile(
             durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
 
@@ -63,7 +68,9 @@ class DetectorNode(RclpyNode):
             f"DetectorNode running "
             f"(tower={self.cfg.robot_tower_radius_m:.3f}m, "
             f"body={self.cfg.robot_body_radius_m:.2f}m, "
-            f"ttl={self.cfg.detection_ttl_s:.1f}s)")
+            f"min_count={self.cfg.min_count}, "
+            f"max_gap={self.cfg.max_gap_s:.2f}s, "
+            f"drop_timeout={self.cfg.track_drop_timeout_s:.2f}s)")
 
     def shutdown(self) -> None:
         self.destroy_node()
@@ -90,26 +97,37 @@ class DetectorNode(RclpyNode):
             f"filtering dets w/in {self.cfg.wall_filter_dist_m:.2f}m of walls")
 
     def cb_scan(self, msg: LaserScan) -> None:
-        """/scan: project -> rasterize -> detect -> filter -> merge -> pub."""
+        """/scan: project -> rasterize -> tracker.process -> wall filter -> pub."""
         if self.pose is None:
             return
+        t0 = time.perf_counter()
+
         xm, ym = self._project(msg)
         mask, origin = self._rasterize(xm, ym)
-        fresh = check_for_semicircles_kasa(
-            mask, self.cfg.mask_res_m, origin, self.cfg.robot_tower_radius_m)
-        fresh = self._filter_near_walls(fresh)
+        raw = self.tracker.detect_in_mask(mask, self.cfg.mask_res_m, origin)
+        raw = self._filter_near_walls(raw)
         now_ns = self.get_clock().now().nanoseconds
-        self._update_window(now_ns, fresh)
-        self._publish(msg.header.stamp)
-        self._publish_markers(msg.header.stamp)
+        stable = self.tracker.update(now_ns, raw)
+
+        self._publish(msg.header.stamp, stable)
+        self._publish_markers(msg.header.stamp, stable)
+
+        self._cb_times_ms.append((time.perf_counter() - t0) * 1000.0)
+        self._maybe_log_perf()
 
     # ---- Math helpers -------------------------------------------------
 
     def _project(self, scan: LaserScan) -> tuple[np.ndarray, np.ndarray]:
-        """Polar scan -> (xm, ym) world hit pts via stashed pose."""
+        """Polar scan -> (xm, ym) world hit pts via stashed pose.
+
+        Drops returns beyond cfg.scan_range_max_m before projecting (saves
+        rasterize cost on far-field noise we'd never trust anyway).
+        """
         r = np.asarray(scan.ranges, dtype=np.float32)
         phi = scan.angle_min + np.arange(r.size, dtype=np.float32) * scan.angle_increment
-        valid = np.isfinite(r) & (r >= scan.range_min) & (r <= scan.range_max)
+        valid = (np.isfinite(r)
+                 & (r >= scan.range_min)
+                 & (r <= min(scan.range_max, self.cfg.scan_range_max_m)))
         xb = r[valid] * np.cos(phi[valid])
         yb = r[valid] * np.sin(phi[valid])
         c, s = cos(self.pose.theta()), sin(self.pose.theta())
@@ -147,32 +165,11 @@ class DetectorNode(RclpyNode):
         mask[vs[in_b], us[in_b]] = True
         return mask, (ox, oy)
 
-    def _update_window(self, now_ns: int,
-                       fresh: list[tuple[float, float, float]]) -> None:
-        """Drop stale; NMS-merge fresh (refresh-on-merge so stable bots persist)."""
-        ttl_ns = int(self.cfg.detection_ttl_s * 1e9)
-        cutoff = now_ns - ttl_ns
-        while self._window and self._window[0][0] < cutoff:
-            self._window.popleft()
-        merge_d2 = self.cfg.nms_merge_dist_m ** 2
-        existing = list(self._window)
-        self._window.clear()
-        for cx, cy, _r in fresh:
-            for i, (t, ex, ey) in enumerate(existing):
-                if (ex - cx) ** 2 + (ey - cy) ** 2 < merge_d2:
-                    existing[i] = (now_ns, ex, ey)
-                    break
-            else:
-                existing.append((now_ns, float(cx), float(cy)))
-        # Re-order oldest-first so popleft drops stale next round.
-        existing.sort(key=lambda e: e[0])
-        self._window.extend(existing)
-
-    def _publish(self, stamp) -> None:
+    def _publish(self, stamp, stable: list) -> None:
         msg = PoseArray()
         msg.header.stamp = stamp
         msg.header.frame_id = 'map'
-        for _, cx, cy in self._window:
+        for (cx, cy, _r) in stable:
             p = Pose()
             p.position.x = cx
             p.position.y = cy
@@ -180,9 +177,9 @@ class DetectorNode(RclpyNode):
             msg.poses.append(p)
         self.pub.publish(msg)
 
-    def _publish_markers(self, stamp) -> None:
+    def _publish_markers(self, stamp, stable: list) -> None:
         """SPHERE_LIST @ body_radius_m. Always re-pubbed (incl. empty) to clear."""
-        pts = [(cx, cy) for _, cx, cy in self._window]
+        pts = [(cx, cy) for (cx, cy, _r) in stable]
         mc = MarkersCreator(self)
         mc.add_sphere_list(
             pts, ns='robot_detections', id=0,
@@ -190,6 +187,21 @@ class DetectorNode(RclpyNode):
             radius=self.cfg.robot_body_radius_m,
             color=(ORANGE[0], ORANGE[1], ORANGE[2], TRANSLUCENT))
         mc.publish(self.pub_markers)
+
+    def _maybe_log_perf(self) -> None:
+        """Log P50/P95 cb_scan wall time every 5s. Drops if < 10 samples."""
+        if len(self._cb_times_ms) < 10:
+            return
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        if now_s - self._last_perf_log_s < 5.0:
+            return
+        arr = np.asarray(self._cb_times_ms)
+        p50 = float(np.percentile(arr, 50))
+        p95 = float(np.percentile(arr, 95))
+        self.get_logger().info(
+            f"cb_scan perf: P50={p50:.2f}ms P95={p95:.2f}ms "
+            f"(n={len(self._cb_times_ms)}, tracks={len(self.tracker._tracks)})")
+        self._last_perf_log_s = now_s
 
 
 def main(args: list[str] | None = None) -> None:

@@ -369,13 +369,30 @@ class BrainNodeConfig:
 @dataclass
 class DetectorNodeConfig:
     """Detector node. Scan -> /robot_detections."""
-    mask_half_extent_m:   float = 2.5     # +/- m around bot
-    mask_res_m:           float = 0.05    # cell size [m]
-    robot_tower_radius_m: float = 0.035
-    robot_body_radius_m:  float = 0.15    # inflate-to-this for consumers
-    detection_ttl_s:      float = 1.0     # drop dets older than this [s]
-    nms_merge_dist_m:     float = 0.10    # fresh dets w/in this refresh existing
-    wall_filter_dist_m:   float = 0.12    # min EDT from static wall [m]
+    mask_half_extent_m:       float = 2.5     # +/- m around bot
+    mask_res_m:               float = 0.05    # cell size [m]
+    robot_tower_radius_m:     float = 0.035
+    robot_body_radius_m:      float = 0.15    # inflate-to-this for consumers
+    wall_filter_dist_m:       float = 0.12    # min EDT from static wall [m]
+
+    # ---- Per-track NMS association (rev 3 tracker) ----
+    assoc_dist_m:             float = 0.15    # fresh<->track max match dist
+                                              # = per-scan motion budget
+                                              # @10Hz: 1.5 m/s, @5.5Hz: 0.83 m/s
+    min_count:                int   = 4       # track needs N matches to publish
+    max_gap_s:                float = 0.4     # max gap btwn matches AND max
+                                              # staleness for emission
+    track_history_window_s:   float = 1.5     # cap per-track history age
+    track_drop_timeout_s:     float = 1.0     # drop track after this much silence
+    max_tracked_robots:       int   = 3       # cap output PoseArray length
+
+    # ---- Pre-filters ----
+    scan_range_max_m:         float = 4.0     # drop lidar returns farther than this
+    per_scan_nms_dist_m:      float = 0.10    # merge dets within one scan
+
+    # ---- Consumer-side (read by plan.py:487 only; decoupled from internal
+    # track timeouts) ----
+    detection_ttl_s:          float = 1.0     # plan.py cache staleness gate
 
 
 @dataclass
