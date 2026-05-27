@@ -53,13 +53,14 @@ def test_dummy_rollout_drives_toward_waypoint() -> None:
     assert x_refs[-1, 0] > 0.0
 
 
-def test_dummy_rollout_waypoint_behind_backs_up() -> None:
-    # waypoint behind the bot (facing +x) -> back up instead of a 180.
+def test_dummy_rollout_waypoint_behind_rotates_in_place() -> None:
+    # Arc-length rollout rotates 180 in place vs old back-up shortcut.
     x_refs, u_refs = _dummy_rollout(np.array([0.0, 0.0, 0.0]),
                                     [(-1.0, 0.0, 0.0)], 5, 0.25,
                                     v_max=0.3, wz_max=2.5,
                                     d_accept=0.1, t_drive=1.0)
-    assert u_refs[0, 0] < 0.0
+    assert u_refs[0, 0] == 0.0       # no fwd motion while rotating
+    assert abs(u_refs[0, 1]) > 0.0   # wz active
 
 
 def test_dummy_rollout_no_waypoints_holds_still() -> None:

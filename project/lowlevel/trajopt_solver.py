@@ -277,10 +277,10 @@ def _build_and_solve_qp(
     res = prob.solve()
 
     status = res.info.status
-    # solved* -> accept; max_iter -> accept iff dyn residual ok; else None.
-    if status in ('solved', 'solved_inaccurate'):
+    # OSQP 1.x status strings (note spaces, not underscores).
+    if status in ('solved', 'solved inaccurate'):
         pass
-    elif status == 'max_iter_reached':
+    elif status == 'maximum iterations reached':
         z_chk = res.x
         x_chk = z_chk[: nx * (N + 1)].reshape(N + 1, nx)
         u_chk = z_chk[nx * (N + 1): nz_xu].reshape(N, nu)
@@ -292,22 +292,21 @@ def _build_and_solve_qp(
                 max_res = step_res
         if max_res > 0.02:
             logger.warn(
-                f"QP max_iter_reached + dyn residual={max_res:.4f}m > 0.02m; "
-                "rejecting")
+                f"QP max-iter + dyn residual={max_res:.4f}m > 0.02m; rejecting")
             return None, None
         logger.warn(
-            f"QP max_iter_reached (iter={res.info.iter}) accepted: "
+            f"QP max-iter (iter={res.info.iter}) accepted: "
             f"max dyn residual={max_res:.4f}m")
-    elif status == 'time_limit_reached':
-        logger.warn(f"QP time_limit_reached; rejecting")
+    elif status == 'run time limit reached':
+        logger.warn(f"QP time-limit; rejecting")
         return None, None
     else:
         logger.warn(f"QP solve failed w/ status {status}; returning None")
         return None, None
 
-    if status == 'solved_inaccurate':
+    if status == 'solved inaccurate':
         logger.warn(
-            f"QP solved_inaccurate (iter={res.info.iter}, "
+            f"QP solved-inaccurate (iter={res.info.iter}, "
             f"obj={res.info.obj_val:.3f}); accepting")
 
     if TRAJOPT_CONFIG.trajopt.debug:
@@ -537,9 +536,9 @@ class QpSolver:
         res = self._prob.solve()
 
         status = res.info.status
-        if status in ('solved', 'solved_inaccurate'):
+        if status in ('solved', 'solved inaccurate'):
             pass
-        elif status == 'max_iter_reached':
+        elif status == 'maximum iterations reached':
             z_chk = res.x
             x_chk = z_chk[: nx * (N + 1)].reshape(N + 1, nx)
             u_chk = z_chk[nx * (N + 1): nz_xu].reshape(N, nu)
@@ -551,22 +550,21 @@ class QpSolver:
                     max_res = step_res
             if max_res > 0.02:
                 self.log.warn(
-                    f"QP max_iter_reached + dyn residual={max_res:.4f}m > "
-                    "0.02m; rejecting")
+                    f"QP max-iter + dyn residual={max_res:.4f}m > 0.02m; rejecting")
                 return None, None
             self.log.warn(
-                f"QP max_iter_reached (iter={res.info.iter}) accepted: "
+                f"QP max-iter (iter={res.info.iter}) accepted: "
                 f"max dyn residual={max_res:.4f}m")
-        elif status == 'time_limit_reached':
-            self.log.warn(f"QP time_limit_reached; rejecting")
+        elif status == 'run time limit reached':
+            self.log.warn(f"QP time-limit; rejecting")
             return None, None
         else:
             self.log.warn(f"QP solve failed w/ status {status}; returning None")
             return None, None
 
-        if status == 'solved_inaccurate':
+        if status == 'solved inaccurate':
             self.log.warn(
-                f"QP solved_inaccurate (iter={res.info.iter}, "
+                f"QP solved-inaccurate (iter={res.info.iter}, "
                 f"obj={res.info.obj_val:.3f}); accepting")
 
         if TRAJOPT_CONFIG.trajopt.debug:

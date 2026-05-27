@@ -65,48 +65,67 @@ def _dummy_rollout(x_init: np.ndarray, waypoints: list, N: int, dt: float,
                    v_max: float, wz_max: float, d_accept: float,
                    t_drive: float,
                    align_thresh: float = 0.10,
-                   align_exp: float = 4.0) -> tuple[np.ndarray, np.ndarray]:
-    """P-ctrl rollout -> (x_refs, u_refs); rotate-in-place above align_thresh, cos^k drive below."""
-    x = np.array(x_init, dtype=float)
+                   align_exp: float = 4.0,
+                   v_cur: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """Arc-length x_refs along (x_init -> waypts) polyline.
+
+    Rotate-in-place prefix when starting from rest (v_cur < v_moving_thresh)
+    AND |heading_err| >= align_thresh (kills alley-entry swing). Once moving
+    (or if already moving on entry), s advances at v_max regardless of heading
+    -- bot turns through corners without stalling x_refs. d_accept + align_exp
+    kept in signature for compat.
+    """
+    if not waypoints:
+        return np.tile(x_init, (N + 1, 1)), np.zeros((N, 2))
+
+    pts = np.empty((len(waypoints) + 1, 2))
+    pts[0] = (x_init[0], x_init[1])
+    for i, w in enumerate(waypoints):
+        pts[i + 1] = (w[0], w[1])
+    segs = np.diff(pts, axis=0)
+    seg_lens = np.linalg.norm(segs, axis=1)
+    cum_len = np.concatenate(([0.0], np.cumsum(seg_lens)))
+    total_len = float(cum_len[-1])
+
+    seg_tangents = np.empty(len(segs))
+    last_t = float(x_init[2])
+    for i, seg in enumerate(segs):
+        if seg[0] * seg[0] + seg[1] * seg[1] > 1e-12:
+            last_t = atan2(seg[1], seg[0])
+        seg_tangents[i] = last_t
+
     x_refs = np.zeros((N + 1, 3))
     u_refs = np.zeros((N, 2))
-    x_refs[0] = x
-    wi = 0
+    x_refs[0] = x_init
+
+    s = 0.0
+    theta = float(x_init[2])
+    moving = abs(v_cur) > 0.05    # 5cm/s threshold: already-rolling bot skips rotate prefix
+    n_seg = len(seg_lens)
 
     for k in range(N):
-        if wi < len(waypoints):
-            wx, wy, _ = waypoints[wi]
-            dx, dy = wx - x[0], wy - x[1]
-            d = hypot(dx, dy)
-            while d < d_accept and wi + 1 < len(waypoints):
-                wi += 1
-                wx, wy, _ = waypoints[wi]
-                dx, dy = wx - x[0], wy - x[1]
-                d = hypot(dx, dy)
-            heading_err = _wrap(atan2(dy, dx) - x[2])
-            # Waypt behind bot: back up vs 180 (avoids spin-then-drive local min).
-            if abs(heading_err) > pi / 2:
-                heading_err = _wrap(heading_err + pi)
-                v_signed = -d
-            else:
-                v_signed = d
-            # Intermediate waypts: no slowdown; greedy advance pops at d<d_accept.
-            if wi + 1 < len(waypoints):
-                v_drive = copysign(v_max, v_signed) if v_signed != 0 else 0.0
-            else:
-                v_drive = _sat(v_signed / t_drive, v_max)
-            if abs(heading_err) >= align_thresh:
-                v  = 0.0
-                wz = _sat(heading_err / 0.3, wz_max)    # 0.3s snap; faster than t_drive
-            else:
-                v  = v_drive * np.cos(heading_err) ** align_exp
-                wz = _sat(heading_err / t_drive, wz_max)
-        else:
-            v = wz = 0.0
+        i = max(0, min(int(np.searchsorted(cum_len, s, side='right')) - 1, n_seg - 1))
+        heading_err = _wrap(seg_tangents[i] - theta)
 
-        u_refs[k] = [v, wz]
-        x = robot_kinematics(x, np.array([v, wz]), dt)
-        x_refs[k + 1] = x
+        if not moving and abs(heading_err) >= align_thresh:
+            v = 0.0
+            wz = _sat(heading_err / 0.3, wz_max)
+        else:
+            moving = True
+            v = v_max
+            wz = _sat(heading_err / t_drive, wz_max)
+            s = min(s + v * dt, total_len)
+        theta += wz * dt
+
+        ip = max(0, min(int(np.searchsorted(cum_len, s, side='right')) - 1, n_seg - 1))
+        if seg_lens[ip] > 1e-9:
+            alpha = (s - cum_len[ip]) / seg_lens[ip]
+        else:
+            alpha = 0.0
+        px = pts[ip, 0] + alpha * segs[ip, 0]
+        py = pts[ip, 1] + alpha * segs[ip, 1]
+        x_refs[k + 1] = (px, py, seg_tangents[ip])
+        u_refs[k] = (v, wz)
 
     return x_refs, u_refs
 
@@ -200,15 +219,13 @@ class MpcController:
                 self._reached_logged = True
             return None
 
-        # 3. Dummy-ctrl rollout -> kin-feasible reference.
-        # align_thresh=0.10 rad (~5.7deg) + cos**4 fwd ramp turns the seed
-        # into "rotate-in-place then drive" -- kills alley-entry swing
-        # w/o adding a state machine in controls.
+        # 3. Arc-length reference. v_cur lets it skip the rotate-in-place
+        # prefix when bot already rolling (avoids per-corner stall).
         wp_list = list(self.waypoints)
         x_refs, u_refs = _dummy_rollout(
             x_init, wp_list, tcfg.horizon_n, tcfg.dt_s,
             v_max, wz_max, tcfg.d_accept_m, self.t_drive_s,
-            align_thresh=0.10, align_exp=4.0)
+            align_thresh=0.10, align_exp=4.0, v_cur=v_cur)
 
         # 4. Warm start: shift prev fwd 1 step; else arc-length seed.
         if self.x_nom is not None and self.u_nom is not None:
