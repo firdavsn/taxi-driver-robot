@@ -102,6 +102,8 @@ def _dummy_rollout(x_init: np.ndarray, waypoints: list, N: int, dt: float,
     theta = float(x_init[2])
     moving = abs(v_cur) > 0.05    # 5cm/s threshold: already-rolling bot skips rotate prefix
     n_seg = len(seg_lens)
+    ref_th = float(x_init[2])                     # slewed reference yaw
+    dth_max = wz_max * dt                          # per-step yaw slew bound
 
     for k in range(N):
         i = max(0, min(int(np.searchsorted(cum_len, s, side='right')) - 1, n_seg - 1))
@@ -124,7 +126,10 @@ def _dummy_rollout(x_init: np.ndarray, waypoints: list, N: int, dt: float,
             alpha = 0.0
         px = pts[ip, 0] + alpha * segs[ip, 0]
         py = pts[ip, 1] + alpha * segs[ip, 1]
-        x_refs[k + 1] = (px, py, seg_tangents[ip])
+        # Slew x_refs.theta toward seg tangent; snap caused MPC to chase a step
+        # input at every corner -> wz saturation + sign-flip + circling.
+        ref_th += _sat(_wrap(seg_tangents[ip] - ref_th), dth_max)
+        x_refs[k + 1] = (px, py, ref_th)
         u_refs[k] = (v, wz)
 
     return x_refs, u_refs
@@ -160,6 +165,10 @@ class MpcController:
         self._was_infeasible: bool = False
         # Lazy: built on 1st solve so Q/R are known.
         self._qp_solver: QpSolver | None = None
+        # Latched once bot starts moving under current path; prevents corridor-
+        # stall (v_cur drops below 5cm/s) from re-engaging rotate-in-place
+        # mid-drive -> self-sustaining circle.
+        self._moving_latched: bool = False
         # set_path (cg_plan) vs solve (cg_mpc) race on waypts deque under MT
         # executor; OSQP time_limit bounds hold time.
         self._lock = threading.Lock()
@@ -173,6 +182,7 @@ class MpcController:
             self.u_nom = None
             self._reached_logged = False
             self._was_infeasible = False
+            self._moving_latched = False
 
     def solve(self, x: float, y: float, theta: float, v_cur: float,
               w_cur: float, world: object | None) -> MpcSolution | None:
@@ -219,13 +229,17 @@ class MpcController:
                 self._reached_logged = True
             return None
 
-        # 3. Arc-length reference. v_cur lets it skip the rotate-in-place
-        # prefix when bot already rolling (avoids per-corner stall).
+        # 3. Arc-length reference. Latched moving flag + v_cur skip the rotate-
+        # in-place prefix once bot has started under this path (corridor stalls
+        # would otherwise re-engage rotate -> self-sustaining circle).
         wp_list = list(self.waypoints)
+        effective_v = max(abs(v_cur), 1.0 if self._moving_latched else 0.0)
         x_refs, u_refs = _dummy_rollout(
             x_init, wp_list, tcfg.horizon_n, tcfg.dt_s,
             v_max, wz_max, tcfg.d_accept_m, self.t_drive_s,
-            align_thresh=0.10, align_exp=4.0, v_cur=v_cur)
+            align_thresh=0.10, align_exp=4.0, v_cur=effective_v)
+        if not self._moving_latched and abs(v_cur) > 0.05:
+            self._moving_latched = True
 
         # 4. Warm start: shift prev fwd 1 step; else arc-length seed.
         if self.x_nom is not None and self.u_nom is not None:

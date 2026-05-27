@@ -375,6 +375,12 @@ class DriveController:
         if self._np_since is None or self._np_dist is None:
             self._np_since, self._np_dist = now_s, d
             return
+        # Controller chose vx=0 (ROTATE/ALIGN/rotate-in-place trajopt ref). Don't
+        # count this as "no progress" -- bot is doing useful work, just not
+        # distance-closing. Rebaseline timer so resume picks up fresh.
+        if abs(self.vx_des) < 1e-3:
+            self._np_since = now_s
+            return
         if (self._np_dist - d) > rep.no_progress_dist_thresh_m:
             self._np_since, self._np_dist = now_s, d
             return
@@ -551,11 +557,11 @@ class DriveController:
         vx = sat(d / self.cfg.t_drive_s, self.cfg.v_max_auto)
         return (vx, self._compute_cmd_w(theta_err))
 
-    def _compute_cmd_always_drive(self, d: float,
-                                  theta_err: float) -> tuple[float, float]:
+    def _compute_cmd_always_drive(self, d: float, theta_err: float,
+                                  t_drive_s: float) -> tuple[float, float]:
         """(d, theta_err) -> (vx, wz); vx scales by cos(theta_err)."""
         self._set_phase(DRIVE)
-        vx = sat(d / self.cfg.t_drive_s * np.cos(theta_err), self.cfg.v_max_auto)
+        vx = sat(d / t_drive_s * np.cos(theta_err), self.cfg.v_max_auto)
         return (vx, self._compute_cmd_w(theta_err))
 
     def _compute_cmd_vel(self, now_s: float) -> tuple[float, float]:
@@ -613,7 +619,10 @@ class DriveController:
         if d > d_arrive:
             theta_err = wrap(atan2(dy, dx) - self.theta)
             if active_strategy == "always_drive_cos_scale":
-                vx, wz = self._compute_cmd_always_drive(d, theta_err)
+                # Aggressive ramp on intermediate waypts; gentle on final goal.
+                t_drive_s = (self.cfg.t_drive_s_waypt if self.path
+                             else self.cfg.t_drive_s)
+                vx, wz = self._compute_cmd_always_drive(d, theta_err, t_drive_s)
             else:
                 vx, wz = self._compute_cmd_rotate_first(d, theta_err)
         else:

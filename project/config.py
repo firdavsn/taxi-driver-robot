@@ -112,7 +112,7 @@ class CorridorShape(Enum):
 class AutoDriveCorridorConfig:
     """Lidar corridor (lidar frame) for autodrive collision detect."""
     corridor_shape:   CorridorShape = CorridorShape.ELLIPSE
-    halfwidth_m:      float = 0.15      # bot halfwidth + margin
+    halfwidth_m:      float = 0.17      # bot halfwidth + margin
     stop_dist_m:      float = 0.4       # stop margin ahead of bot
     stuck_debounce_s: float = 1.5       # corridor-suppress dwell -> S_BLOCKED
     # Inflate tower detections to body radius (raw scan only sees ~3.5cm tower).
@@ -255,7 +255,9 @@ class AutoDriveNodeConfig:
     # Vel caps -- mirrored in TrajoptNodeConfig; keep in sync.
     v_max_auto:  float = 0.3
     wz_max_auto: float = 2.5
-    t_drive_s:   float = 1.0    # control time const (slow down near goal)
+    t_drive_s:        float = 1.0    # ctrl time const for final-goal arrival
+    t_drive_s_waypt:  float = 0.3    # ctrl time const for intermediate waypts
+                                     # (tight -> cruise at v_max thru pop radius)
     # Phase thresholds
     theta_close:        float = 0.10    # ROTATE -> DRIVE [rad]
     theta_done:         float = 0.05    # ALIGN  -> DONE  [rad]

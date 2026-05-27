@@ -120,9 +120,9 @@ def test_rotate_first_rotates_then_drives() -> None:
 
 def test_always_drive_cos_scale() -> None:
     c = make_ctrl()
-    vx0, _ = c._compute_cmd_always_drive(1.0, 0.0)
+    vx0, _ = c._compute_cmd_always_drive(1.0, 0.0, c.cfg.t_drive_s)
     assert vx0 == pytest.approx(min(1.0 / c.cfg.t_drive_s, c.cfg.v_max_auto))
-    vx90, _ = c._compute_cmd_always_drive(1.0, pi / 2)     # cos(90)=0
+    vx90, _ = c._compute_cmd_always_drive(1.0, pi / 2, c.cfg.t_drive_s)  # cos(90)=0
     assert vx90 == pytest.approx(0.0, abs=1e-9)
     assert c.phase == DRIVE
 
