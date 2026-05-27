@@ -1,17 +1,8 @@
 """
 tune_robot_detect.py
 
-Bench + tune the three semicircle detectors against synthetic lidar scans
-of a 3.5 cm-radius tower at varying distances + noise levels.
-
-Lidar model: 720 beams, full 2*pi, range [0.5, 12] m (RPLidar A1). Tower
-is a vertical cylinder centered at (d, 0) in lidar frame; rays hitting
-the cylinder return range = closest intersection + Gaussian noise.
-
-Run (laptop, no ROS):
-    python -m project.scripts.tune_robot_detect
-    python -m project.scripts.tune_robot_detect --plot    # writes PNGs
-    python -m project.scripts.tune_robot_detect --sweep   # grid-search params
+Bench + tune semicircle detectors against synthetic RPLidar A1 scans of a
+3.5 cm tower (720 beams, 2*pi, range [0.5, 12] m).
 """
 from __future__ import annotations
 
@@ -43,15 +34,9 @@ ORIGIN:      tuple[float, float] = (-MAP_HALF_M, -MAP_HALF_M)
 
 def simulate_scan(d: float, sigma_r: float,
                   tower_r: float = TOWER_R_M) -> np.ndarray:
-    """Cast 720 beams from origin (bot) at a tower centered at (d, 0).
-
-    Returns (N, 2) array of world-frame hit (x, y) points. Beams that
-    miss the cylinder, fall outside [RANGE_MIN, RANGE_MAX], or fail the
-    quadratic are dropped.
-    """
+    """Cast 720 beams at tower @ (d, 0). Returns (N, 2) hit pts."""
     angles = np.arange(N_BEAMS) * ANGLE_INC
-    # Ray-circle intersect: |t * dir - center|^2 = tower_r^2.
-    # t^2 - 2*(dir . center)*t + |center|^2 - r^2 = 0.
+    # Ray-circle: t^2 - 2*(dir . center)*t + |center|^2 - r^2 = 0
     cx, cy = d, 0.0
     dx = np.cos(angles)
     dy = np.sin(angles)
@@ -62,7 +47,6 @@ def simulate_scan(d: float, sigma_r: float,
     t = np.full(N_BEAMS, np.inf)
     sqdisc = np.sqrt(np.maximum(0.0, disc[hit]))
     t[hit] = -b[hit] - sqdisc
-    # Noise on the range; reject those falling out of lidar bounds.
     t[hit] += np.random.normal(0.0, sigma_r, hit.sum())
     in_range = np.isfinite(t) & (t >= RANGE_MIN) & (t <= RANGE_MAX)
     return np.column_stack([t[in_range] * dx[in_range],
@@ -70,10 +54,7 @@ def simulate_scan(d: float, sigma_r: float,
 
 
 def rasterize(points: np.ndarray) -> np.ndarray:
-    """(N, 2) world points -> bool MAP_W x MAP_W mask.
-
-    Cells outside the window are clipped (silently). Bot is at the center.
-    """
+    """(N, 2) world pts -> bool MAP_W x MAP_W mask. Bot-centered, OOB clipped."""
     mask = np.zeros((MAP_W, MAP_W), dtype=bool)
     if points.size == 0:
         return mask
@@ -85,7 +66,7 @@ def rasterize(points: np.ndarray) -> np.ndarray:
 
 
 def accumulated_mask(d: float, sigma_r: float, n_scans: int) -> np.ndarray:
-    """N_scans independent noisy scans of the tower, OR'd into one mask."""
+    """n_scans noisy scans OR'd into one mask."""
     mask = np.zeros((MAP_W, MAP_W), dtype=bool)
     for _ in range(n_scans):
         mask |= rasterize(simulate_scan(d, sigma_r))
@@ -103,19 +84,13 @@ METHODS = {
 
 def evaluate(method_name: str, d: float, sigma_r: float, n_scans: int,
              trials: int) -> tuple[float, float]:
-    """Run trials independent (d, sigma, n_scans) experiments.
-
-    Returns (detect_rate, mean_center_err_m). Center error is computed for
-    detections within 0.30 m of the true center (other detections are
-    treated as misses for rate purposes).
-    """
+    """Trial loop -> (detect_rate, mean_err_m). Det counts only if w/in 0.30 m of true."""
     fn = METHODS[method_name]
     detected = 0
     errs: list[float] = []
     for _ in range(trials):
         mask = accumulated_mask(d, sigma_r, n_scans)
         dets = fn(mask, MAP_RES, ORIGIN, TOWER_R_M)
-        # Pick the detection closest to true center.
         closest = None
         closest_e = np.inf
         for cx, cy, _r in dets:
@@ -134,14 +109,13 @@ def evaluate(method_name: str, d: float, sigma_r: float, n_scans: int,
 # ---- Param sweep --------------------------------------------------------
 
 def sweep(trials: int = 20) -> None:
-    """Grid-search per-method tunables; print best (closest detect, lowest err)."""
+    """Grid-search per-method tunables; print best."""
     sigma_r = 0.01
     n_scans = 5
     distances = (0.5, 1.0, 2.0, 3.0)
 
     print("\n=== sweep: distances 0.5-3.0m, sigma_r=0.01, n_scans=5 ===\n")
 
-    # _simple: kernel
     print("--- _simple: kernel_px ---")
     best = (None, -1.0, np.inf)
     for k in (1, 3, 5, 7):
@@ -159,7 +133,6 @@ def sweep(trials: int = 20) -> None:
     print(f"  -> best k = {best[0]}")
     rd._SIMPLE_KERNEL_PX = 3  # restore default
 
-    # _kasa: RMS threshold
     print("\n--- _kasa: rms_max_m ---")
     best = (None, -1.0, np.inf)
     for rms in (0.010, 0.020, 0.025, 0.040, 0.060):
@@ -177,7 +150,6 @@ def sweep(trials: int = 20) -> None:
     print(f"  -> best rms = {best[0]}")
     rd._KASA_RMS_MAX_M = 0.025  # restore default
 
-    # _hough: param2 (accumulator threshold)
     print("\n--- _hough: param2 ---")
     best = (None, -1.0, np.inf)
     for p2 in (5, 8, 12, 18, 25):
@@ -199,7 +171,7 @@ def sweep(trials: int = 20) -> None:
 # ---- Benchmark table ----------------------------------------------------
 
 def benchmark(trials: int = 30) -> None:
-    """Print a Markdown table: detect rate per (method, distance, sigma)."""
+    """Markdown table: detect rate per (method, distance, sigma)."""
     distances = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
     sigmas    = (0.005, 0.01, 0.02)
     n_scans   = 5
@@ -223,7 +195,7 @@ def benchmark(trials: int = 30) -> None:
 # ---- Plot ---------------------------------------------------------------
 
 def plot_all(out_dir: str = "/tmp") -> None:
-    """Render mask + each detector's circles at a few distances."""
+    """Render mask + each detector's circles at a few distances -> PNGs."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt

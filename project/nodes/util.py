@@ -2,10 +2,7 @@
 util.py
 
 MarkersCreator: builder for RVIZ visualization_msgs Markers + MarkerArray.
-
 Shapes: POINTS, SPHERE_LIST, LINE_STRIP, LINE_LIST, CUBE, CYLINDER, ARROW.
-Each `add_*` method appends a Marker to an internal list; call `build()`
-for a MarkerArray, `publish(pub)` to send + clear in one step.
 """
 from __future__ import annotations
 
@@ -83,19 +80,7 @@ def _rgba(c: Color | ColorRGBA) -> ColorRGBA:
 # ---- MarkersCreator --------------------------------------------------------
 
 class MarkersCreator:
-    """Builder for a batch of RVIZ Markers tied to one publisher.
-
-    Typical use:
-        mc = MarkersCreator(self)
-        mc.add_line_strip(pts, ns='path', color=GREEN, width=0.03)
-        mc.add_points(pts, ns='path', id=1, color=BLUE, size=0.06)
-        mc.publish(self.pubmarker)        # sends MarkerArray + clears buf
-
-    Header fields (ns, id, frame_id, stamp) are explicit kwargs on every
-    `add_*`. Shape-specific kwargs (points, pose, size, color) are typed
-    rather than stuffed into a generic dict so missing args fail at the
-    call site, not inside a dispatcher.
-    """
+    """Builder for a batch of RVIZ Markers tied to one pub."""
 
     def __init__(self, node) -> None:
         self.node = node
@@ -108,16 +93,16 @@ class MarkersCreator:
         self.markers.clear()
 
     def add(self, marker: Marker) -> Marker:
-        """Append a pre-built Marker (e.g. a cached one) to the buffer."""
+        """Append pre-built Marker to buf."""
         self.markers.append(marker)
         return marker
 
     def build(self) -> MarkerArray:
-        """Wrap buffered markers in a MarkerArray (does not clear)."""
+        """Wrap buf in MarkerArray (no clear)."""
         return MarkerArray(markers=list(self.markers))
 
     def publish(self, pub) -> MarkerArray:
-        """Pub buffered markers as MarkerArray, then clear. Returns the arr sent."""
+        """Pub buf as MarkerArray, then clear."""
         arr = self.build()
         pub.publish(arr)
         self.clear()
@@ -125,7 +110,7 @@ class MarkersCreator:
 
     @staticmethod
     def delete_all(frame_id: str = 'map', ns: str = '') -> MarkerArray:
-        """One-shot MarkerArray that clears existing markers in RVIZ."""
+        """One-shot MarkerArray that clears existing RVIZ markers."""
         m = Marker()
         m.header.frame_id = frame_id
         m.ns = ns
@@ -181,7 +166,7 @@ class MarkersCreator:
         m.scale = Vector3(x=width, y=0.0, z=0.0)
         m.color = _rgba(color)
         a, b = _to_points(p1s), _to_points(p2s)
-        # Interleave starts/ends as RVIZ expects.
+        # RVIZ wants interleaved start/end pts.
         pts: list[Point] = []
         for s, e in zip(a, b):
             pts.append(s); pts.append(e)

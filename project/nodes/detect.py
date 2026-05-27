@@ -1,14 +1,12 @@
 """
 detect.py
 
-Detector node. Scan -> other-bot lidar-tower centers; future: camera ->
-ArUco. Pubs /robot_detections w/ rolling-window debounce so stable
-detections don't flicker across scan jitter.
+Scan -> other-bot lidar-tower centers w/ rolling-window debounce.
 
 Node:        /detect
 Subscribe:   /scan, /pose_estimate, /map (TRANSIENT_LOCAL)
-Publish:     /robot_detections          (PoseArray, map frame)
-             /robot_detections_markers  (MarkerArray, RVIZ overlay)
+Publish:     /robot_detections          PoseArray
+             /robot_detections_markers  MarkerArray
 """
 import traceback
 from collections import deque
@@ -41,10 +39,9 @@ class DetectorNode(RclpyNode):
         super().__init__(name)
         self.cfg = DETECTOR_CONFIG
         self.pose: PlanarTransform | None = None
-        # Static-map EDT world; None until /map arrives. dist_at_batch
-        # used in _filter_near_walls to drop wall-corner false positives.
+        # Static-map EDT: drops wall-corner FPs. None until /map.
         self.world: OccupancyGridWorld | None = None
-        # (t_ns, cx, cy) entries; pruned by detection_ttl_s on each cb_scan.
+        # (t_ns, cx, cy); pruned by detection_ttl_s each cb_scan.
         self._window: deque = deque()
 
         slowgroup = MutuallyExclusiveCallbackGroup()
@@ -53,8 +50,6 @@ class DetectorNode(RclpyNode):
             durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
 
         self.pub = self.create_publisher(PoseArray, 'robot_detections', 10)
-        # RVIZ overlay: translucent orange POINTS @ body_radius_m so you
-        # can eyeball whether walls/clutter are false-positively detected.
         self.pub_markers = self.create_publisher(
             MarkerArray, 'robot_detections_markers', 1)
         self.create_subscription(
@@ -79,13 +74,13 @@ class DetectorNode(RclpyNode):
         self.pose = PlanarTransform.fromPose(msg.pose)
 
     def cb_map(self, msg: OccupancyGrid) -> None:
-        """Build static-map EDT world (used by _filter_near_walls)."""
+        """Build static-map EDT (used by _filter_near_walls)."""
         info = msg.info
         H, W = info.height, info.width
         data = np.asarray(msg.data, dtype=np.int16).reshape(H, W)
-        # Treat unknown (-1) as occupied; >= wall_threshold_pct is wall.
+        # Unknown (-1) -> occupied.
         occupied = (data < 0) | (data >= MAP_CONFIG.wall_threshold_pct)
-        # clearance_m=0 -> we only need .dist (EDT); free_mask unused here.
+        # clearance_m=0: only .dist (EDT) needed here.
         self.world = OccupancyGridWorld.build(
             occupied, info.resolution,
             (info.origin.position.x, info.origin.position.y),
@@ -95,7 +90,7 @@ class DetectorNode(RclpyNode):
             f"filtering dets w/in {self.cfg.wall_filter_dist_m:.2f}m of walls")
 
     def cb_scan(self, msg: LaserScan) -> None:
-        """/scan cb: project -> rasterize -> detect -> filter -> merge -> pub."""
+        """/scan: project -> rasterize -> detect -> filter -> merge -> pub."""
         if self.pose is None:
             return
         xm, ym = self._project(msg)
@@ -111,7 +106,7 @@ class DetectorNode(RclpyNode):
     # ---- Math helpers -------------------------------------------------
 
     def _project(self, scan: LaserScan) -> tuple[np.ndarray, np.ndarray]:
-        """Polar scan -> (xm, ym) world-frame hit pts via stashed pose."""
+        """Polar scan -> (xm, ym) world hit pts via stashed pose."""
         r = np.asarray(scan.ranges, dtype=np.float32)
         phi = scan.angle_min + np.arange(r.size, dtype=np.float32) * scan.angle_increment
         valid = np.isfinite(r) & (r >= scan.range_min) & (r <= scan.range_max)
@@ -124,17 +119,12 @@ class DetectorNode(RclpyNode):
 
     def _filter_near_walls(self, dets: list[tuple[float, float, float]]
                            ) -> list[tuple[float, float, float]]:
-        """Drop dets w/in cfg.wall_filter_dist_m of any static wall.
-
-        A real robot's center can't sit closer to a wall than its body
-        radius (chassis would intersect it); the common false-positive is
-        a wall corner/edge fit as a semicircle. No-op until /map arrives.
-        """
+        """Drop dets w/in cfg.wall_filter_dist_m of static walls (FP corners)."""
         if self.world is None or not dets:
             return dets
         xs = np.asarray([d[0] for d in dets], dtype=np.float64)
         ys = np.asarray([d[1] for d in dets], dtype=np.float64)
-        # OOB cells -> 0.0 (also filtered out by the threshold below).
+        # OOB cells -> 0.0 (also filtered by threshold below).
         dist = self.world.dist_at_batch(xs, ys)
         keep = dist >= self.cfg.wall_filter_dist_m
         dropped = int((~keep).sum())
@@ -145,7 +135,7 @@ class DetectorNode(RclpyNode):
 
     def _rasterize(self, xm: np.ndarray, ym: np.ndarray
                    ) -> tuple[np.ndarray, tuple[float, float]]:
-        """World pts -> bot-centered binary mask + origin (world coords)."""
+        """World pts -> bot-centered binary mask + origin (world)."""
         cfg = self.cfg
         ox = self.pose.x() - cfg.mask_half_extent_m
         oy = self.pose.y() - cfg.mask_half_extent_m
@@ -159,12 +149,7 @@ class DetectorNode(RclpyNode):
 
     def _update_window(self, now_ns: int,
                        fresh: list[tuple[float, float, float]]) -> None:
-        """Drop stale entries; NMS-merge fresh dets (refresh timestamps).
-
-        Refresh-on-merge: stable robots seen every scan keep getting their
-        timestamp bumped, so they don't age out. New dets > nms_merge_dist
-        from existing append as fresh entries.
-        """
+        """Drop stale; NMS-merge fresh (refresh-on-merge so stable bots persist)."""
         ttl_ns = int(self.cfg.detection_ttl_s * 1e9)
         cutoff = now_ns - ttl_ns
         while self._window and self._window[0][0] < cutoff:
@@ -175,11 +160,11 @@ class DetectorNode(RclpyNode):
         for cx, cy, _r in fresh:
             for i, (t, ex, ey) in enumerate(existing):
                 if (ex - cx) ** 2 + (ey - cy) ** 2 < merge_d2:
-                    existing[i] = (now_ns, ex, ey)  # refresh timestamp
+                    existing[i] = (now_ns, ex, ey)
                     break
             else:
                 existing.append((now_ns, float(cx), float(cy)))
-        # Restore ordered by timestamp (oldest first) so popleft drops stale.
+        # Re-order oldest-first so popleft drops stale next round.
         existing.sort(key=lambda e: e[0])
         self._window.extend(existing)
 
@@ -196,13 +181,7 @@ class DetectorNode(RclpyNode):
         self.pub.publish(msg)
 
     def _publish_markers(self, stamp) -> None:
-        """RVIZ overlay: translucent orange SPHERE_LIST at each detection.
-
-        radius = robot_body_radius_m so diameter = 2*r exactly matches the
-        chassis envelope plan.augment_robot_detections + autodrive corridor
-        gate both inflate to. Always re-pubbed (incl. empty) to clear stale
-        dots on age-out.
-        """
+        """SPHERE_LIST @ body_radius_m. Always re-pubbed (incl. empty) to clear."""
         pts = [(cx, cy) for _, cx, cy in self._window]
         mc = MarkersCreator(self)
         mc.add_sphere_list(

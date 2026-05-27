@@ -1,16 +1,8 @@
 """
 planner.py
 
-Lazy-PRM path planner. Pure lib (no rclpy / project.config); ROS node
-feeds World + PlannerConfig.
-
-State: (x, y, theta) [m, m, rad]. Bot circular; world inflates by
-clearance radius.
-
-Sampler is pluggable (see Sampler protocol below):
-  - UniformSampler:     rejection-sample uniformly over bounds.
-  - MedialAxisSampler:  bias to EDT-ridge (Voronoi-optimal skeleton)
-                        w/ configurable gaussian jitter.
+Lazy-PRM path planner. Pure lib; ROS node feeds World + PlannerConfig.
+Bot = circle; world inflates by clearance radius. Pluggable Sampler.
 """
 from __future__ import annotations
 
@@ -30,9 +22,8 @@ class World(Protocol):
     """Duck-typed obstacle world. See world.OccupancyGridWorld."""
     def is_free(self, x: float, y: float) -> bool: ...
     def bounds(self) -> tuple[float, float, float, float]: ...
-    # Optional fast-paths: is_free_batch(xs, ys), dist_at_batch(xs, ys),
-    # version(). MedialAxisSampler additionally requires grid attrs
-    # (.dist, .res, .ox, .oy, .clearance_m) -- see OccupancyGridWorld.
+    # Optional fast-paths: is_free_batch, dist_at_batch, version(). Medial
+    # axis sampler needs grid attrs (.dist, .res, .ox, .oy, .clearance_m).
 
 
 # ---- Geometric pose ------------------------------------------------------
@@ -68,99 +59,45 @@ class PlannerConfig:
     prm_n_samples:       int   = 300
     prm_k_neighbors:     int   = 15
     connect_step:        float = 0.05        # local-planner substep [m]
-    # EDT wall-repulsion cost bias: edge cost *= 1 + alpha*exp(-(dmin-clr)/scale).
-    # Pushes plans to corridor center, else autodrive fwd-corridor gate (extends
-    # past the bot) trips on walls a body-clearance-only path hugs. alpha=0 off.
+    # EDT cost bias: edge cost *= 1 + alpha*exp(-(dmin-clr)/scale). Pushes paths
+    # off walls so autodrive's fwd-corridor gate doesn't trip. alpha=0 disables.
     clearance_m:               float = 0.15  # must match world's clearance [m]
     clearance_bias_alpha:      float = 1.5
     clearance_bias_scale:      float = 0.10  # [m]
-    # Stuck recovery: start inside inflation buffer -> prepend escape waypt at
-    # nearest cell w/ EDT >= escape_safety_dist_m (vs. snapping, which drops
-    # the true start). Local planner then drives bot out before the real plan.
+    # Stuck recovery: start in inflation buffer -> prepend escape waypt at
+    # nearest cell w/ EDT >= escape_safety_dist_m.
     escape_when_stuck:         bool  = True
     escape_safety_dist_m:      float = 0.25  # EDT thresh [m]
     postprocess:         bool  = True        # greedy-shortcut path
-    # Uniform arc-length resample after shortcut. Gives autodrive/trajopt
-    # consistent waypt spacing on the long straight segments shortcut leaves
-    # behind. 0 or negative => disabled.
-    resample_spacing_m:  float = 0.30        # uniform waypt spacing [m]
-    # Sampling strategy: 'uniform' (rejection sample bounds) or 'medial_axis'
-    # (bias to Voronoi-optimal skeleton w/ gaussian jitter; weighted by EDT).
-    sampler_kind:        str   = 'uniform'
+    # Strict-pass shortcut clearance: skip jumps whose segment min EDT <
+    # clearance_m + shortcut_margin_m. Else greedy LOS cuts the A*'s EDT bias.
+    # Falls back to free-only check if no strict candidate exists.
+    shortcut_margin_m:   float = 0.05        # [m]
+    resample_spacing_m:  float = 0.30        # uniform arc-length resample [m]; 0=off
+    sampler_kind:        str   = 'uniform'   # 'uniform' | 'medial_axis'
     sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
     sampler_bias_exponent: float = 2.0       # medial_axis: weight exponent on EDT
     seed: int | None = None
 
-    # ---- Arrival-corridor edge filter ----------------------------------------
-    #
-    # When True, _check_segment performs an additional validity check at the
-    # destination node of each candidate PRM edge: it samples points inside the
-    # robot's forward collision corridor (oriented along the approach angle
-    # theta = atan2(dy, dx)) and verifies all of them are obstacle-free under
-    # the world's inflated free_mask.
-    #
-    # Motivation: the world's is_free() treats the robot as a circle of radius
-    # clearance_m. A node can be "free" by this circular test yet still be
-    # unreachable in practice because the robot's forward collision corridor --
-    # a rectangle or ellipse extending corridor_stop_dist_m ahead and
-    # corridor_halfwidth_m to each side -- clips a wall when the robot arrives
-    # from a specific direction. Autodrive detects this via its lidar corridor
-    # gate and immediately issues S_BLOCKED, triggering a replan loop. Filtering
-    # such edges at PRM build time eliminates this class of false-free nodes
-    # from the roadmap entirely.
-    #
-    # Cost: one batch is_free query (~20–80 pts) per validated edge. Edges that
-    # already fail the substep walk never reach this check. Only edges that pass
-    # the walk but fail the corridor check incur measurable overhead, which is
-    # small relative to total build time on typical arena maps.
-    #
-    # When False: _check_segment behaves exactly as before (substep walk only).
-    # Set False to: benchmark corridor-check overhead; use on open maps where
-    # no alley is narrower than corridor_stop_dist_m; or when the corridor
-    # params have not yet been calibrated to match AutoDriveCorridorConfig.
-    check_arrival_corridor: bool  = False       # master toggle; see above
+    # ---- Arrival-corridor edge filter ----
+    # Extra _check_segment validity: samples robot's fwd corridor at dst node
+    # along approach theta; rejects edges where corridor clips a wall (circle
+    # is_free passes but robot can't actually arrive from that dir).
+    check_arrival_corridor: bool  = False
     corridor_halfwidth_m:   float = 0.15        # lateral half-extent [m]
-    corridor_stop_dist_m:   float = 0.4         # forward extent [m]
+    corridor_stop_dist_m:   float = 0.4         # fwd extent [m]
     corridor_shape:         str   = 'ellipse'   # 'ellipse' | 'rectangle'
 
-    # ---- Obstacle-density-biased supplementary sampling ----------------------
-    #
-    # When True, _prm_build appends a second batch of nodes after the primary
-    # sampler (uniform or medial_axis). This extra pass concentrates samples in
-    # map regions that are surrounded by many obstacle cells -- i.e. tight
-    # alleys, doorways, and pinch points -- where the primary sampler places too
-    # few nodes for the PRM roadmap to stay connected.
-    #
-    # How it works:
-    #   1. Convolve the static occupancy grid with a filled-disc kernel of
-    #      radius alley_density_radius_m. Each cell's response is the fraction
-    #      of nearby cells that are occupied (0 = open field, ~1 = solid wall).
-    #   2. Threshold at alley_density_thresh to get a binary "alley mask".
-    #   3. Intersect alley mask with free_mask so only drivable cells remain.
-    #   4. Draw alley_extra_samples candidate cell centres uniformly from the
-    #      masked set, apply gaussian jitter (std = alley_jitter_m), reject any
-    #      that land in obstacles, keep the first alley_extra_samples survivors.
-    #
-    # The extra nodes are merged into the node list before the KDTree and
-    # adjacency are built. Open regions receive no extra samples; total build
-    # cost scales with alley_extra_samples, not map area.
-    #
-    # Tuning guidance:
-    #   alley_density_radius_m -- set to ~half the expected alley width so the
-    #     convolution response is high throughout the gap, not just at edges.
-    #   alley_density_thresh   -- 0.2 catches any nearby walls; 0.5+ is very
-    #     selective (fully enclosed corridors only). Start around 0.25–0.35.
-    #   alley_extra_samples    -- add enough to give ~3–5 nodes per alley metre.
-    #
-    # Requires grid world attrs (.free_mask, .res, .ox, .oy) -- same as
-    # MedialAxisSampler. Silently skipped if world lacks these (no grid world).
-    #
-    # When False: _prm_build calls only the primary sampler (existing behavior).
-    alley_dense_sampling:   bool  = False   # master toggle; see above
+    # ---- Alley-dense supplementary sampling ----
+    # Second pass after primary sampler: convolve static occ w/ disc kernel
+    # (radius alley_density_radius_m), threshold -> alley mask, intersect w/
+    # free_mask, draw extra samples there w/ gaussian jitter. Adds connectivity
+    # in tight gaps where uniform/medial under-samples. Grid worlds only.
+    alley_dense_sampling:   bool  = False
     alley_density_radius_m: float = 0.5     # disc-kernel radius [m]
-    alley_density_thresh:   float = 0.30    # fraction-occupied threshold (0–1)
-    alley_extra_samples:    int   = 150     # extra nodes to place in alley regions
-    alley_jitter_m:         float = 0.05    # gaussian jitter std on candidate pts [m]
+    alley_density_thresh:   float = 0.30    # frac-occupied thresh (0-1)
+    alley_extra_samples:    int   = 150
+    alley_jitter_m:         float = 0.05    # gaussian jitter std [m]
 
 
 # ---- Sampler abstraction -------------------------------------------------
@@ -195,15 +132,8 @@ class UniformSampler:
 
 
 class MedialAxisSampler:
-    """Bias samples to Voronoi-optimal (high EDT) free space + gaussian jitter.
-
-    Pick base cells w/ prob proportional to (EDT - clearance)^bias_exponent
-    (>=0 outside free region); larger exponent -> sharper bias to medial
-    axis / corridor center. Then jitter by N(0, noise_m^2) and reject if
-    landed in obstacle. Bulk-vectorized (one rng draw + one batch is_free).
-
-    Requires grid world w/ .dist (EDT [m]), .res, .ox, .oy, .clearance_m.
-    """
+    """Sample bias ~ (EDT - clearance)^exponent + gaussian jitter."""
+    # Requires grid world w/ .dist, .res, .ox, .oy, .clearance_m.
 
     def __init__(self, world: Any, rng: np.random.Generator,
                  noise_m: float = 0.10, bias_exponent: float = 2.0,
@@ -279,9 +209,7 @@ class Planner:
     def __init__(self, world: World, logger: object,
                  cfg: PlannerConfig | None = None,
                  sampler: Sampler | None = None) -> None:
-        """Logger duck-typed (.info/.warn) to keep lib rclpy-free.
-        Pass `sampler` to override cfg.sampler_kind.
-        """
+        """Logger duck-typed; pass `sampler` to override cfg.sampler_kind."""
         self.world = world
         self.logger = logger
         self.cfg = cfg or PlannerConfig()
@@ -294,10 +222,8 @@ class Planner:
         self.sampler = sampler or _make_sampler(
             self.cfg, world, self._py_rng, self._np_rng)
 
-        # Lazy PRM cache: topology (nodes + KDTree + adjacency) built once
-        # per world; edge validity filled lazily by A* expansion + stored
-        # sticky-by-world-version. Version bump drops validities; topology
-        # unaffected.
+        # Lazy PRM cache: topology built once per world; edge validity lazy +
+        # sticky-by-world-version (version bump drops validities, not topology).
         self._prm_world: World | None = None
         self._prm_world_version: int = 0
         self._prm_nodes: list[Node] | None = None
@@ -308,15 +234,22 @@ class Planner:
         self._edge_factor: dict[tuple[int, int], float] = {}
         self._edge_blocked: set[tuple[int, int]] = set()
 
+    # ---- Mutators --------------------------------------------------------
+
+    def set_seed(self, seed: int | None) -> None:
+        """Update cfg.seed; takes effect on next plan() re-seed. None = entropy."""
+        self.cfg.seed = int(seed) if seed is not None else None
+
+    def invalidate_prm(self) -> None:
+        """Force PRM topology rebuild on next plan()."""
+        # _prm_ensure_cached rebuilds iff _prm_world is not self.world.
+        self._prm_world = None
+
     # ---- Public dispatch -------------------------------------------------
 
     def plan(self, start: Node, goal: Node, algorithm: str = "prm"
              ) -> list[Node] | None:
-        """Plan path start -> goal; waypoint list or None.
-
-        Illegal start (inside inflation buffer) prepends an escape waypt
-        per cfg.escape_when_stuck; goal stays strict.
-        """
+        """Plan start -> goal; waypt list or None. Illegal start may prepend escape waypt."""
         if algorithm not in self.ALGORITHMS:
             raise ValueError(f"unknown algorithm {algorithm!r}; "
                              f"pick from {self.ALGORITHMS}")
@@ -344,9 +277,7 @@ class Planner:
             self._py_rng = random.Random(self.cfg.seed)
             self._np_rng = np.random.default_rng(self.cfg.seed)
             path = self.plan_prm(start, goal)
-        # Shortcut no-op on 2-waypt direct paths; resample applies uniformly
-        # so downstream (autodrive/trajopt) gets consistent waypt spacing
-        # regardless of which planning branch produced the path.
+        # Resample uniformly so downstream sees consistent waypt spacing.
         if path and self.cfg.postprocess:
             path = self._shortcut(path)
         if path and self.cfg.resample_spacing_m > 0.0:
@@ -357,11 +288,10 @@ class Planner:
 
     def _resolve_start(self, start: Node
                        ) -> tuple[Node, Node | None] | None:
-        """Returns (effective_start, true_start_or_None) or None to abort.
+        """(eff_start, true_start_or_None) or None to abort.
 
-        If start is free: return (start, None). Otherwise consult cfg:
-          escape_when_stuck -> insert escape waypt (true_start kept).
-          else legacy snap   -> replace start w/ nearest free cell.
+        escape_when_stuck -> insert escape waypt (true_start kept).
+        else legacy snap  -> replace start w/ nearest free cell.
         """
         if self._is_free(start):
             return start, None
@@ -406,12 +336,7 @@ class Planner:
         return self._is_free_xy(n.x, n.y)
 
     def _check_segment(self, a: Node, b: Node) -> tuple[bool, float]:
-        """Walk a->b at cfg.connect_step substeps; return (free, dist_min).
-
-        dist_min = min EDT [m] along segment, inf when world has no EDT.
-        free = all substeps in free space. One walk replaces the prior
-        is-free / min-dist split.
-        """
+        """Walk a->b at cfg.connect_step substeps -> (free, min EDT [m])."""
         d = a.distance(b)
         n_steps = max(2, int(ceil(d / self.cfg.connect_step)))
         ts = np.linspace(0.0, 1.0, n_steps + 1)
@@ -430,12 +355,7 @@ class Planner:
         return free, float(self._dist_batch_fn(xs, ys).min())
     
     def _check_corridor_at_node(self, node: Node, theta: float) -> bool:
-        """True iff the arrival corridor at node (facing theta) is obstacle-free.
-
-        Samples a grid inside the ellipse/rectangle (corridor_halfwidth_m wide,
-        corridor_stop_dist_m long) in robot frame, rotates by theta, checks
-        world. Returns True immediately if corridor_halfwidth_m <= 0 (disabled).
-        """
+        """True iff arrival corridor at node (facing theta) is obstacle-free."""
         cfg = self.cfg
         if not cfg.check_arrival_corridor:
             return True
@@ -464,12 +384,7 @@ class Planner:
                    for x, y in zip(xs_w, ys_w))
 
     def _cost_factor(self, dist_min: float) -> float:
-        """Edge-cost multiplier from min wall-dist along edge.
-
-        factor = 1 + alpha * exp(-(dist_min - clearance_m) / scale)
-        dist_min=clearance -> 1+alpha (hugs wall); dist_min=inf -> 1.0.
-        factor >= 1 keeps euclidean heuristic admissible.
-        """
+        """Edge-cost mult: 1 + alpha*exp(-(dist_min - clearance)/scale). >=1 keeps heuristic admissible."""
         cfg = self.cfg
         if cfg.clearance_bias_alpha <= 0.0:
             return 1.0
@@ -478,39 +393,43 @@ class Planner:
             -margin / cfg.clearance_bias_scale)
 
     def _shortcut(self, path: list[Node]) -> list[Node]:
-        """Greedy: keep first; jump to farthest waypt that still connects.
+        """Greedy: keep first; jump to farthest connectable waypt.
 
-        Every appended segment is verified collision-free. Input invariant
-        (consecutive waypts connectable, e.g. A* output) means the j==i+1
-        fallback is always free in practice; defensive abort if violated.
+        Two-pass: prefer shortcuts w/ min EDT >= clearance + margin (preserves
+        A*'s clearance bias); fall back to free-only if strict pass fails.
         """
         if len(path) <= 2:
             return path
+        cfg = self.cfg
+        min_dist = cfg.clearance_m + cfg.shortcut_margin_m
         out: list[Node] = [path[0]]
         i, n = 0, len(path)
         while i < n - 1:
+            # Strict: free AND min EDT >= clearance + margin.
             j = n - 1
-            # Walk j down to find farthest connectable waypt; guard j>i so
-            # the j==i+1 segment is checked too (prior bug: silently trusted).
-            while j > i and not self._check_segment(path[i], path[j])[0]:
+            while j > i:
+                free, dist_min = self._check_segment(path[i], path[j])
+                if free and dist_min >= min_dist:
+                    break
                 j -= 1
             if j == i:
-                self.logger.warn(
-                    f"Shortcut: no collision-free edge from waypt {i}; "
-                    f"input violates connectivity invariant -- "
-                    f"returning original path")
-                return list(path)
+                # Relaxed: free-only. Tight passages may force this.
+                j = n - 1
+                while j > i and not self._check_segment(path[i], path[j])[0]:
+                    j -= 1
+                if j == i:
+                    self.logger.warn(
+                        f"Shortcut: no collision-free edge from waypt {i}; "
+                        f"input violates connectivity invariant -- "
+                        f"returning original path")
+                    return list(path)
             out.append(path[j])
             i = j
         return out
 
     def _resample_uniform(self, path: list[Node],
                           spacing_m: float) -> list[Node]:
-        """Resample piecewise-linear path at ~spacing_m arc-length intervals.
-
-        Theta set to 0; planner_node._fix_orientations rewrites it from
-        bearing-to-next post-pub. Short paths (total < spacing) returned as-is.
-        """
+        """Arc-length resample at ~spacing_m. Theta=0; planner_node fixes post-pub."""
         if len(path) < 2 or spacing_m <= 0.0:
             return path
         xs = np.fromiter((p.x for p in path), dtype=np.float64, count=len(path))
@@ -529,48 +448,27 @@ class Planner:
     # ---- PRM topology ----------------------------------------------------
 
     def _sample_alley_nodes(self, n: int) -> list[Node]:
-        """Sample up to n free nodes concentrated in obstacle-dense regions.
-
-        Locates "alley" cells -- free cells that are surrounded by a high
-        fraction of obstacle cells within alley_density_radius_m -- using a
-        normalised disc convolution of the static occupancy grid, then draws
-        candidate positions uniformly from those cells with gaussian jitter.
-
-        Returns fewer than n nodes when the world lacks grid attrs, when no
-        cells exceed the density threshold, or when the free alley area is
-        exhausted. Never raises; degrades silently to an empty list.
-        """
+        """Sample up to n nodes in alley-dense regions (disc-conv of static occ)."""
         from scipy.ndimage import convolve as _ndi_convolve
         cfg = self.cfg
         world = self.world
         if not (hasattr(world, 'free_mask') and hasattr(world, 'res')):
             return []
         res = float(world.res)
-        # Disc kernel: radius in cells rounded to nearest integer.
-        # Larger radius -> averages over a wider neighbourhood, making the
-        # response high even in the centre of a wide alley (good for corridors
-        # that are many cells wide). Smaller radius -> only cells immediately
-        # adjacent to walls score high (good for doorways / single-cell gaps).
         r_cells = max(1, int(round(cfg.alley_density_radius_m / res)))
         ky, kx = np.ogrid[-r_cells:r_cells + 1, -r_cells:r_cells + 1]
         kernel = (kx ** 2 + ky ** 2 <= r_cells ** 2).astype(np.float32)
-        kernel /= kernel.sum()  # normalise -> response = fraction of cells occupied
+        kernel /= kernel.sum()      # response = fraction of cells occupied
 
-        # Use structural (static) occupancy only. Dynamic obstacles appear and
-        # vanish; basing alley detection on them would make the roadmap topology
-        # non-deterministic across replans. Fall back if world hides _static_occ.
+        # Static occ only -- dyn would make roadmap topology non-deterministic.
         static_occ = getattr(world, '_static_occ', None)
         if static_occ is None:
-            static_occ = ~world.free_mask  # approximate: inflated obstacles
+            static_occ = ~world.free_mask
         occ_f = static_occ.astype(np.float32)
 
-        # mode='constant', cval=1.0: treat cells outside the map boundary as
-        # occupied. This conservatively marks map-edge free cells as alley-like,
-        # which is acceptable since they are rarely traversable anyway and avoids
-        # boundary artefacts (spurious low-density ring at the map edge).
+        # cval=1: OOB cells = occupied -> avoid spurious low-density boundary ring.
         density = _ndi_convolve(occ_f, kernel, mode='constant', cval=1.0)
 
-        # Intersection with free_mask: only drivable cells are candidates.
         alley_mask = (density >= cfg.alley_density_thresh) & world.free_mask
         flat_idx = np.where(alley_mask.ravel())[0]
         if flat_idx.size == 0:
@@ -580,16 +478,11 @@ class Planner:
         ox = float(world.ox)
         oy = float(world.oy)
         rng = self._np_rng
-        # Oversample by 10x to absorb jitter-induced rejections; cap at the
-        # number of available alley cells so we don't draw duplicates more
-        # than necessary on very small alleys.
+        # 10x oversample to absorb jitter-rejected.
         budget = min(max(n * 10, n + 1), flat_idx.size * 10)
         chosen = rng.choice(flat_idx, size=budget, replace=True)
         vs = (chosen // W).astype(np.float64)
         us = (chosen %  W).astype(np.float64)
-        # Cell centre world coordinates + gaussian jitter. Jitter should be
-        # small relative to res so samples stay inside their source cell's
-        # neighbourhood; alley_jitter_m ~ res/2 to res is a sensible range.
         xs = (us + 0.5) * res + ox + rng.normal(
             scale=cfg.alley_jitter_m, size=budget)
         ys = (vs + 0.5) * res + oy + rng.normal(
@@ -609,18 +502,14 @@ class Planner:
                 for k, i in enumerate(keep)]
 
     def plan_prm(self, start: Node, goal: Node) -> list[Node] | None:
-        """Lazy PRM. Topology cached per world; edge validity cached lazy
-        + sticky-by-world-version.
-        """
+        """Lazy PRM. Topology cached per world; edge validity sticky-by-version."""
         if not self._is_free(start) or not self._is_free(goal):
             return None
         self._prm_ensure_cached()
         return self._prm_query(start, goal)
 
     def _prm_ensure_cached(self) -> None:
-        """Build topology if absent/world changed; clear validities on
-        world-version bump (topology stays).
-        """
+        """Build topology if absent; clear validities on world-version bump."""
         v_now = _world_version(self.world)
         if self._prm_world is not self.world:
             self._prm_build()
@@ -672,18 +561,11 @@ class Planner:
         self._prm_world = self.world
 
     def prm_nodes(self) -> list[Node] | None:
-        """Live PRM sample list (None until first plan call builds the roadmap)."""
+        """Live PRM sample list (None until 1st plan builds roadmap)."""
         return self._prm_nodes
 
     def prm_edges(self) -> list[tuple[Node, Node]] | None:
-        """Confirmed-free PRM edges (None until roadmap is built).
-
-        Returns one (a, b) pair per edge that A* has lazily validated as
-        collision-free (i.e. present in _edge_factor). Unchecked edges and
-        edges confirmed blocked (_edge_blocked) are excluded. Only edges
-        touched by at least one plan query appear here, so the set grows
-        as more of the roadmap is explored.
-        """
+        """Confirmed-free PRM edges (lazy-validated subset; grows w/ queries)."""
         if self._prm_nodes is None:
             return None
         nodes = self._prm_nodes
@@ -717,9 +599,8 @@ class Planner:
         nodes = base_nodes + [start, goal]
         start_i, goal_i = nbase, nbase + 1
 
-        # Extend adjacency w/o mutating cached topology. virtual_factors
-        # holds cost-bias for any edge touching start/goal; base-base
-        # factors come from self._edge_factor.
+        # Extend adj w/o mutating cached topology; virtual_factors = start/goal
+        # edge bias, base-base bias from self._edge_factor.
         adj_ext: list[list[tuple[int, float]]] = [list(a)
                                                   for a in self._prm_adj]
         adj_ext.append([])
@@ -762,12 +643,9 @@ class Planner:
                           nbase: int,
                           virtual_factors: dict[tuple[int, int], float]
                           ) -> list[Node] | None:
-        """A* over PRM w/ lazy edge validation + cost-bias factors.
-
-        Base-base edges (both idx < nbase) validate via _prm_edge_free
-        (sticky cache). Virtual edges (start/goal) pre-validated by caller;
-        factor from virtual_factors.
-        """
+        """A* over PRM w/ lazy edge validation + cost-bias factors."""
+        # Base-base edges -> _prm_edge_free (sticky); virtual (start/goal)
+        # pre-validated by caller w/ factor in virtual_factors.
         n = len(nodes)
         goal = nodes[goal_i]
         parent: list[int] = [-1] * n
@@ -828,14 +706,13 @@ def _world_version(world: World) -> int:
 # ---- Smoke test ----------------------------------------------------------
 
 class _PrintLogger:
-    """Minimal logger for the smoke test (rclpy-free)."""
     def info(self, m: str) -> None: print(f"[info] {m}")
     def warn(self, m: str) -> None: print(f"[warn] {m}")
     def error(self, m: str) -> None: print(f"[err]  {m}")
 
 
 def main() -> None:
-    """Run PRM on a toy world w/ both samplers; print path length."""
+    """Smoke test: PRM on toy world w/ both samplers."""
     from project.lowlevel.world import OccupancyGridWorld
     occ = np.zeros((100, 100), dtype=bool)
     occ[40:60, 30:70] = True

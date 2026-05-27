@@ -35,7 +35,6 @@ class OdometryNode(Node):
     """Odometry node: /cmd_vel + /wheel_state -> /wheel_command + /odom + TF."""
 
     def __init__(self, name: str) -> None:
-        """Init pubs/subs, TF broadcaster, and pose state."""
         super().__init__(name)
 
         # Pose in odom frame.
@@ -43,24 +42,20 @@ class OdometryNode(Node):
         self.y = 0.0
         self.theta = 0.0
 
-        # Prev wheel/gyro angles for delta; seeded on 1st /wheel_state msg.
+        # Prev wheel/gyro angles; seeded on 1st /wheel_state msg.
         self.lpsi_prev = 0.0
         self.rpsi_prev = 0.0
         self.phi_prev  = 0.0
         self.first_wheelmsg = True
 
-        # Detected stationary flag from /stationary topic.
         self.stationary      = False
-        self.stationary_prev = False   # for logging
+        self.stationary_prev = False
 
-        # Publishers.
         self.pubwcmd = self.create_publisher(JointState, 'wheel_command', 3)
         self.pubodom = self.create_publisher(Odometry, 'odom', 10)
 
-        # TF broadcaster.
         self.tfbroadcaster = TransformBroadcaster(self)
 
-        # Subscribers.
         self.subwact = self.create_subscription(
             JointState, 'wheel_state', self.cb_wheelmsg, 10)
         self.subvcmd = self.create_subscription(
@@ -76,7 +71,6 @@ class OdometryNode(Node):
         self.get_logger().info(f"Heading source: {src}")
 
     def shutdown(self) -> None:
-        """Shut down the node."""
         self.destroy_node()
 
     def inv_kin(self, vx: float, wz: float) -> tuple[float, float]:
@@ -121,16 +115,12 @@ class OdometryNode(Node):
         return dp, dtheta
 
     def integrate_pose(self, dp: float, dtheta: float) -> None:
-        """Integrate (dp, dtheta) into (x, y, theta) via full-arc (case #4).
+        """Full-arc integration (case #4): (dp [m], dtheta [rad]) -> (x,y,theta).
 
-        dx     = dp * cos(theta + dtheta/2) * sinc(dtheta/2)
-        dy     = dp * sin(theta + dtheta/2) * sinc(dtheta/2)
-        dtheta = dtheta
+        dx = dp * cos(theta + dtheta/2) * sinc(dtheta/2)
+        dy = dp * sin(theta + dtheta/2) * sinc(dtheta/2)
 
-        np.sinc is normalized: np.sinc(x) = sin(pi*x) / (pi*x). The unnormalized
-        sinc(alpha) = sin(alpha) / alpha is therefore np.sinc(alpha / pi).
-
-        Args: dp [m]; dtheta [rad].
+        np.sinc normalized: unnormalized sinc(a) = np.sinc(a/pi).
         """
         half = dtheta / 2
         sinc_half = np.sinc(half / pi)
@@ -140,10 +130,7 @@ class OdometryNode(Node):
         self.theta += dtheta
 
     def publish_odom(self, timestamp: Time, vxact: float, wzact: float) -> None:
-        """Publish /odom (pose + twist) w/ given stamp.
-
-        Args: timestamp -- hdr stamp; vxact, wzact -- body fwd/spin vel [m/s, rad/s].
-        """
+        """Pub /odom (pose + twist) w/ given stamp. vxact [m/s], wzact [rad/s]."""
         msg = Odometry()
         msg.header.stamp            = timestamp
         msg.header.frame_id         = 'odom'
@@ -157,10 +144,7 @@ class OdometryNode(Node):
         self.pubodom.publish(msg)
 
     def broadcast_tf(self, timestamp: Time) -> None:
-        """Broadcast odom->base TF via TF2 (routed to /tf internally).
-
-        Args: timestamp -- hdr stamp.
-        """
+        """Broadcast odom->base TF w/ given stamp."""
         trans = TransformStamped()
         trans.header.stamp            = timestamp
         trans.header.frame_id         = 'odom'
@@ -172,13 +156,13 @@ class OdometryNode(Node):
         self.tfbroadcaster.sendTransform(trans)
 
     def cb_vcmdmsg(self, msg: Twist) -> None:
-        """/cmd_vel cb: Twist -> /wheel_command JointState via inv_kin."""
+        """/cmd_vel: Twist -> /wheel_command JointState via inv_kin."""
         vxcmd = msg.linear.x
         wzcmd = msg.angular.z
 
         lpsi_dot_cmd, rpsi_dot_cmd = self.inv_kin(vxcmd, wzcmd)
 
-        # Incoming Twist has no stamp; generate one here.
+        # Incoming Twist has no stamp; generate here.
         msg = JointState()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.name     = ['leftwheel', 'rightwheel']
@@ -186,7 +170,7 @@ class OdometryNode(Node):
         self.pubwcmd.publish(msg)
 
     def cb_stationary(self, msg: Bool) -> None:
-        """Detect /stationary flag from wheelcontrol."""
+        """/stationary flag from wheelcontrol."""
         self.stationary = msg.data
         if self.stationary != self.stationary_prev:
             if self.stationary:
@@ -204,7 +188,7 @@ class OdometryNode(Node):
             self.stationary_prev = self.stationary
 
     def cb_wheelmsg(self, msg: JointState) -> None:
-        """/wheel_state cb: update pose/vel, publish /odom + TF."""
+        """/wheel_state: update pose/vel, pub /odom + TF."""
         try:
             timestamp = msg.header.stamp
             lpsi      = msg.position[msg.name.index('leftwheel')]
@@ -225,12 +209,11 @@ class OdometryNode(Node):
             self.first_wheelmsg = False
             return
 
-        # Wheel deltas -> body deltas (encoder-only fallback).
         dlpsi = lpsi - self.lpsi_prev
         drpsi = rpsi - self.rpsi_prev
         dp, dtheta_enc = self.wheel_deltas_to_body(dlpsi, drpsi)
 
-        # Pick heading source. 5(a) zeroes dtheta when stationary + gyro on.
+        # Heading: zero dtheta when stationary + gyro gating on (5a).
         if ODOMETRY_CONFIG.use_gyro_for_heading:
             dphi = phi - self.phi_prev
             if ODOMETRY_CONFIG.zero_motion_gyro_gating and self.stationary:
@@ -242,23 +225,18 @@ class OdometryNode(Node):
 
         self.integrate_pose(dp, dtheta)
 
-        # Body vel from instantaneous wheel vel.
         vxact, _ = self.fwd_kin(lpsi_dot, rpsi_dot)
-        
-        # trust gyro for both angular position (phi) and angular vel (phi_dot)
-        wzact = phi_dot
+        wzact = phi_dot   # trust gyro for angular vel
 
-        # Publish /odom + TF (reuse incoming stamp).
+        # Reuse incoming stamp -- TF2 interpolation downstream depends on it.
         self.publish_odom(timestamp, vxact, wzact)
         self.broadcast_tf(timestamp)
 
-        # Stash prev for next delta.
         self.lpsi_prev = lpsi
         self.rpsi_prev = rpsi
         self.phi_prev  = phi
-        
+
 def main(args: list[str] | None = None) -> None:
-    """Init ROS, spin OdometryNode, clean up."""
     rclpy.init(args=args)
     node = OdometryNode('odometry')
     try:

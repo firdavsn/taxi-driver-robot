@@ -22,7 +22,7 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
     ] + otherfiles,
-    package_data={package_name: ['dashboard/templates/*.html']},
+    package_data={package_name: ['dashboard/static/**/*']},
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='robot',
@@ -32,6 +32,8 @@ setup(
     extras_require={
         'test': [
             'pytest',
+            'pytest-asyncio',
+            'websockets',
         ],
     },
     entry_points={
@@ -48,10 +50,10 @@ setup(
             'brain        = project.nodes.brain:main',
 
             # other
-            'encoder      = project.nodes.encoder:main',
-            'driver = project.nodes.driver:main',
-            'dashboard = project.dashboard.server:main',
-            'vel_vs_pwm   = project.scripts.vel_vs_pwm:main',
+            'encoder       = project.lowlevel.encoder:main',
+            'driver        = project.lowlevel.driver:main',
+            'dashboard     = project.dashboard.server:main',
+            'vel_vs_pwm    = project.scripts.vel_vs_pwm:main',
             'plotwheeldata = project.scripts.plotwheeldata:main',
         ],
     },

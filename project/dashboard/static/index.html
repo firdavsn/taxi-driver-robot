@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>me169 dashboard</title>
+  <link rel="stylesheet" href="/static/css/dashboard.css">
+</head>
+<body>
+  <header id="topbar">
+    <span class="title">me169 dashboard</span>
+    <span id="conn-status"><span class="dot unknown"></span> connecting…</span>
+    <span id="nodes-summary">nodes —/—</span>
+    <span id="clock">--:--:--</span>
+    <button id="reset-layout">Reset layout</button>
+  </header>
+  <div id="ros-graph-banner" hidden>
+    ⚠ No ROS graph visible — check <code>ROS_DOMAIN_ID</code> and
+    <code>ROS_LOCALHOST_ONLY=0</code>.
+  </div>
+  <main>
+    <section id="hero" class="stratum"></section>
+    <section id="library" class="stratum collapsed-list"></section>
+    <section id="inspectors" class="stratum">
+      <div id="all-topics-host"></div>
+      <div id="tf-tree-host"><h3>TF tree</h3><pre id="tf-tree">(v2)</pre></div>
+      <div id="health-host"><h3>Node health</h3><div id="health-table"></div></div>
+      <div id="events-host"><h3>Event log</h3><div id="events-log"></div></div>
+    </section>
+  </main>
+  <script type="module" src="/static/js/main.js"></script>
+</body>
+</html>
