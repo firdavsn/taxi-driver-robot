@@ -1,4 +1,5 @@
 """msg_to_dict.py: ROS msg -> JSON-safe dict; truncates long arrays."""
+import math
 from typing import Any
 
 
@@ -32,9 +33,16 @@ def _resolve_field_names(obj: Any) -> list[str] | None:
 
 
 def msg_to_dict(obj: Any, max_array_len: int = _DEFAULT_TRUNC) -> Any:
-    """ROS msg / dict / list / scalar -> JSON-safe value. Never raises."""
-    if obj is None or isinstance(obj, (bool, int, float, str)):
+    """ROS msg / dict / list / scalar -> JSON-safe value. Never raises.
+
+    Non-finite floats (NaN, +/-Inf) -> None: Starlette's JSONResponse uses
+    allow_nan=False, so an uninitialized covariance / sensor hiccup would
+    otherwise 500 every /api/* endpoint that touches the message.
+    """
+    if obj is None or isinstance(obj, (bool, int, str)):
         return obj
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
     if isinstance(obj, bytes):
         return repr(obj)
     # numpy fast path
