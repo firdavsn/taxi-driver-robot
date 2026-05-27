@@ -41,7 +41,13 @@ export default class PlannerPanel extends PanelBase {
     stats.textContent = pathLen != null ? `path: ${pathLen.toFixed(2)} m` : 'no path';
     this.body.appendChild(stats);
 
-    this._renderMpcDiag();
+    // MPC diag is meaningless when the autodrive node isn't configured to
+    // use trajopt at all -- plan.py still publishes /trajopt/diag (with
+    // skip-count metadata) but the user shouldn't see MPC chrome on a
+    // cos_scale or rotate_then_drive run.
+    if (window.__dashCfg?.autodrive_driving_strategy === 'trajopt') {
+      this._renderMpcDiag();
+    }
 
     const {ctx, w, h} = createCanvas(this.body, {width: 180, height: 140});
     this._drawMap(ctx, w, h);
@@ -98,7 +104,7 @@ export default class PlannerPanel extends PanelBase {
     if (slack > 0.5) {
       const slackEl = document.createElement('div');
       slackEl.style.cssText = 'margin-top:4px; color:#d29922; font-size:0.85em;';
-      slackEl.textContent = '⚠ obstacle-slack engaged — path hugging walls within dsafe';
+      slackEl.textContent = 'obstacle-slack engaged — path hugging walls within dsafe';
       box.appendChild(slackEl);
     }
 

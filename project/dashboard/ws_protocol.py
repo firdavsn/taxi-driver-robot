@@ -7,7 +7,7 @@ import time
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
-from project.config import DASHBOARD_CONFIG
+from project.config import AUTODRIVE_CONFIG, DASHBOARD_CONFIG
 from project.dashboard.client_queue import ClientQueue
 
 
@@ -61,8 +61,14 @@ def attach(app: FastAPI, node, always_on: set[str]) -> None:
 
     @app.get('/api/config')
     def _config():
-        """DashboardNodeConfig as JSON. Browser fetches at boot, filters panels."""
-        return dataclasses.asdict(DASHBOARD_CONFIG)
+        """DashboardNodeConfig (+ a few cross-cut fields) as JSON. Browser
+        fetches at boot to filter panels and gate strategy-specific UI."""
+        out = dataclasses.asdict(DASHBOARD_CONFIG)
+        # Cross-cut: the brain panel and planner panel need to know what the
+        # autodrive node was configured with so they can gate MPC/fallback UI.
+        out['autodrive_driving_strategy']  = AUTODRIVE_CONFIG.driving_strategy
+        out['autodrive_fallback_strategy'] = AUTODRIVE_CONFIG.fallback_strategy
+        return out
 
     @app.get('/api/topics')
     def _topics():

@@ -321,9 +321,12 @@ class BrainNode(Node):
             self.adj[na].append((nb, w))
             self.adj[nb].append((na, w))
             added += 1
-        # Any cached plan is now invalid (graph changed).
+        # Force a replan on the next IDLE tick (graph topology may have
+        # shifted enough that the cached plan is no longer optimal). Leave
+        # self.plan_seq populated so the dashboard's current-target line
+        # stays stable through PRM republishes mid-leg -- the next IDLE
+        # tick will overwrite plan_seq with the fresh plan.
         self.plan_key = None
-        self.plan_seq = None
         self._log_throttled(
             f'PRM graph: {len(self.adj)} nodes, {added} edges')
 

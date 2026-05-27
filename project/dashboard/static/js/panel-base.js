@@ -23,6 +23,10 @@ export class PanelBase {
     // Init state BEFORE _build so the initial renderSummary call has a Map.
     this._visible = true;
     this._lastByTopic = new Map();
+    // Persistent set of <details>-paths open in the raw inspector. Survives
+    // re-renders so a user-expanded tree node doesn't snap shut every topic
+    // tick. Mutated by raw-inspector.js via the openPaths argument.
+    this._rawOpenPaths = new Set();
     this._build();
     window.addEventListener('topic-update', e => this._onTopicUpdate(e.detail));
     // Defer initial paint so subclass constructors finish setting their own
@@ -66,7 +70,9 @@ export class PanelBase {
   toggle() {
     this.cfg.expanded = !this.cfg.expanded;
     this.root.classList.toggle('collapsed', !this.cfg.expanded);
+    // Re-render in the correct mode after the visual switch.
     if (this.cfg.expanded) this.renderExpanded();
+    else this.renderSummary();
     this.hooks.onExpand?.(this);
   }
 
@@ -77,17 +83,32 @@ export class PanelBase {
     if (!primary) return;
     const entry = this._lastByTopic.get(primary);
     this.body.innerHTML = '';
-    if (entry?.last_msg) this.body.appendChild(renderRaw(entry.last_msg, primary));
+    if (entry?.last_msg) {
+      this.body.appendChild(renderRaw(entry.last_msg, primary,
+                                      {openPaths: this._rawOpenPaths}));
+    }
   }
 
   _onTopicUpdate({topic, entry}) {
     if (!this.constructor.topics.some(t => t.name === topic)) return;
     this._lastByTopic.set(topic, entry);
     this._updateHeader(entry);
-    if (this.cfg.expanded && this._visible) this.renderSummary();
+    // When expanded, refresh the expanded view (NOT renderSummary -- that
+    // would clobber whatever the panel chose to show in expanded mode,
+    // including the raw inspector's open <details> state).
+    if (this._visible) {
+      if (this.cfg.expanded) this.renderExpanded();
+      else this.renderSummary();
+    }
   }
 
-  setVisible(v) { this._visible = !!v; if (v && this.cfg.expanded) this.renderSummary(); }
+  setVisible(v) {
+    this._visible = !!v;
+    if (v) {
+      if (this.cfg.expanded) this.renderExpanded();
+      else this.renderSummary();
+    }
+  }
 
   _updateHeader(entry) {
     this.dot.className = `dot ${colorAge(entry.age_s)}`;

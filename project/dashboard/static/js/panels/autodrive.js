@@ -36,7 +36,11 @@ export default class AutodrivePanel extends PanelBase {
     const stratEl = document.createElement('div');
     stratEl.style.cssText = 'margin-top:4px; font-size:0.85em;';
     if (strategy) {
-      const isFallback = strategy !== 'trajopt';
+      // "(fallback)" only makes sense when the autodrive node was *configured*
+      // for trajopt and is currently running something else -- otherwise the
+      // configured strategy IS the primary, not a fallback.
+      const configured = window.__dashCfg?.autodrive_driving_strategy;
+      const isFallback = configured === 'trajopt' && strategy !== 'trajopt';
       const stratColor = strategy === 'trajopt' ? '#3fb950'
                        : strategy === 'always_drive_cos_scale' ? '#d29922'
                        : strategy === 'rotate_then_drive' ? '#a371f7'
