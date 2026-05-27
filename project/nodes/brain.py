@@ -3,8 +3,9 @@
 
 Computes an optimal pickup/dropoff sequence (DFS over the planner's PRM
 graph) and hands the next waypoint as a single goal pose to the planner.
-Waits for /autodrive_status DONE/GAVE_UP before sending another goal, so
-the planner finishes one waypoint before getting the next one.
+Advances to the next leg the moment a /picked_up ArUco detection arrives
+(scan-gated). No /autodrive_status coupling: if the planner can't reach
+a waypoint, the bot will sit until manually re-posed.
 
 Stays idle until the user has set an initial pose in RViz (i.e. until a
 /initialpose message arrives), so we don't fire off goals from a default
@@ -17,7 +18,7 @@ import rclpy
 from rclpy.node import Node
 
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped
-from std_msgs.msg import Int32MultiArray, Int64
+from std_msgs.msg import Int64
 from visualization_msgs.msg import MarkerArray
 
 from game_msgs.msg import GameState, TaxiState
@@ -25,14 +26,10 @@ from game_msgs.msg import GameState, TaxiState
 from project.config import BRAIN_CONFIG
 from project.nodes.util import GREEN, MarkersCreator, ORANGE, RED
 
-# /autodrive_status state enum (mirrors autodrive.py:66).
-S_IDLE, S_DRIVING, S_BLOCKED, S_DONE, S_GAVE_UP = 0, 1, 2, 3, 4
-
 # Leg lifecycle. IDLE: tick() may publish the next leg.
-# DRIVING: goal out, waiting for autodrive DONE/GAVE_UP.
-# AWAITING_PICKUP: pickup leg arrived; parked until /picked_up fires.
-# Dropoff legs go DRIVING -> IDLE directly (no detection needed).
-LEG_IDLE, LEG_DRIVING, LEG_AWAITING_PICKUP = 'idle', 'driving', 'awaiting_pickup'
+# DRIVING: goal out, planner navigating. Advance happens the moment a
+# /picked_up message arrives strictly after the goal was sent.
+LEG_IDLE, LEG_DRIVING = 'idle', 'driving'
 
 # Ride viz: small sphere at the point, label nudged to the side so the dot
 # and the text don't overlap in a top-down RViz view. Colors come from the
@@ -64,11 +61,11 @@ class BrainNode(Node):
         # Last snapped node sent as a goal. Used to suppress redundant
         # republishing when the plan didn't advance.
         self.last_goal_pt: tuple[float, float] | None = None
-        # Pickup-gating timestamps. We only count detections received
-        # strictly after arrival, so a marker seen in passing during the
-        # drive doesn't trigger a premature advance.
+        # Scan-gating timestamps. We only count detections received
+        # strictly after the current leg's goal was sent, so stale
+        # detections from a previous leg don't trigger a false advance.
         self.last_pickup_seen_ns: int = 0
-        self.arrived_ns: int = 0
+        self.goal_sent_ns: int = 0
 
         # --- plan cache ---
         # plan_seq is a list of (kind, ride_label_idx, node) tuples where
@@ -88,7 +85,7 @@ class BrainNode(Node):
         self.plan_key: tuple | None = None
         # Cursor = index of the *next* action in plan_seq to execute.
         # Starts at 1 (skip the synthetic 'start' entry); advances on
-        # autodrive DONE/GAVE_UP.
+        # each /picked_up detection while LEG_DRIVING.
         self.plan_cursor: int = 1
         # Display-only map: solver passenger-index -> 'P{j}' style label
         # (where j is the index into the user-visible ride lists). Built
@@ -101,8 +98,6 @@ class BrainNode(Node):
         self.create_subscription(PoseStamped, 'pose_estimate', self.cb_pose, 10)
         self.create_subscription(
             MarkerArray, '/prm_samples_markers', self.cb_prm, 10)
-        self.create_subscription(
-            Int32MultiArray, 'autodrive_status', self.cb_status, 10)
         self.create_subscription(
             PoseWithCovarianceStamped, 'initialpose', self.cb_initialpose, 10)
         self.create_subscription(Int64, '/picked_up', self.cb_pickup, 10)
@@ -157,45 +152,16 @@ class BrainNode(Node):
         if not self.initialpose_received:
             self.get_logger().info('initialpose received; brain active')
         self.initialpose_received = True
-        # Cancel any in-flight leg (including a pickup-wait) so a fresh
-        # calibration starts clean.
+        # Cancel any in-flight leg so a fresh calibration starts clean.
         self.leg_state = LEG_IDLE
 
     def cb_pickup(self, msg: Int64) -> None:
-        # Any ArUco detection counts. The position gate (we only consult
-        # this timestamp while parked at a pickup waypoint) is enough --
-        # pickup spots are spatially separated.
         self.last_pickup_seen_ns = self.get_clock().now().nanoseconds
-        will_release = (self.leg_state == LEG_AWAITING_PICKUP
-                        and self.last_pickup_seen_ns > self.arrived_ns)
+        will_release = (self.leg_state == LEG_DRIVING
+                        and self.last_pickup_seen_ns > self.goal_sent_ns)
         self.get_logger().info(
             f'/picked_up id={msg.data} (leg_state={self.leg_state}, '
             f'will_release={will_release})')
-
-    def cb_status(self, msg: Int32MultiArray) -> None:
-        if not msg.data:
-            return
-        state = int(msg.data[0])
-        if self.leg_state != LEG_DRIVING:
-            return
-        if state not in (S_DONE, S_GAVE_UP):
-            return
-
-        kind = (self.plan_seq[self.plan_cursor][0]
-                if self.plan_seq is not None
-                and self.plan_cursor < len(self.plan_seq) else None)
-
-        if kind == 'pickup' and state == S_DONE:
-            # Park; wait for the detector before advancing the cursor.
-            self.leg_state = LEG_AWAITING_PICKUP
-            self.arrived_ns = self.get_clock().now().nanoseconds
-            self.get_logger().info(
-                f'arrived at pickup (cursor={self.plan_cursor}); '
-                f'waiting for /picked_up')
-            return
-
-        # Dropoff DONE, or GAVE_UP on anything: advance immediately.
-        self._finish_leg(reason=f'state={state}')
 
     def _finish_leg(self, reason: str = '') -> None:
         """Reset per-leg state and advance the plan cursor by one."""
@@ -223,18 +189,18 @@ class BrainNode(Node):
         if not self.adj:
             self._log_throttled('no PRM yet; cannot plan, waiting')
             return
-        if self.leg_state == LEG_AWAITING_PICKUP:
-            # Release only on a detection received strictly after arrival.
-            if self.last_pickup_seen_ns > self.arrived_ns:
-                self._finish_leg(reason='passenger detected')
+        if self.leg_state == LEG_DRIVING:
+            # Scan-gated advance. Detection must have arrived strictly
+            # after the goal was sent so a marker seen during the
+            # previous leg doesn't count.
+            if self.last_pickup_seen_ns > self.goal_sent_ns:
+                self._finish_leg(reason='scanned')
             else:
                 waited_s = (self.get_clock().now().nanoseconds
-                            - self.arrived_ns) / 1e9
+                            - self.goal_sent_ns) / 1e9
                 self._log_throttled(
-                    f'parked at pickup (cursor={self.plan_cursor}); '
+                    f'driving leg (cursor={self.plan_cursor}); '
                     f'waiting for /picked_up ({waited_s:.1f}s elapsed)')
-            return    # parked: skip replan + goal-publish below
-        if self.leg_state != LEG_IDLE:
             return
 
         # Build the would-be inputs and only replan if they changed.
@@ -255,8 +221,9 @@ class BrainNode(Node):
             lx, ly = self.last_goal_pt
             tol = BRAIN_CONFIG.goal_dedup_tol_m
             if abs(node[0] - lx) < tol and abs(node[1] - ly) < tol:
-                # Same node we already commanded -- mark in-flight and
-                # wait for the planner to finish; don't spam republishes.
+                # Same node we already commanded -- arm scan-gating from
+                # now and wait; don't spam republishes.
+                self.goal_sent_ns = self.get_clock().now().nanoseconds
                 self.leg_state = LEG_DRIVING
                 return
 
@@ -274,6 +241,7 @@ class BrainNode(Node):
         self.publish_goal(send_pt, theta)
         self.publish_marker(send_pt)
         self.last_goal_pt = node
+        self.goal_sent_ns = self.get_clock().now().nanoseconds
         self.leg_state = LEG_DRIVING
         label = self.plan_labels.get(idx, f'#{idx}')
         self.get_logger().info(
