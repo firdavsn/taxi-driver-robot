@@ -11,7 +11,7 @@ export default class AutodrivePanel extends PanelBase {
   static topics = [
     {name: '/cmd_vel'}, {name: '/odom'}, {name: '/scan'},
     {name: '/autodrive/corridor_marker'}, {name: '/autodrive/goal_marker'},
-    {name: '/autodrive_status'},
+    {name: '/autodrive_status'}, {name: '/autodrive/strategy'},
   ];
   static defaultPlacement = 'hero';
 
@@ -31,6 +31,21 @@ export default class AutodrivePanel extends PanelBase {
     id.style.cssText = 'margin-left:8px; color:#888; font-size:0.85em;';
     id.textContent = pathId != null ? `path_id=${pathId}` : '';
     this.body.appendChild(id);
+
+    const strategy = this._lastByTopic.get('/autodrive/strategy')?.last_msg?.data;
+    const stratEl = document.createElement('div');
+    stratEl.style.cssText = 'margin-top:4px; font-size:0.85em;';
+    if (strategy) {
+      const isFallback = strategy !== 'trajopt';
+      const stratColor = strategy === 'trajopt' ? '#3fb950'
+                       : strategy === 'always_drive_cos_scale' ? '#d29922'
+                       : strategy === 'rotate_then_drive' ? '#a371f7'
+                       : '#888';
+      stratEl.innerHTML = `<span style="color:#888;">strategy:</span> <span style="color:${stratColor}; font-weight:bold;">${strategy}</span>${isFallback ? ' <span style="color:#888;">(fallback)</span>' : ''}`;
+    } else {
+      stratEl.innerHTML = '<span style="color:#666;">strategy: —</span>';
+    }
+    this.body.appendChild(stratEl);
 
     const twist = this._lastByTopic.get('/cmd_vel')?.last_msg;
     const vx = twist?.linear?.x ?? 0;

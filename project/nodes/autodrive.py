@@ -30,7 +30,7 @@ from rclpy.qos                  import QoSProfile, DurabilityPolicy
 from geometry_msgs.msg          import Twist, PoseStamped, PoseArray
 from nav_msgs.msg               import Odometry, Path
 from sensor_msgs.msg            import LaserScan
-from std_msgs.msg               import Bool, Float64MultiArray, Int32MultiArray
+from std_msgs.msg               import Bool, Float64MultiArray, Int32MultiArray, String
 from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
@@ -69,6 +69,8 @@ class AutoDriveNode(Node):
         self.pub_goal_marker = self.create_publisher(Marker, 'autodrive/goal_marker', 1)
         self.pub_status  = self.create_publisher(
             Int32MultiArray, 'autodrive_status', 10)
+        self.pub_strategy = self.create_publisher(
+            String, 'autodrive/strategy', 10)
 
         self.subodom = self.create_subscription(
             Odometry, 'odom', self.cb_odom, 10,
@@ -251,9 +253,10 @@ class AutoDriveNode(Node):
     # ---- Publishers ----------------------------------------------------
 
     def _publish_status(self) -> None:
-        """/autodrive_status = [state_code, path_id]."""
+        """/autodrive_status = [state_code, path_id]; /autodrive/strategy = active strategy str."""
         self.pub_status.publish(Int32MultiArray(
             data=[int(self.ctrl.status_code()), int(self.ctrl.path_id)]))
+        self.pub_strategy.publish(String(data=self.ctrl.active_strategy))
 
     def _publish_goal_marker(self) -> None:
         """Goal as green ARROW in odom frame."""
