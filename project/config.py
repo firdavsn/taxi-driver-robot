@@ -389,14 +389,14 @@ class DashboardNodeConfig:
     # Per-node panels (rendered in hero or library row).
     show_node_planner:      bool = True
     show_node_autodrive:    bool = True
-    show_node_localize:     bool = True
+    show_node_localize:     bool = False
     show_node_brain:        bool = True
-    show_node_odometry:     bool = True
-    show_node_gyro:         bool = True
-    show_node_wheelcontrol: bool = True
+    show_node_odometry:     bool = False
+    show_node_gyro:         bool = False
+    show_node_wheelcontrol: bool = False
     show_node_detect:       bool = True
     # AllTopicsInspector (the raw-topics browser at the bottom of the page).
-    show_topics:            bool = True
+    show_topics:            bool = False
     # Map projection rotation [deg], CCW. 180 = flip so RViz "up" is panel "up".
     # Applied in planner.js + brain.js _project() helpers.
     map_rotation_deg:       int  = 180
