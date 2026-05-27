@@ -102,6 +102,9 @@ class DriveController:
         self.qp_infeasible: bool = False
         # Min-dwell deadline -- prevents churn when trajopt oscillates.
         self._fallback_until: float | None = None
+        # Terminal-approach latch: sticky once within terminal_approach_dist_m
+        # of the final goal (path empty). 
+        self._in_terminal_approach: bool = False
         self._traj_last_t: float | None = None
         self._traj_timeout_warned: bool = False
         self._prestart_since: float | None = None
@@ -123,6 +126,8 @@ class DriveController:
         self.blocked_since: float | None = None
         self.path_blocked: bool = False
         self.gave_up_no_progress: bool = False
+        # Rising-edge gate-fire flag for diag log (collision postmortem).
+        self._gate_blocked_prev: bool = False
 
         # Bumps on set_path/giveup; planner gates BLOCKED-trigger on match.
         self.path_id: int = 0
@@ -177,6 +182,7 @@ class DriveController:
         if self.phase in (DONE, GAVE_UP):
             self._set_phase(IDLE)
         self._exit_fallback("new path", force=True)
+        self._in_terminal_approach = False
         self.log.info(f"Received path with {len(self.path)} waypoint(s) "
                       f"(path_id={self.path_id})")
         self._pop_path()
@@ -192,6 +198,7 @@ class DriveController:
         self.goal = None
         self._goal_seq += 1
         self.gave_up_no_progress = False
+        self._in_terminal_approach = False
         self._set_phase(GAVE_UP)
 
     def set_goal(self, goal_odom: PlanarTransform) -> None:
@@ -203,6 +210,7 @@ class DriveController:
         self.gave_up_no_progress = False
         self.path.clear()
         self._exit_fallback("new goal_pose", force=True)
+        self._in_terminal_approach = False
         self.log.info(f"New goal: x={goal_odom.x():.3f}, y={goal_odom.y():.3f}, "
                       f"theta={goal_odom.theta():.3f}")
 
@@ -268,6 +276,7 @@ class DriveController:
             vx *= self._rev_scale
 
         # Dir-aware gate. Spin always allowed; cos_scale can cmd vx<0.
+        vx_pre_gate = vx
         gate_blocked = False
         if vx > 0.0 and not self.fwd_clear:
             vx = 0.0
@@ -275,6 +284,22 @@ class DriveController:
         elif vx < 0.0 and not self.rev_clear:
             vx = 0.0
             gate_blocked = True
+
+        # Collision-postmortem diag: rising-edge log of gate fires. One line
+        # per fire event (not per tick). If bot still collides despite gate,
+        # check scan_age (stale -> raise pub rate / TF lag), Fy (repulsion
+        # fighting), and scale (proximity ramp value at fire time).
+        if gate_blocked and not self._gate_blocked_prev:
+            with self._F_rep_lock:
+                _, Fy_diag = self._F_rep
+            scan_age = (now_s - self._F_rep_t
+                        if self._F_rep_t is not None else float('nan'))
+            scale = self._fwd_scale if vx_pre_gate > 0.0 else self._rev_scale
+            self.log.warn(
+                f"[gate-fire] vx_des={self.vx_des:+.2f} vx_pre_gate={vx_pre_gate:+.2f} "
+                f"scale={scale:.2f} Fy={Fy_diag:+.2f} scan_age={scan_age:.3f}s "
+                f"fwd={int(self.fwd_clear)} rev={int(self.rev_clear)}")
+        self._gate_blocked_prev = gate_blocked
 
         # Latch S_BLOCKED iff gate suppresses vx_des > stuck_debounce_s.
         if gate_blocked and abs(self.vx_des) > 0.0:
@@ -531,17 +556,39 @@ class DriveController:
         if self.phase in (DONE, GAVE_UP):
             return (0.0, 0.0)
 
-        if self.cfg.driving_strategy == 'trajopt' and not self.qp_infeasible:
+        # Terminal-approach latch: trajopt has no ALIGN/DONE branch -- when
+        # close to the final goal it spirals on horizon-end tracking residual.
+        # Latch once within threshold AND on the final waypt (path empty);
+        # routes the rest of the approach through fallback's arrival branch.
+        ta_dist = self.cfg.terminal_approach_dist_m
+        if (self.cfg.driving_strategy == 'trajopt'
+                and not self.qp_infeasible
+                and not self._in_terminal_approach
+                and ta_dist > 0.0
+                and self.goal is not None
+                and not self.path
+                and hypot(self.goal.x() - self.x,
+                          self.goal.y() - self.y) < ta_dist):
+            self._in_terminal_approach = True
+            self.log.info(
+                f"[terminal] within {ta_dist:.2f}m of final goal; "
+                f"handing off to {self.cfg.fallback_strategy}")
+
+        if (self.cfg.driving_strategy == 'trajopt'
+                and not self.qp_infeasible
+                and not self._in_terminal_approach):
             return self._compute_cmd_trajopt(now_s)
 
         if self.goal is None:
             self._set_phase(IDLE)
             return (0.0, 0.0)
 
-        # On QP infeasibility, swap in the configured fallback strategy.
+        # Swap in fallback_strategy when trajopt is QP-infeasible OR latched
+        # into terminal approach.
         active_strategy = (
             self.cfg.fallback_strategy
-            if (self.cfg.driving_strategy == 'trajopt' and self.qp_infeasible)
+            if (self.cfg.driving_strategy == 'trajopt'
+                and (self.qp_infeasible or self._in_terminal_approach))
             else self.cfg.driving_strategy)
 
         dx = self.goal.x() - self.x

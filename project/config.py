@@ -260,6 +260,8 @@ class AutoDriveNodeConfig:
     theta_done:         float = 0.05    # ALIGN  -> DONE  [rad]
     d_close_m:          float = 0.05    # final-goal arrival
     d_close_waypoint_m: float = 0.15    # = MPC d_accept_m; mismatch -> stale-waypt snap
+    # Terminal approach: hand last N m to fallback_strategy
+    terminal_approach_dist_m: float = 0.30
     # Subsystems
     corridor:         AutoDriveCorridorConfig = field(default_factory=AutoDriveCorridorConfig)
     trajopt_consumer: TrajoptConsumerConfig   = field(default_factory=TrajoptConsumerConfig)
