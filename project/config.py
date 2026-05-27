@@ -379,8 +379,8 @@ class DetectorNodeConfig:
     assoc_dist_m:             float = 0.15    # fresh<->track max match dist
                                               # = per-scan motion budget
                                               # @10Hz: 1.5 m/s, @5.5Hz: 0.83 m/s
-    min_count:                int   = 4       # track needs N matches to publish
-    max_gap_s:                float = 0.4     # max gap btwn matches AND max
+    min_count:                int   = 3       # track needs N matches to publish
+    max_gap_s:                float = 0.8     # max gap btwn matches AND max
                                               # staleness for emission
     track_history_window_s:   float = 1.5     # cap per-track history age
     track_drop_timeout_s:     float = 1.0     # drop track after this much silence
