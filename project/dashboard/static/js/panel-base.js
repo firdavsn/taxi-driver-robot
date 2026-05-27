@@ -20,10 +20,14 @@ export class PanelBase {
     this.root = document.createElement('div');
     this.root.className = 'panel';
     this.root.dataset.panelId = this.constructor.id;
-    this._build();
+    // Init state BEFORE _build so the initial renderSummary call has a Map.
     this._visible = true;
     this._lastByTopic = new Map();
+    this._build();
     window.addEventListener('topic-update', e => this._onTopicUpdate(e.detail));
+    // Defer initial paint so subclass constructors finish setting their own
+    // state (e.g. odometry._trail, gyro._history) BEFORE renderSummary runs.
+    setTimeout(() => { try { this.renderSummary(); } catch (e) { console.error(`panel ${this.constructor.id}:`, e); } }, 0);
   }
 
   _build() {
@@ -52,8 +56,11 @@ export class PanelBase {
     this.root.querySelector('.expand').onclick = e => { e.stopPropagation(); this.toggle(); };
     this.root.querySelector('.up').onclick   = e => { e.stopPropagation(); this.hooks.onReorder(this, -1); };
     this.root.querySelector('.down').onclick = e => { e.stopPropagation(); this.hooks.onReorder(this, +1); };
-
-    this.renderSummary();
+    // Header itself is a click target — buttons above stopPropagation, so this
+    // only fires when clicking the empty header area (name/dot/rate).
+    this.root.querySelector('.panel-header').onclick = () => this.toggle();
+    this.root.querySelector('.panel-header').style.cursor = 'pointer';
+    // NB: initial renderSummary is deferred from constructor (see above).
   }
 
   toggle() {

@@ -6,7 +6,7 @@ SubscriberManager, HealthMonitor. MTE + ReentrantCallbackGroup so the bridge
 queue drain timer can coexist w/ topic callbacks.
 
 Node:        /dashboard
-HTTP:        :8080 (configurable via DASHBOARD_PORT env)
+HTTP:        :9876 (configurable via DASHBOARD_PORT env)
 """
 import asyncio
 import os
@@ -34,7 +34,7 @@ from project.dashboard.health_monitor import HealthMonitor
 from project.dashboard.subscriber_manager import SubscriberManager
 
 
-PORT = int(os.environ.get('DASHBOARD_PORT', '8080'))
+PORT = int(os.environ.get('DASHBOARD_PORT', '9876'))
 STATIC_DIR = Path(__file__).parent / 'static'
 
 ALWAYS_ON_TOPICS = [

@@ -27,9 +27,18 @@ export class AllTopicsInspector {
 
   async _refresh() {
     try {
-      const r = await fetch('/api/topics'); this._lastTopics = await r.json();
-      this.host.querySelector('#all-topics-count').textContent = `(${Object.keys(this._lastTopics).length})`;
-      this._renderList();
+      const r = await fetch('/api/topics');
+      const next = await r.json();
+      const prevKeys = new Set(Object.keys(this._lastTopics));
+      const nextKeys = new Set(Object.keys(next));
+      this._lastTopics = next;
+      this.host.querySelector('#all-topics-count').textContent = `(${nextKeys.size})`;
+      // Only rebuild the list if the topic-name SET changed. Otherwise
+      // header/rate updates flow via the topic-update listener (_renderRow),
+      // and expanded rows stay expanded.
+      const sameTopics = prevKeys.size === nextKeys.size
+        && [...prevKeys].every(k => nextKeys.has(k));
+      if (!sameTopics) this._renderList();
     } catch (_) {}
   }
 
@@ -48,9 +57,16 @@ export class AllTopicsInspector {
       for (const [topic, entry] of grouped[seg]) {
         const row = document.createElement('div');
         row.dataset.topic = topic; row.className = 'panel library-row';
-        row.innerHTML = `<div class="panel-header"><span class="dot ${_color(entry.age_s)}"></span><span class="name">${topic}</span><span class="rate">${(entry.rate_hz||0).toFixed(1)} Hz</span><button class="expand">▾</button></div><div class="panel-body" style="display:none;"></div>`;
-        row.querySelector('.expand').onclick = () => this._toggle(topic, row);
+        row.innerHTML = `<div class="panel-header" style="cursor:pointer;"><span class="dot ${_color(entry.age_s)}"></span><span class="name">${topic}</span><span class="rate">${(entry.rate_hz||0).toFixed(1)} Hz</span><button class="expand">▾</button></div><div class="panel-body" style="display:none;"></div>`;
+        row.querySelector('.expand').onclick = e => { e.stopPropagation(); this._toggle(topic, row); };
+        row.querySelector('.panel-header').onclick = () => this._toggle(topic, row);
         list.appendChild(row);
+        // Restore "open" state across re-renders (filter change, new topic).
+        if (this._opened.has(topic)) {
+          const body = row.querySelector('.panel-body');
+          body.style.display = 'block';
+          if (entry?.last_msg) body.appendChild(renderRaw(entry.last_msg, topic));
+        }
       }
     }
   }

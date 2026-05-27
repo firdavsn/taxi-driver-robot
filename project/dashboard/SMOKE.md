@@ -6,12 +6,16 @@ On Pi:
 cd ~/Documents/me169
 colcon build --packages-select project
 source install/setup.bash
-ros2 launch project drivesystem.launch.py launch_dashboard:=true
+ros2 launch project drivesystem.launch.py
 ```
 
 On laptop (must have ROS_DOMAIN_ID matching Pi, ROS_LOCALHOST_ONLY=0):
 ```
-open http://<pi>.local:8080
+cd ~/Documents/me169
+colcon build --packages-select project
+source install/setup.bash
+ros2 launch project offload.launch.py
+open http://localhost:9876
 ```
 
 ## Smoke checks
