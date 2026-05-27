@@ -29,12 +29,13 @@ def _sat(v: float, lim: float) -> float:
 
 
 def _path_arc_states(x_init: np.ndarray, waypoints: list, N: int, dt: float,
-                     v_max: float) -> np.ndarray:
+                     v_max: float, wz_max: float) -> np.ndarray:
     """Arc-length sample (x_init -> waypts) polyline at v_max*dt/step.
 
-    Returns (N+1, 3) x_nom seed for SQP lin. Theta = bearing along segment.
-    Beats _dummy_rollout: planner waypts sit inside EDT corridor so seed
-    satisfies (8c) by construction (P-ctrl rollout can cut corners).
+    Returns (N+1, 3) x_nom seed for SQP lin. Theta slews from x_init[2] toward
+    segment bearing at wz_max*dt per step; snapping caused a heading
+    discontinuity at k=1 -> SQP linearizes about a teleporting reference ->
+    bang-bang u_opt in tight passages.
     """
     pts = np.empty((len(waypoints) + 1, 2), dtype=float)
     pts[0] = (x_init[0], x_init[1])
@@ -44,10 +45,12 @@ def _path_arc_states(x_init: np.ndarray, waypoints: list, N: int, dt: float,
     cum = np.concatenate(([0.0], np.cumsum(seg)))
     total = float(cum[-1])
     step = v_max * dt
+    dth_max = wz_max * dt
 
     x_nom = np.zeros((N + 1, 3))
     x_nom[0] = x_init
-    last_th = float(x_init[2])
+    ref_th = float(x_init[2])
+    seg_th = ref_th
     for k in range(1, N + 1):
         s = min(k * step, total)
         i = max(0, min(int(np.searchsorted(cum, s)) - 1, len(seg) - 1))
@@ -56,8 +59,10 @@ def _path_arc_states(x_init: np.ndarray, waypoints: list, N: int, dt: float,
         py = pts[i, 1] + alpha * (pts[i + 1, 1] - pts[i, 1])
         dx, dy = pts[i + 1, 0] - pts[i, 0], pts[i + 1, 1] - pts[i, 1]
         if dx * dx + dy * dy > 1e-12:
-            last_th = atan2(dy, dx)
-        x_nom[k] = (px, py, last_th)
+            seg_th = atan2(dy, dx)
+        # Slew toward seg bearing at wz_max*dt/step (matches _dummy_rollout).
+        ref_th += _sat(_wrap(seg_th - ref_th), dth_max)
+        x_nom[k] = (px, py, ref_th)
     return x_nom
 
 
@@ -169,6 +174,8 @@ class MpcController:
         # stall (v_cur drops below 5cm/s) from re-engaging rotate-in-place
         # mid-drive -> self-sustaining circle.
         self._moving_latched: bool = False
+        # Anchors wz rate-limit row across solves; reset on set_path.
+        self._w_prev: float = 0.0
         # set_path (cg_plan) vs solve (cg_mpc) race on waypts deque under MT
         # executor; OSQP time_limit bounds hold time.
         self._lock = threading.Lock()
@@ -183,11 +190,17 @@ class MpcController:
             self._reached_logged = False
             self._was_infeasible = False
             self._moving_latched = False
+            self._w_prev = 0.0
 
     def solve(self, x: float, y: float, theta: float, v_cur: float,
               w_cur: float, world: object | None) -> MpcSolution | None:
         """One SQP MPC solve. None when idle; MpcSolution else (.infeasible on QP fail)."""
         with self._lock:
+            # After a hard reset (set_path) _w_prev=0 but bot may still be
+            # rotating at w_cur. Use w_cur as the anchor on the first tick
+            # post-reset so the rate row reflects physical continuity.
+            if self._w_prev == 0.0 and abs(w_cur) > 1e-6:
+                self._w_prev = float(w_cur)
             return self._solve_locked(x, y, theta, v_cur, w_cur, world)
 
     def _solve_locked(self, x: float, y: float, theta: float, v_cur: float,
@@ -247,7 +260,7 @@ class MpcController:
             u_nom = np.concatenate([self.u_nom[1:], self.u_nom[-1:]], axis=0)
         else:
             x_nom = _path_arc_states(
-                x_init, wp_list, tcfg.horizon_n, tcfg.dt_s, v_max)
+                x_init, wp_list, tcfg.horizon_n, tcfg.dt_s, v_max, wz_max)
             u_nom = u_refs.copy()
 
         # 5. SQP solve.
@@ -259,7 +272,8 @@ class MpcController:
                 dsafe=tcfg.dsafe_m, v_max=v_max, wz_max=wz_max,
                 slack_weight=tcfg.obstacle_slack_weight,
                 slack_l1_weight=tcfg.obstacle_slack_l1_weight,
-                solve_hz=tcfg.solve_hz, logger=self.log)
+                solve_hz=tcfg.solve_hz, logger=self.log,
+                dt=tcfg.dt_s, dwz_max_rad_s2=tcfg.dwz_max_rad_s2)
         if tcfg.debug:
             self.log.info(
                 f'Solving SQP with x_init={x_init}, x_ref[0]={x_refs[0]}, '
@@ -275,7 +289,8 @@ class MpcController:
                 tcfg.horizon_n, tcfg.dt_s, Q, R_ctrl,
                 tcfg.dsafe_m, v_max, wz_max,
                 tcfg.sqp_iters, logger=self.log,
-                qp_solver=self._qp_solver)
+                qp_solver=self._qp_solver,
+                w_prev=self._w_prev)
         except Exception as ex:
             self.log.error(f"SQP solve error: {ex}")
             traceback.print_exc()
@@ -292,4 +307,5 @@ class MpcController:
             self._was_infeasible = False
         self.x_nom = x_opt
         self.u_nom = u_opt
+        self._w_prev = float(u_opt[0, 1])
         return MpcSolution(x_opt, u_opt, x_refs, False)

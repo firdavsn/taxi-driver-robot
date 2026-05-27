@@ -79,15 +79,31 @@ class TrajoptConfig:
     sqp_iters:        int   = 4         # SQP linearizations / solve
     # Costs (Q diag = state, R diag = control)
     q_xy:             float = 10.0
-    q_theta:          float = 2.0
+    q_theta:          float = 20.0     # was 2.0; with q_xy=10 and rotate-prefix
+                                       # in u_refs, MPC chose arc-while-rotate
+                                       # (curved bow) over align-first; high
+                                       # q_theta forces heading lock-in before
+                                       # full vx, killing S-curve swing.
     r_v:              float = 0.05
-    r_w:              float = 0.07
+    r_w:              float = 0.50      # was 0.07; damps wz oscillation.
     # Constraints
-    dsafe_m:          float = 0.20      # min EDT dist for dist constraint
+    # dsafe stacks on top of world.clearance_m (0.20m) -- bot center is
+    # already kept >= 0.20m from raw walls. dsafe=0.10 = MPC plans up to 0.10m
+    # closer to inflated obstacles when needed. dsafe=0.20 (the prior value)
+    # caused slack to fire on every step when bot was on a tight-alley
+    # centerline (centerline EDT - clearance ~= 0.10m) -- MPC fought itself
+    # even with zero localization noise.
+    dsafe_m:          float = 0.10      # was 0.20; see tight-alley diag
     d_accept_m:       float = 0.15      # waypt accept radius
     use_sobel_stencil: bool = True      # 9-sample 3x3 Sobel; False = 5-sample cardinal
     obstacle_slack_weight:    float = 1.0e3   # quadratic slack on (8c)
     obstacle_slack_l1_weight: float = 500.0   # L1 exact-penalty (Kerrigan-Maciejowski)
+    # wz-rate limit: caps |w[k+1] - w[k]| <= dwz_max * dt over horizon, plus
+    # anchors w[0] near prev-solve's u_opt[0,1] -- kills inter-solve bang-bang
+    # in tight passages where SQP lin pt flips homotopy class step-to-step.
+    # 5.0 rad/s^2 -> per-step delta 1.25 rad/s = wz_max/2; well under bot's
+    # physical motor accel limit (~200 rad/s^2 from PWM saturation).
+    dwz_max_rad_s2:   float = 5.0
     # Other
     delay_s:          float = 0.05      # fwd-predict before each solve
     sqp_converge_tol: float = 1e-3      # avg per-cell state delta early-exit

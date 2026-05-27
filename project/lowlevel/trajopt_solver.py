@@ -338,7 +338,9 @@ class QpSolver:
     def __init__(self, N: int, Q: np.ndarray, R_ctrl: np.ndarray,
                  dsafe: float, v_max: float, wz_max: float,
                  slack_weight: float, slack_l1_weight: float,
-                 solve_hz: float, logger: object) -> None:
+                 solve_hz: float, logger: object,
+                 dt: float = 0.25,
+                 dwz_max_rad_s2: float = 5.0) -> None:
         self.N = N
         self.dsafe = dsafe
         self.v_max = v_max
@@ -347,6 +349,10 @@ class QpSolver:
         self.log = logger
         self.INF = 1e9
         self._slack_active: bool = False        # edge-tracker for slack warn
+
+        # wz-rate limit: |w[k+1] - w[k]| <= dwz_step, plus anchor |w[0] - w_prev|
+        # <= dwz_step. dwz_step = dwz_max_rad_s2 * dt; per-step delta cap.
+        self._dwz_step = float(dwz_max_rad_s2) * float(dt)
 
         self.nx, self.nu, self.ns = 3, 2, 1
         nz_xu = self.nx * (N + 1) + self.nu * N
@@ -358,14 +364,17 @@ class QpSolver:
         self.n_dyn   = N * self.nx
         self.n_obs   = N + 1
         self.n_ctrl  = N * self.nu
+        # Rate rows: row 0 = anchor (w[0] - w_prev), rows 1..N-1 = w[k]-w[k-1].
+        self.n_rate  = N
         self.n_slack = N + 1
         self.n_con   = (self.n_ic + self.n_dyn + self.n_obs
-                        + self.n_ctrl + self.n_slack)
+                        + self.n_ctrl + self.n_rate + self.n_slack)
         self._row_ic    = 0
         self._row_dyn   = self.n_ic
         self._row_obs   = self.n_ic + self.n_dyn
         self._row_ctrl  = self._row_obs + self.n_obs
-        self._row_slack = self._row_ctrl + self.n_ctrl
+        self._row_rate  = self._row_ctrl + self.n_ctrl
+        self._row_slack = self._row_rate + self.n_rate
 
         # P: block-diag constants. L2 slack here; L1 lives in q.
         P = sp.block_diag(
@@ -467,6 +476,24 @@ class QpSolver:
             l_vec[r + 1] = -self.wz_max
             u_vec[r + 1] =  self.wz_max
 
+        # wz rate: row 0 = anchor on w[0] (bounds updated per solve via w_prev);
+        # rows 1..N-1 = w[k] - w[k-1] in +/-dwz_step (constant bounds).
+        dwz_step = self._dwz_step
+        # Anchor row: +1 on col bu_0+1; bounds set in solve() w/ w_prev.
+        bu_0_w = nx * (N + 1) + 1
+        rows.append(self._row_rate); cols.append(bu_0_w); vals.append(1.0)
+        # Placeholder bounds; overwritten each solve.
+        l_vec[self._row_rate] = -self.wz_max
+        u_vec[self._row_rate] =  self.wz_max
+        for k in range(1, N):
+            r = self._row_rate + k
+            bu_km1_w = nx * (N + 1) + nu * (k - 1) + 1
+            bu_k_w   = nx * (N + 1) + nu *  k      + 1
+            rows.append(r); cols.append(bu_k_w);   vals.append( 1.0)
+            rows.append(r); cols.append(bu_km1_w); vals.append(-1.0)
+            l_vec[r] = -dwz_step
+            u_vec[r] =  dwz_step
+
         # (8c') s_k >= 0
         for k in range(N + 1):
             r = self._row_slack + k
@@ -495,8 +522,12 @@ class QpSolver:
     def solve(self, x_init: np.ndarray, x_refs: np.ndarray,
               Aks: list, Bks: list, Fks: list,
               Cks: list, Dks: list, Q: np.ndarray,
+              w_prev: float = 0.0,
               ) -> tuple[np.ndarray | None, np.ndarray | None]:
-        """One QP solve. Updates Ax/l/u/q in place; sparsity fixed."""
+        """One QP solve. Updates Ax/l/u/q in place; sparsity fixed.
+
+        w_prev anchors the rate-limit row: |w[0] - w_prev| <= dwz_max*dt.
+        """
         N, nx, nu = self.N, self.nx, self.nu
         nz_xu = nx * (N + 1) + nu * N
         ak_nz = ((0, 0), (0, 2), (1, 1), (1, 2), (2, 2))
@@ -524,6 +555,17 @@ class QpSolver:
             self._u_vec[r: r + nx] = -Fks[k]
         for k in range(N + 1):
             self._l_vec[self._row_obs + k] = self.dsafe - float(Dks[k])
+
+        # Anchor row: w[0] in [w_prev - dwz_step, w_prev + dwz_step]. Clamp
+        # to abs wz_max so anchor never widens the hard wz bound -- and clamp
+        # wp itself, else a corrupt caller (wp > wz_max) yields l > u and OSQP
+        # reports infeasible.
+        dwz_step = self._dwz_step
+        wp = max(-self.wz_max, min(self.wz_max, float(w_prev)))
+        anchor_l = max(-self.wz_max, wp - dwz_step)
+        anchor_u = min( self.wz_max, wp + dwz_step)
+        self._l_vec[self._row_rate] = anchor_l
+        self._u_vec[self._row_rate] = anchor_u
 
         # q: tracking only; slack L1 stays at init.
         self._q_vec[: nx * (N + 1)] = 0.0
@@ -610,11 +652,12 @@ def solve_sqp(
         n_iters:    int,
         logger,
         qp_solver:  QpSolver | None = None,
+        w_prev:     float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """SQP loop: lin dyn+obs at (x_nom, u_nom), solve QP, update nom.
 
     Returns last successful QP solution (None,None if all iters fail).
-    world=None disables obs constraint.
+    world=None disables obs constraint. w_prev anchors wz rate-limit row.
     """
     last_good: tuple[np.ndarray, np.ndarray] | None = None
     converge_thresh = TRAJOPT_CONFIG.trajopt.sqp_converge_tol * np.sqrt(N + 1)
@@ -640,7 +683,8 @@ def solve_sqp(
 
         if qp_solver is not None:
             x_opt, u_opt = qp_solver.solve(
-                x_init, x_ref_traj, Aks, Bks, Fks, Cks, Dks, Q)
+                x_init, x_ref_traj, Aks, Bks, Fks, Cks, Dks, Q,
+                w_prev=w_prev)
         else:
             x_opt, u_opt = _build_and_solve_qp(
                 x_init, x_ref_traj,
