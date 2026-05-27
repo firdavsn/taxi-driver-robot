@@ -208,18 +208,18 @@ class OccupancyGridWorld:
         if not detections:
             return 0
 
+        # Batch all detections: (N,1,1) centers vs (1,H,W) grid -> union OR.
         yy, xx = np.ogrid[:self.H, :self.W]
         body_cells = body_radius_m / self.res
-        changed = False
-        for cx, cy, _r in detections:
-            cu = (cx - self.ox) / self.res - 0.5
-            cv = (cy - self.oy) / self.res - 0.5
-            disk = (xx - cu) ** 2 + (yy - cv) ** 2 <= body_cells ** 2
-            if (disk & ~self._dyn_mask).any():
-                self._dyn_mask |= disk
-                changed = True
-
-        if changed:
+        cells = np.asarray(detections, dtype=float)               # (N, 3)
+        cu = (cells[:, 0] - self.ox) / self.res - 0.5             # (N,)
+        cv = (cells[:, 1] - self.oy) / self.res - 0.5
+        dx = xx[None, :, :] - cu[:, None, None]
+        dy = yy[None, :, :] - cv[:, None, None]
+        union = (dx * dx + dy * dy <= body_cells ** 2).any(axis=0)
+        new_added = union & ~self._dyn_mask
+        if new_added.any():
+            self._dyn_mask = self._dyn_mask | union
             self._refresh()
             self._version += 1
         return len(detections)
