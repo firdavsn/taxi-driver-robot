@@ -70,8 +70,11 @@ class PlannerNode(RclpyNode):
         self.map_resolution: float = 0.0
 
         # /robot_detections, baked into world per plan (use_logodds=False mode).
+        # Stamp gates staleness: if detect drops out, _robot_dets_map() returns
+        # [] so planner stops routing around phantom robots.
         self._robot_dets: list[tuple[float, float]] = []
         self._robot_dets_frame: str = 'map'
+        self._robot_dets_t: float = 0.0     # monotonic stamp of last cache write
 
         # >= replan_max_attempts -> give up; reset on fresh goal or success.
         self._replan_attempts: int = 0
@@ -345,6 +348,7 @@ class PlannerNode(RclpyNode):
         """Cache detections; injected transiently at plan time only."""
         self._robot_dets_frame = msg.header.frame_id or 'map'
         self._robot_dets = [(p.position.x, p.position.y) for p in msg.poses]
+        self._robot_dets_t = time.monotonic()
 
     def cb_scan(self, msg: LaserScan) -> None:
         """Continuous log-odds accum + scan-rate proxy counter."""
@@ -413,6 +417,20 @@ class PlannerNode(RclpyNode):
             with world.transient_detections(centers, body_r):
                 path = self._try_plan(self.last_goal_msg, planner=planner)
 
+            # Clear-and-retry: first try uses full dyn_mask; if blocked, retry
+            # once w/ dyn_mask reset (log-odds preserved, so next attempt will
+            # re-commit). Matches old behavior where each attempt got two shots
+            # at different obstacle operating points before counting as failed.
+            # Budget unchanged: this is the SAME attempt, just a second pass.
+            if path is None:
+                world.reset_dyn_mask()
+                with world.transient_detections(centers, body_r):
+                    path = self._try_plan(self.last_goal_msg, planner=planner)
+                if path is not None:
+                    self.get_logger().info(
+                        f"[replan] attempt {self._replan_attempts} found path "
+                        f"on clear-dyn retry")
+
             if path is not None:
                 # State writes BEFORE publish: if publish raises we don't leak
                 # attempts/dedup state into the next status tick.
@@ -454,6 +472,12 @@ class PlannerNode(RclpyNode):
 
     def _robot_dets_map(self) -> list[tuple[float, float]]:
         """Latest detection centers in map frame (TF-convert iff frame != map)."""
+        # Stale-cache gate: if detect dropped out, the last cached centers
+        # would otherwise haunt every replan as phantom obstacles. TTL matches
+        # detect node's own rolling-window TTL so semantics stay consistent.
+        ttl = DETECTOR_CONFIG.detection_ttl_s
+        if self._robot_dets_t == 0.0 or (time.monotonic() - self._robot_dets_t) > ttl:
+            return []
         if self._robot_dets_frame == 'map' or not self._robot_dets:
             return self._robot_dets
         try:
