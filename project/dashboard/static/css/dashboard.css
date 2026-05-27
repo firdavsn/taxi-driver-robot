@@ -1,0 +1,56 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: 'SF Mono', 'Fira Code', Consolas, monospace;
+  background: #1a1a1a; color: #ddd; padding: 12px; line-height: 1.5;
+}
+#topbar {
+  display: flex; align-items: center; gap: 16px;
+  border-bottom: 1px solid #333; padding-bottom: 8px; margin-bottom: 12px;
+}
+#topbar .title { font-weight: bold; margin-right: auto; }
+#topbar button { background: #2a2a2a; color: #ddd; border: 1px solid #444;
+  padding: 4px 10px; font: inherit; cursor: pointer; border-radius: 3px; }
+#topbar button:hover { background: #333; }
+
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+.dot.green   { background: #3fb950; }
+.dot.yellow  { background: #d29922; }
+.dot.red     { background: #f85149; }
+.dot.unknown { background: #8b949e; }
+
+.stratum { margin-bottom: 16px; }
+#hero    { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; min-height: 80px; }
+#library { display: flex; flex-direction: column; gap: 4px; }
+
+.panel {
+  background: #252525; border: 1px solid #333; border-radius: 4px; padding: 8px;
+}
+.panel-header {
+  display: flex; align-items: center; gap: 8px;
+  cursor: pointer; user-select: none;
+}
+.panel-header .name { font-weight: bold; }
+.panel-header .rate { color: #888; font-size: 0.8em; margin-left: auto; }
+.panel-header .controls { display: flex; gap: 4px; }
+.panel-header button {
+  background: transparent; border: 1px solid #444; color: #888;
+  padding: 1px 6px; cursor: pointer; font: inherit; font-size: 0.85em;
+}
+.panel-header button.pin.pinned { color: #d29922; border-color: #d29922; }
+
+.panel.collapsed .panel-body { display: none; }
+.panel-body { margin-top: 6px; }
+.panel.library-row { padding: 4px 8px; }
+
+.raw-inspector { background: #1a1a1a; padding: 6px; border-radius: 3px;
+  font-size: 0.85em; margin-top: 6px; max-height: 400px; overflow-y: auto; }
+.raw-inspector pre { white-space: pre-wrap; word-break: break-all; }
+
+#events-log { max-height: 200px; overflow-y: auto; font-size: 0.85em; }
+.event-row { padding: 2px 0; border-bottom: 1px solid #222; }
+
+#ros-graph-banner {
+  background: #4a1f1f; color: #ffb3b3; border: 1px solid #f85149;
+  padding: 8px 12px; margin-bottom: 12px; border-radius: 4px;
+}
+#ros-graph-banner code { background: #1a1a1a; padding: 1px 4px; border-radius: 2px; }

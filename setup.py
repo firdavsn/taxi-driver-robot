@@ -22,7 +22,7 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
     ] + otherfiles,
-    package_data={package_name: ['dashboard/templates/*.html']},
+    package_data={package_name: ['dashboard/static/**/*']},
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='robot',
@@ -32,6 +32,8 @@ setup(
     extras_require={
         'test': [
             'pytest',
+            'pytest-asyncio',
+            'websockets',
         ],
     },
     entry_points={

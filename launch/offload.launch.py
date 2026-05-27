@@ -3,6 +3,7 @@ Launch all nodes offloaded onto an external laptop:
   - rviz2             (viewbot.rviz)
   - map_server + lifecycle_manager
   - plan              (planner + merged MPC -- the planning brain)
+  - dashboard         (FastAPI + WS on :8080 -- live telemetry browser UI)
 
     ros2 launch project offload.launch.py
 """
@@ -74,9 +75,19 @@ def generate_launch_description():
         output     = 'screen',
         on_exit    = Shutdown())
 
+    # Dashboard: FastAPI + WS on :8080. Lives offboard (laptop) so the browser
+    # UI runs without paying for HTTP I/O on the Pi.
+    node_dashboard = Node(
+        name       = 'dashboard',
+        package    = 'project',
+        executable = 'dashboard',
+        output     = 'screen',
+        on_exit    = Shutdown())
+
     return LaunchDescription([
         node_rviz,
         node_map_server,
         node_lifecycle,
         node_plan,
+        node_dashboard,
     ])
