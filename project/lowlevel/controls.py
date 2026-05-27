@@ -16,6 +16,7 @@ import numpy as np
 from shared169.planartransform import PlanarTransform
 
 from project.config import AutoDriveNodeConfig, DetectorNodeConfig, CorridorShape
+from project.lowlevel.planartransform import inParent_batch
 
 
 # DONE/GAVE_UP terminal until next set_path. GAVE_UP set on empty /path.
@@ -429,15 +430,15 @@ class DriveController:
                     and (now_s - self._robot_dets_t
                          <= self.cfg.corridor.robot_detection_ttl_s)):
                 c_, s_ = np.cos(self.theta), np.sin(self.theta)
-                det_x, det_y = [], []
-                for mx, my in self._robot_dets:
-                    ox, oy = odom_from_dets.inParent(mx, my)
-                    dx, dy = ox - self.x, oy - self.y
-                    det_x.append(c_ * dx + s_ * dy)
-                    det_y.append(-s_ * dx + c_ * dy)
-                xs_list.append(np.asarray(det_x, dtype=float))
-                ys_list.append(np.asarray(det_y, dtype=float))
-                valid_list.append(np.ones(len(det_x), dtype=bool))
+                dets = np.asarray(self._robot_dets, dtype=float)  # (N, 2)
+                ox, oy = inParent_batch(odom_from_dets,
+                                        dets[:, 0], dets[:, 1])
+                dx, dy = ox - self.x, oy - self.y
+                det_x = c_ * dx + s_ * dy
+                det_y = -s_ * dx + c_ * dy
+                xs_list.append(det_x)
+                ys_list.append(det_y)
+                valid_list.append(np.ones(det_x.shape[0], dtype=bool))
 
             xs_all = np.concatenate(xs_list)
             ys_all = np.concatenate(ys_list)
