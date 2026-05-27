@@ -128,7 +128,7 @@ class CorridorShape(Enum):
 class AutoDriveCorridorConfig:
     """Lidar corridor (lidar frame) for autodrive collision detect."""
     corridor_shape:   CorridorShape = CorridorShape.ELLIPSE
-    halfwidth_m:      float = 0.17      # bot halfwidth + margin
+    halfwidth_m:      float = 0.16      # bot halfwidth + margin
     stop_dist_m:      float = 0.4       # stop margin ahead of bot
     stuck_debounce_s: float = 1.5       # corridor-suppress dwell -> S_BLOCKED
     # Inflate tower detections to body radius (raw scan only sees ~3.5cm tower).
@@ -138,7 +138,7 @@ class AutoDriveCorridorConfig:
     # Slow zone [slow_start_m .. stop_dist_m]: vx scales linearly 1.0 -> 0.0.
     # Stop zone [0 .. slow_start_m]: hard stop. slow_start_m=0 disables slow zone.
     proximity_slowdown: bool  = True
-    slow_start_m:       float = 0.20   # Euclidean hard-stop threshold [m]
+    slow_start_m:       float = 0.18   # Euclidean hard-stop threshold [m]
 
 
 @dataclass
@@ -148,8 +148,8 @@ class RepulsionConfig:
     enabled:                   bool  = True
     k_rep:                     float = 0.05      # FIRAS gain
     # R_inf > slow_start_m so repulsion has room above the hard-stop zone.
-    R_inf_m:                   float = 0.30      # influence radius [m]
-    d_min_m:                   float = 0.10      # singularity clamp [m]
+    R_inf_m:                   float = 0.50      # influence radius [m]
+    d_min_m:                   float = 0.07      # singularity clamp [m]
     # FIRAS ~ k_rep / d^3 explodes near d_min: alpha_w=1.0 saturates wz_max
     # even at moderate d. 0.15 keeps mid-band deflection ~ O(1 rad/s).
     alpha_w:                   float = 0.15      # Fy -> wz scale (dimensionless)
@@ -267,9 +267,9 @@ class AutoDriveNodeConfig:
     # driving_strategy:  str = 'rotate_then_drive'
     # driving_strategy:  str = 'always_drive_cos_scale'
     # Fallback when trajopt is QP-infeasible. 'rotate_then_drive' | 'always_drive_cos_scale'.
-    fallback_strategy: str = 'rotate_then_drive'
+    fallback_strategy: str = 'always_drive_cos_scale'
     # Vel caps -- mirrored in TrajoptNodeConfig; keep in sync.
-    v_max_auto:  float = 0.4
+    v_max_auto:  float = 0.3
     wz_max_auto: float = 2.5
     t_drive_s:        float = 1.0    # ctrl time const for final-goal arrival
     t_drive_s_waypt:  float = 0.3    # ctrl time const for intermediate waypts
@@ -314,7 +314,7 @@ class PlannerNodeConfig:
         clearance_m          = 0.15 + 0.05,   # corridor hw + 0.05
         clearance_bias_alpha = 0.5,
         clearance_bias_scale = 0.1,
-        escape_when_stuck    = False,
+        escape_when_stuck    = True,
         escape_safety_dist_m = 0.2,
         postprocess          = True,
         resample_spacing_m   = 0.40,
@@ -322,8 +322,8 @@ class PlannerNodeConfig:
         sampler_noise_m      = 0.10,
         seed                 = 42,
         check_arrival_corridor = False,
-        corridor_halfwidth_m   = 0.1,
-        corridor_stop_dist_m   = 0.3,
+        corridor_halfwidth_m   = 0.08,
+        corridor_stop_dist_m   = 0.4,
         corridor_shape         = 'ellipse',
         alley_dense_sampling   = True,
         alley_extra_samples    = 200,
