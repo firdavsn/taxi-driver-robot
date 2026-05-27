@@ -1,11 +1,13 @@
 """ws_protocol.py: FastAPI REST + WS handlers; ClientQueue per WS client."""
 import asyncio
+import dataclasses
 import json
 import threading
 import time
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
+from project.config import DASHBOARD_CONFIG
 from project.dashboard.client_queue import ClientQueue
 
 
@@ -56,6 +58,11 @@ def attach(app: FastAPI, node, always_on: set[str]) -> None:
     def _health():
         names_types = node.get_topic_names_and_types()
         return {'ros_graph_visible': len(names_types) > 0, 'topic_count': len(names_types)}
+
+    @app.get('/api/config')
+    def _config():
+        """DashboardNodeConfig as JSON. Browser fetches at boot, filters panels."""
+        return dataclasses.asdict(DASHBOARD_CONFIG)
 
     @app.get('/api/topics')
     def _topics():

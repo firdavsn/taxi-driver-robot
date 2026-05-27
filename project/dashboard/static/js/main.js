@@ -113,8 +113,14 @@ document.addEventListener('visibilitychange', () => {
   for (const p of state.panels.values()) p.setVisible(!hidden);
 });
 
-import {AllTopicsInspector} from './panels/all-topics.js';
-new AllTopicsInspector(document.getElementById('all-topics-host'), conn);
+// show_topics toggle in DashboardNodeConfig: skip instantiating the all-topics
+// inspector entirely + hide its host div so the page doesn't reserve space.
+if (window.__dashCfg?.show_topics !== false) {
+  const {AllTopicsInspector} = await import('./panels/all-topics.js');
+  new AllTopicsInspector(document.getElementById('all-topics-host'), conn);
+} else {
+  document.getElementById('all-topics-host').style.display = 'none';
+}
 
 setInterval(() => {
   const d = new Date();

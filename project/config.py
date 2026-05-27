@@ -378,6 +378,30 @@ class DetectorNodeConfig:
     wall_filter_dist_m:   float = 0.12    # min EDT from static wall [m]
 
 
+@dataclass
+class DashboardNodeConfig:
+    """High-level dashboard visibility toggles + render knobs.
+
+    Served as JSON via /api/config; the browser fetches at boot and filters
+    panel registration accordingly. Defaults are all-on so a fresh install
+    behaves the same as before this config existed.
+    """
+    # Per-node panels (rendered in hero or library row).
+    show_node_planner:      bool = True
+    show_node_autodrive:    bool = True
+    show_node_localize:     bool = True
+    show_node_brain:        bool = True
+    show_node_odometry:     bool = True
+    show_node_gyro:         bool = True
+    show_node_wheelcontrol: bool = True
+    show_node_detect:       bool = True
+    # AllTopicsInspector (the raw-topics browser at the bottom of the page).
+    show_topics:            bool = True
+    # Map projection rotation [deg], CCW. 180 = flip so RViz "up" is panel "up".
+    # Applied in planner.js + brain.js _project() helpers.
+    map_rotation_deg:       int  = 180
+
+
 # =============================================================================
 # Registry -- import these; don't construct ad-hoc instances.
 # =============================================================================
@@ -394,4 +418,5 @@ PLANNER_CONFIG            = PlannerNodeConfig()
 TRAJOPT_CONFIG            = TrajoptNodeConfig()
 DETECTOR_CONFIG           = DetectorNodeConfig()
 BRAIN_CONFIG              = BrainNodeConfig()
+DASHBOARD_CONFIG          = DashboardNodeConfig()
 MAP_CONFIG                = LOCALIZE_CONFIG.map   # launch files use this alias

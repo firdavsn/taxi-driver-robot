@@ -195,9 +195,13 @@ export default class BrainPanel extends PanelBase {
     this.body.appendChild(ol);
   }
 
-  // world (x, y) [m] -> canvas (px). Centered, 5 px/m (matches planner.js).
+  // world (x, y) [m] -> canvas (px). Centered, 5 px/m. Rotation deg from
+  // DashboardNodeConfig.map_rotation_deg (default 180). Matches planner.js so
+  // the two map overlays stay consistent.
   _project(w, h) {
-    return (x, y) => [w/2 + x * 5, h/2 - y * 5];
+    const rot = (window.__dashCfg?.map_rotation_deg ?? 180) * Math.PI / 180;
+    const c = Math.cos(rot), s = Math.sin(rot);
+    return (x, y) => [w/2 + (c*x - s*y) * 5, h/2 - (s*x + c*y) * 5];
   }
 
   _drawMap(ctx, w, h, s) {

@@ -143,8 +143,12 @@ export default class PlannerPanel extends PanelBase {
   }
 
   _project(w, h) {
-    // world (x, y) in meters -> canvas (px). Centered, 5 px/m scale.
-    return (x, y) => [w/2 + x * 5, h/2 - y * 5];
+    // world (x, y) in meters -> canvas (px). Centered, 5 px/m. Rotation deg
+    // (CCW) comes from DashboardNodeConfig.map_rotation_deg; default 180 so
+    // RViz "up" lines up with panel "up" on the lab map.
+    const rot = (window.__dashCfg?.map_rotation_deg ?? 180) * Math.PI / 180;
+    const c = Math.cos(rot), s = Math.sin(rot);
+    return (x, y) => [w/2 + (c*x - s*y) * 5, h/2 - (s*x + c*y) * 5];
   }
 
   _drawMap(ctx, w, h) {
