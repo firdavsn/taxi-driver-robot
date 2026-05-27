@@ -517,20 +517,29 @@ class DriveController:
             return
         odom_from_path = self._odom_from_path
 
-        def d2(g: PlanarTransform) -> float:
-            dx, dy = g.x() - self.x, g.y() - self.y
+        def d2_xy(x: float, y: float) -> float:
+            dx, dy = x - self.x, y - self.y
             return dx * dx + dy * dy
 
-        best_d2 = d2(self.goal)
+        best_d2 = d2_xy(self.goal.x(), self.goal.y())
         best_i = -1
         best_g = self.goal
-        for i, wp in enumerate(self.path):
-            g = odom_from_path * wp
-            cur = d2(g)
-            if cur < best_d2:
-                best_d2 = cur
+        if self.path:
+            # Batch transform path waypts to odom; argmin on squared dist.
+            n = len(self.path)
+            xs = np.fromiter((wp.px for wp in self.path),
+                             dtype=float, count=n)
+            ys = np.fromiter((wp.py for wp in self.path),
+                             dtype=float, count=n)
+            gxs, gys = inParent_batch(odom_from_path, xs, ys)
+            dxs = gxs - self.x
+            dys = gys - self.y
+            d2s = dxs * dxs + dys * dys
+            i = int(np.argmin(d2s))
+            if d2s[i] < best_d2:
+                best_d2 = float(d2s[i])
                 best_i = i
-                best_g = g
+                best_g = odom_from_path * self.path[i]
         if best_i < 0:
             return      # current goal already closest
 
