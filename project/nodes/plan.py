@@ -523,14 +523,20 @@ class PlannerNode(RclpyNode):
         ov = int((self.start_pt.y() - self.world.oy) / self.world.res)
         hu = ((xm[keep] - self.world.ox) / self.world.res).astype(np.intp)
         hv = ((ym[keep] - self.world.oy) / self.world.res).astype(np.intp)
-        free_us, free_vs = [], []
+        # Per-beam Bresenham -> ndarray; concat all beams (avoids per-cell appends).
+        # [:-1] excludes the hit cell (accumulated separately as +logodds_hit).
+        free_arrays: list[np.ndarray] = []
         for hu_i, hv_i in zip(hu, hv):
-            # [:-1] excludes the hit cell (accumulated separately as +logodds_hit).
-            for cu, cv in self.world._bresenham(ou, ov, hu_i, hv_i)[:-1]:
-                free_us.append(cu)
-                free_vs.append(cv)
-        free_xs = np.array(free_us) * self.world.res + self.world.ox
-        free_ys = np.array(free_vs) * self.world.res + self.world.oy
+            cells = self.world._bresenham(ou, ov, int(hu_i), int(hv_i))[:-1]
+            if cells:
+                free_arrays.append(np.asarray(cells, dtype=np.intp))
+        if free_arrays:
+            free_uv = np.concatenate(free_arrays, axis=0)
+            free_xs = free_uv[:, 0] * self.world.res + self.world.ox
+            free_ys = free_uv[:, 1] * self.world.res + self.world.oy
+        else:
+            free_xs = np.array([]) * self.world.res + self.world.ox
+            free_ys = np.array([]) * self.world.res + self.world.oy
         self.world.accumulate_scan_logodds(free_xs, free_ys, -PLANNER_CONFIG.obstacle.logodds_decay)
 
         return self.world.accumulate_scan_logodds(
