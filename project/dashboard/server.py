@@ -41,6 +41,7 @@ ALWAYS_ON_TOPICS = [
     '/wheel_state', '/wheel_command', '/wheel_desired',
     '/odom', '/cmd_vel', '/pose_estimate', '/stationary',
     '/autodrive_status', '/path', '/trajopt/qp_infeasible',
+    '/brain/status',
 ]
 
 shutdown_event: asyncio.Event = None  # set in lifespan

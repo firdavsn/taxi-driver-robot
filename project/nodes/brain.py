@@ -11,14 +11,16 @@ Stays idle until the user has set an initial pose in RViz (i.e. until a
 /initialpose message arrives), so we don't fire off goals from a default
 robot-at-origin pose estimate.
 """
+import collections
 import heapq
+import json
 import math
 
 import rclpy
 from rclpy.node import Node
 
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped
-from std_msgs.msg import Int64
+from std_msgs.msg import Int64, String
 from visualization_msgs.msg import MarkerArray
 
 from game_msgs.msg import GameState, TaxiState
@@ -58,6 +60,9 @@ class BrainNode(Node):
                        list[tuple[tuple[float, float], float]]] = {}
         self.initialpose_received: bool = False
         self.leg_state: str = LEG_IDLE
+        # Bumped on every leg_state mutation; dashboard /brain/status reports
+        # this so the panel can compute time-in-state from brain's clock.
+        self._leg_state_since_ns: int = 0
         # Last snapped node sent as a goal. Used to suppress redundant
         # republishing when the plan didn't advance.
         self.last_goal_pt: tuple[float, float] | None = None
@@ -66,6 +71,8 @@ class BrainNode(Node):
         # detections from a previous leg don't trigger a false advance.
         self.last_pickup_seen_ns: int = 0
         self.goal_sent_ns: int = 0
+        # Ring of last N /picked_up detections for dashboard telemetry.
+        self._recent_pickups: collections.deque = collections.deque(maxlen=5)
 
         # --- plan cache ---
         # plan_seq is a list of (kind, ride_label_idx, node) tuples where
@@ -110,7 +117,10 @@ class BrainNode(Node):
             MarkerArray, '/brain_target_marker', 10)
         self.pub_rides = self.create_publisher(
             MarkerArray, '/brain_rides_marker', 10)
+        # Live telemetry for dashboard brain panel. JSON payload @ tick_hz.
+        self.pub_status = self.create_publisher(String, 'brain/status', 10)
 
+        self._leg_state_since_ns = self.get_clock().now().nanoseconds
         self.create_timer(1.0 / BRAIN_CONFIG.tick_hz, self.tick)
         self.get_logger().info(
             f'brain up (play_game={BRAIN_CONFIG.play_game}); '
@@ -153,19 +163,31 @@ class BrainNode(Node):
             self.get_logger().info('initialpose received; brain active')
         self.initialpose_received = True
         # Cancel any in-flight leg so a fresh calibration starts clean.
-        self.leg_state = LEG_IDLE
+        self._set_leg_state(LEG_IDLE)
 
     def cb_pickup(self, msg: Int64) -> None:
         self.last_pickup_seen_ns = self.get_clock().now().nanoseconds
         will_release = (self.leg_state == LEG_DRIVING
                         and self.last_pickup_seen_ns > self.goal_sent_ns)
+        self._recent_pickups.append({
+            'id': int(msg.data),
+            't_ns': self.last_pickup_seen_ns,
+            'after_goal': bool(will_release),
+        })
         self.get_logger().info(
             f'/picked_up id={msg.data} (leg_state={self.leg_state}, '
             f'will_release={will_release})')
 
+    def _set_leg_state(self, new: str) -> None:
+        """Mutate leg_state + keep _leg_state_since_ns in sync."""
+        if new == self.leg_state:
+            return
+        self.leg_state = new
+        self._leg_state_since_ns = self.get_clock().now().nanoseconds
+
     def _finish_leg(self, reason: str = '') -> None:
         """Reset per-leg state and advance the plan cursor by one."""
-        self.leg_state = LEG_IDLE
+        self._set_leg_state(LEG_IDLE)
         # Clear last_goal_pt so the next tick will (re)publish even if
         # the next leg snaps to the same PRM node (otherwise the dedup
         # check would skip publishing and we'd hang).
@@ -178,6 +200,9 @@ class BrainNode(Node):
 
     # --- main loop ---
     def tick(self) -> None:
+        # Publish status FIRST so the dashboard panel stays live through every
+        # early-return below (play_game off, no initialpose, no PRM, etc.).
+        self._publish_status()
         if not BRAIN_CONFIG.play_game:
             # Game-play disabled: ride markers still publish from cb_game,
             # but the brain doesn't pick passengers or send planner goals.
@@ -224,7 +249,7 @@ class BrainNode(Node):
                 # Same node we already commanded -- arm scan-gating from
                 # now and wait; don't spam republishes.
                 self.goal_sent_ns = self.get_clock().now().nanoseconds
-                self.leg_state = LEG_DRIVING
+                self._set_leg_state(LEG_DRIVING)
                 return
 
         # Orient the goal toward the true (unsnapped) ride endpoint so the
@@ -242,7 +267,7 @@ class BrainNode(Node):
         self.publish_marker(send_pt)
         self.last_goal_pt = node
         self.goal_sent_ns = self.get_clock().now().nanoseconds
-        self.leg_state = LEG_DRIVING
+        self._set_leg_state(LEG_DRIVING)
         label = self.plan_labels.get(idx, f'#{idx}')
         self.get_logger().info(
             f'step {self.plan_cursor}/{len(self.plan_seq) - 1}: '
@@ -528,6 +553,99 @@ class BrainNode(Node):
                 f'{len(best_seq) - 1} steps, cost={best_dist:.2f}')
 
     # --- publishing ---
+    def _publish_status(self) -> None:
+        """Emit live telemetry JSON on /brain/status. See dashboard brain panel."""
+        now_ns = self.get_clock().now().nanoseconds
+
+        # --- plan dict (or None if no plan) ---
+        plan_dict = None
+        if self.plan_seq is not None:
+            seq_out = []
+            for (kind, idx, node) in self.plan_seq:
+                seq_out.append({
+                    'kind':  kind,
+                    'label': self.plan_labels.get(idx, '') if idx >= 0 else '',
+                    'x':     float(node[0]),
+                    'y':     float(node[1]),
+                    'idx':   int(idx),
+                })
+            cost = (None if math.isinf(self.plan_cost) else float(self.plan_cost))
+            plan_dict = {
+                'cost':   cost,
+                'cursor': int(self.plan_cursor),
+                'seq':    seq_out,
+            }
+
+        # --- current target (next plan step, oriented as in tick()) ---
+        target = None
+        if (self.plan_seq is not None
+                and 0 < self.plan_cursor < len(self.plan_seq)):
+            kind, idx, node = self.plan_seq[self.plan_cursor]
+            true_pt = (self.true_pickups[idx]  if kind == 'pickup'
+                       else self.true_dropoffs[idx] if kind == 'dropoff'
+                       else None)
+            theta = (math.atan2(true_pt[1] - node[1], true_pt[0] - node[0])
+                     if true_pt is not None else 0.0)
+            target = {
+                'kind':      kind,
+                'label':     self.plan_labels.get(idx, '') if idx >= 0 else '',
+                'x':         float(node[0]),
+                'y':         float(node[1]),
+                'theta_deg': math.degrees(theta),
+            }
+
+        # --- game scoreboard ---
+        game = None
+        if self.game_state is not None:
+            time_left = None
+            tl = getattr(self.game_state, 'game_time_left', None)
+            if tl is not None:
+                time_left = float(tl.sec) + float(tl.nanosec) * 1e-9
+            score = None
+            cab_labels: list[str] = []
+            if self.taxi_state is not None:
+                score = int(self.taxi_state.score)
+                cab_labels = [f'C{j}' for j in range(len(self.taxi_state.rides))]
+            game = {
+                'score':            score,
+                'rides_remaining':  len(self.game_state.rides),
+                'time_left_s':      time_left,
+                'cab':              cab_labels,
+            }
+
+        # --- recent pickups (ages relative to publish time) ---
+        recent = [
+            {
+                'id':         p['id'],
+                'age_s':      max(0.0, (now_ns - p['t_ns']) * 1e-9),
+                'after_goal': p['after_goal'],
+            }
+            for p in self._recent_pickups
+        ]
+
+        goal_age = (None if self.goal_sent_ns == 0
+                    else max(0.0, (now_ns - self.goal_sent_ns) * 1e-9))
+
+        payload = {
+            't_ns':                  now_ns,
+            'play_game':             bool(BRAIN_CONFIG.play_game),
+            'initialpose_received':  bool(self.initialpose_received),
+            'leg_state':             self.leg_state,
+            'leg_state_since_ns':    int(self._leg_state_since_ns),
+            'goal_sent_age_s':       goal_age,
+            'current_target':        target,
+            'plan':                  plan_dict,
+            'game':                  game,
+            'graph': {
+                'prm_nodes': len(self.adj),
+                'prm_edges': sum(len(v) for v in self.adj.values()) // 2,
+            },
+            'recent_pickups':        recent,
+        }
+        msg = String()
+        msg.data = json.dumps(payload, allow_nan=False)
+        self.pub_status.publish(msg)
+
     def publish_goal(self, pt: Point, theta: float = 0.0) -> None:
         msg = PoseStamped()
         msg.header.stamp = self.get_clock().now().to_msg()
