@@ -23,7 +23,7 @@ from visualization_msgs.msg import MarkerArray
 from game_msgs.msg import GameState, TaxiState
 
 from project.config import BRAIN_CONFIG
-from project.nodes.util import GREEN, MarkersCreator, ORANGE, RED, YELLOW
+from project.nodes.util import GREEN, MarkersCreator, ORANGE, RED
 
 # /autodrive_status state enum (mirrors autodrive.py:66).
 S_IDLE, S_DRIVING, S_BLOCKED, S_DONE, S_GAVE_UP = 0, 1, 2, 3, 4
@@ -34,12 +34,6 @@ S_IDLE, S_DRIVING, S_BLOCKED, S_DONE, S_GAVE_UP = 0, 1, 2, 3, 4
 DOT_RADIUS    = 0.05                 # m -- sphere radius (diameter = 0.10)
 LABEL_SIZE    = 0.22                 # m -- text height
 LABEL_OFFSET  = 0.18                 # m -- horizontal nudge off the dot
-
-# Legend: single multi-line text marker in the map frame, off to the side
-# of the play area. Shows everything game-related in one place: clock,
-# score, per-ride price + time-left, and the brain's plan.
-LEGEND_POS  = (-1.2, 1.5, 0.0)     # map-frame (x, y, z); tweak to taste
-LEGEND_SIZE = 0.12                 # text height [m]
 
 
 class BrainNode(Node):
@@ -103,8 +97,6 @@ class BrainNode(Node):
             MarkerArray, '/brain_target_marker', 10)
         self.pub_rides = self.create_publisher(
             MarkerArray, '/brain_rides_marker', 10)
-        self.pub_legend = self.create_publisher(
-            MarkerArray, '/brain_legend_marker', 10)
 
         self.create_timer(1.0 / BRAIN_CONFIG.tick_hz, self.tick)
         self.get_logger().info(
@@ -115,11 +107,9 @@ class BrainNode(Node):
     def cb_game(self, msg: GameState) -> None:
         self.game_state = msg
         self.publish_rides_markers()
-        self.publish_legend()
 
     def cb_taxi(self, msg: TaxiState) -> None:
         self.taxi_state = msg
-        self.publish_legend()
 
     def cb_pose(self, msg: PoseStamped) -> None:
         self.robot_pose = msg
@@ -194,8 +184,6 @@ class BrainNode(Node):
         robot_snap, pending, carried, key = inputs
         if key != self.plan_key:
             self._replan(robot_snap, pending, carried, key)
-            # Republish the legend so the new plan shows up promptly.
-            self.publish_legend()
 
         if self.plan_seq is None or self.plan_cursor >= len(self.plan_seq):
             # Nothing more to do (empty plan or all actions done). Idle.
@@ -538,79 +526,6 @@ class BrainNode(Node):
                 ns='rides_dropoff_lbl', id=i, color=ORANGE, size=LABEL_SIZE)
 
         mc.publish(self.pub_rides)
-
-    def publish_legend(self) -> None:
-        """One multi-line text marker that summarizes game state.
-
-        Shows clock + score, the brain's current target, and one line
-        per ride (index, price, seconds-until-drop, [carried?]). Positioned
-        in the map frame at LEGEND_POS so it sits off to the side of the
-        play area, not on top of the robot or the rides.
-        """
-        if not BRAIN_CONFIG.play_game:
-            return
-        if self.game_state is None:
-            return
-
-        lines: list[str] = []
-
-        # Clock + score header.
-        t_left = self._duration_to_s(self.game_state.game_time_left)
-        score = self.taxi_state.current_score if self.taxi_state else 0
-        lines.append(f'Time left: {t_left:5.1f}s')
-        lines.append(f'Score:     {score}')
-
-        # Set of (start, end) ride keys currently in the cab. Used to
-        # tag rides we're carrying in the per-ride list. (TaxiState.rides
-        # repeats Ride objects rather than indices, so we match on coords.)
-        carried_keys: set[tuple[float, float, float, float]] = set()
-        if self.taxi_state is not None:
-            for r in self.taxi_state.rides:
-                carried_keys.add(
-                    (r.start_point.x, r.start_point.y,
-                     r.end_point.x, r.end_point.y))
-
-        # Per-ride detail (pending rides only -- carried ones get
-        # repeated in the Plan: section with a [in cab] tag).
-        if not self.game_state.rides:
-            lines.append('(no rides)')
-        else:
-            lines.append('Rides:')
-            game_t = self._time_to_s(self.game_state.game_time)
-            for i, r in enumerate(self.game_state.rides):
-                drop_t = self._time_to_s(r.drop_time)
-                secs = max(0.0, drop_t - game_t)
-                key = (r.start_point.x, r.start_point.y,
-                       r.end_point.x, r.end_point.y)
-                carry = ' [in cab]' if key in carried_keys else ''
-                lines.append(
-                    f'  P{i}: ${r.price}  {secs:4.1f}s{carry}')
-
-        # Plan section: remaining actions in the cached plan, with cost.
-        if self.plan_seq is not None and len(self.plan_seq) > 1:
-            lines.append(f'Plan (cost={self.plan_cost:.2f}):')
-            for i in range(1, len(self.plan_seq)):
-                kind, idx, _ = self.plan_seq[i]
-                label = self.plan_labels.get(idx, f'#{idx}')
-                tag = '>' if i == self.plan_cursor else ' '
-                lines.append(f' {tag}{kind:<7s} {label}')
-        else:
-            lines.append('Plan: -')
-
-        mc = MarkersCreator(self)
-        mc.add_text(
-            '\n'.join(lines), LEGEND_POS[0], LEGEND_POS[1],
-            z=LEGEND_POS[2], ns='brain_legend',
-            color=YELLOW, size=LEGEND_SIZE)
-        mc.publish(self.pub_legend)
-
-    @staticmethod
-    def _time_to_s(t) -> float:
-        return t.sec + t.nanosec * 1e-9
-
-    @staticmethod
-    def _duration_to_s(d) -> float:
-        return d.sec + d.nanosec * 1e-9
 
     def publish_marker(self, pt: Point) -> None:
         """Pub the current-target dot at pt (red sphere, /brain_target_marker)."""
