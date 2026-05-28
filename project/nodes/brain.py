@@ -200,16 +200,8 @@ class BrainNode(Node):
         pose_xy = (self.robot_pose.pose.position.x,
                    self.robot_pose.pose.position.y)
 
-        def _to_ride(r) -> Ride:
-            sx, sy = r.start_point.x, r.start_point.y
-            ex, ey = r.end_point.x,   r.end_point.y
-            return Ride(key=(sx, sy, ex, ey),
-                        start_point=(sx, sy), end_point=(ex, ey),
-                        price=float(getattr(r, 'price', 0.0)),
-                        time_left_s=float('inf'))
-
-        game_rides = [_to_ride(r) for r in self.game_state.rides]
-        cab_rides  = ([_to_ride(r) for r in self.taxi_state.rides]
+        game_rides = [self._msg_to_ride(r) for r in self.game_state.rides]
+        cab_rides  = ([self._msg_to_ride(r) for r in self.taxi_state.rides]
                       if self.taxi_state is not None else [])
         return WorldSnapshot(
             now_s                = self.get_clock().now().nanoseconds * 1e-9,
@@ -262,33 +254,39 @@ class BrainNode(Node):
     def _publish_brain_target_marker(self, x: float, y: float) -> None:
         mc = MarkersCreator(self)
         mc.add_sphere_list(
-            [(x, y, 0.1)], ns='brain_target', color=RED, radius=0.125)
+            [(x, y, 0.1)], ns='brain_target', color=RED, radius=0.04)
         mc.publish(self.pub_marker)
 
     def publish_rides_markers(self) -> None:
         """Pub every ride: pickup + dropoff dots in distinct colors with
-        numbered text labels next to each.
+        time-based stable labels (P/D/C share the same i per passenger).
 
-        Renders both outstanding rides (game_state.rides, labeled P/D) AND
-        in-cab rides (taxi_state.rides, labeled C) so dropoffs stay visible
-        after pickup. ArUco anchors are shared across rides; labels at the
-        same anchor are stacked vertically so they don't z-fight in RViz.
+        Renders outstanding rides (game_state.rides, P/D) AND in-cab rides
+        (taxi_state.rides, C) so dropoffs stay visible after pickup. Labels
+        sharing an ArUco anchor are stacked vertically to avoid z-fighting.
         """
         if not self.cfg_brain.play_game:
             return
         if self.game_state is None and self.taxi_state is None:
             return
 
+        game_msg_rides = self.game_state.rides if self.game_state is not None else []
+        cab_msg_rides  = self.taxi_state.rides if self.taxi_state is not None else []
+
+        # Lift to Ride dataclasses so we can register them with the logic
+        # before reading back stable ids (cb_game/cb_taxi can fire before
+        # step() runs in the timer loop).
+        game_rides = [self._msg_to_ride(r) for r in game_msg_rides]
+        cab_rides  = [self._msg_to_ride(r) for r in cab_msg_rides]
+        self.logic.ensure_ride_ids(game_rides, cab_rides)
+
         mc = MarkersCreator(self)
         # Wipe previous markers first so vanished rides disappear.
         mc.add(MarkersCreator.delete_all().markers[0])
 
-        game_rides = self.game_state.rides if self.game_state is not None else []
-        cab_rides  = self.taxi_state.rides if self.taxi_state is not None else []
-
-        game_pickups  = [(r.start_point.x, r.start_point.y) for r in game_rides]
-        game_dropoffs = [(r.end_point.x,   r.end_point.y)   for r in game_rides]
-        cab_dropoffs  = [(r.end_point.x,   r.end_point.y)   for r in cab_rides]
+        game_pickups  = [r.start_point for r in game_rides]
+        game_dropoffs = [r.end_point   for r in game_rides]
+        cab_dropoffs  = [r.end_point   for r in cab_rides]
 
         if game_pickups:
             mc.add_sphere_list(
@@ -303,16 +301,20 @@ class BrainNode(Node):
         # near-identical coords (float drift) merge into one stack.
         LABEL_DY = LABEL_SIZE
         stacks: dict[tuple[float, float], list[tuple[str, str, int, tuple]]] = {}
-        for i, (pu, do) in enumerate(zip(game_pickups, game_dropoffs)):
-            ka = (round(pu[0], 2), round(pu[1], 2))
-            kb = (round(do[0], 2), round(do[1], 2))
-            stacks.setdefault(ka, []).append(('rides_pickup_lbl',  f'P{i}', i, pu))
-            stacks.setdefault(kb, []).append(('rides_dropoff_lbl', f'D{i}', i, do))
-        # Cab dropoffs use C{j} -- matches dashboard's TaxiState labeling.
-        for j, do in enumerate(cab_dropoffs):
-            kb = (round(do[0], 2), round(do[1], 2))
-            stacks.setdefault(kb, []).append(('rides_dropoff_lbl', f'C{j}',
-                                              1000 + j, do))
+        for r in game_rides:
+            i = self.logic._ride_ids.get(r.key, -1)
+            ka = (round(r.start_point[0], 2), round(r.start_point[1], 2))
+            kb = (round(r.end_point[0],   2), round(r.end_point[1],   2))
+            stacks.setdefault(ka, []).append(
+                ('rides_pickup_lbl',  f'P{i}', i, r.start_point))
+            stacks.setdefault(kb, []).append(
+                ('rides_dropoff_lbl', f'D{i}', i, r.end_point))
+        for r in cab_rides:
+            i = self.logic._ride_ids.get(r.key, -1)
+            kb = (round(r.end_point[0], 2), round(r.end_point[1], 2))
+            # Marker id offset so C{i} doesn't collide with D{i} in the same ns.
+            stacks.setdefault(kb, []).append(
+                ('rides_dropoff_lbl', f'C{i}', 10000 + i, r.end_point))
         for labels in stacks.values():
             for k, (ns, txt, idx, anchor) in enumerate(labels):
                 color = GREEN if ns == 'rides_pickup_lbl' else ORANGE
@@ -322,10 +324,27 @@ class BrainNode(Node):
 
         mc.publish(self.pub_rides)
 
+    @staticmethod
+    def _msg_to_ride(r) -> Ride:
+        sx, sy = r.start_point.x, r.start_point.y
+        ex, ey = r.end_point.x,   r.end_point.y
+        tl = r.ride_time_left
+        return Ride(
+            key=(sx, sy, ex, ey),
+            start_point=(sx, sy), end_point=(ex, ey),
+            price=float(getattr(r, 'price', 0.0)),
+            time_left_s=float(tl.sec) + float(tl.nanosec) * 1e-9)
+
     # --- telemetry ----------------------------------------------------------
 
     def _publish_telemetry(self) -> None:
-        logic_tel = self.logic.telemetry()
+        # Lift the latest ROS msgs to Ride dataclasses so the logic can emit
+        # per-ride stable labels parallel to the live msg arrays.
+        game_rides = ([self._msg_to_ride(r) for r in self.game_state.rides]
+                      if self.game_state is not None else [])
+        cab_rides  = ([self._msg_to_ride(r) for r in self.taxi_state.rides]
+                      if self.taxi_state is not None else [])
+        logic_tel = self.logic.telemetry(game_rides, cab_rides)
         brain_state = {
             'play_game':            self.cfg_brain.play_game,
             'initialpose_received': self.initialpose_received,

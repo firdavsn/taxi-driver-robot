@@ -204,6 +204,7 @@ export default class BrainPanel extends PanelBase {
 
   _renderGameDetail() {
     const gs = this._lastByTopic.get('/game_state')?.last_msg;
+    const status = this._parseStatus();
     const h = document.createElement('h4');
     h.className = 'brain-section';
     h.textContent = '/game_state';
@@ -224,12 +225,16 @@ export default class BrainPanel extends PanelBase {
     this.body.appendChild(meta);
 
     if (gs.rides?.length) {
-      this.body.appendChild(this._ridesTable(gs.rides, 'P'));
+      // ride_labels.game is parallel to gs.rides -- brain assigns time-based
+      // stable ids so P/D/C share the same i per passenger across lifecycle.
+      const labels = status?.ride_labels?.game ?? [];
+      this.body.appendChild(this._ridesTable(gs.rides, labels, 'P'));
     }
   }
 
   _renderTaxiDetail() {
     const ts = this._lastByTopic.get('/taxi_state')?.last_msg;
+    const status = this._parseStatus();
     const h = document.createElement('h4');
     h.className = 'brain-section';
     h.textContent = '/taxi_state';
@@ -247,11 +252,12 @@ export default class BrainPanel extends PanelBase {
     this.body.appendChild(meta);
 
     if (ts.rides?.length) {
-      this.body.appendChild(this._ridesTable(ts.rides, 'C'));
+      const labels = status?.ride_labels?.cab ?? [];
+      this.body.appendChild(this._ridesTable(ts.rides, labels, 'C'));
     }
   }
 
-  _ridesTable(rides, prefix) {
+  _ridesTable(rides, labels, prefix) {
     const tbl = document.createElement('table');
     tbl.className = 'brain-rides';
     const head = document.createElement('tr');
@@ -263,8 +269,11 @@ export default class BrainPanel extends PanelBase {
       const tlSec = (tl && tl.sec != null) ? (tl.sec + (tl.nanosec ?? 0) * 1e-9) : null;
       const sp = r.start_point ?? {x: 0, y: 0};
       const ep = r.end_point   ?? {x: 0, y: 0};
+      // Fallback to positional label only if brain hasn't tagged this ride
+      // yet (one-tick race between cb_game/cb_taxi and the next telemetry pub).
+      const tag = labels[i] || `${prefix}?`;
       tr.innerHTML =
-        `<td>${prefix}${i}</td>` +
+        `<td>${tag}</td>` +
         `<td>${r.price ?? '—'}</td>` +
         `<td>${this._fmtTime(tlSec)}</td>` +
         `<td>(${sp.x?.toFixed?.(2) ?? '—'}, ${sp.y?.toFixed?.(2) ?? '—'})</td>` +

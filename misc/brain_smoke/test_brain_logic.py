@@ -196,7 +196,7 @@ def test_logic_telemetry_keyset():
     logic = BrainLogic(BrainLogicConfig())
     keys = set(logic.telemetry().keys())
     assert keys == {'leg_state', 'leg_state_since_ns', 'current_target',
-                    'plan', 'graph'}, keys
+                    'plan', 'graph', 'ride_labels'}, keys
     assert 'fsm' not in keys
     assert 'fsm_since_s' not in keys
     assert 'goal_sent_s' not in keys
@@ -250,7 +250,7 @@ def test_wire_payload_schema_byte_compatible():
     expected_keys = {
         'leg_state', 'leg_state_since_ns', 't_ns', 'play_game',
         'initialpose_received', 'goal_sent_age_s', 'game',
-        'recent_pickups', 'graph', 'current_target', 'plan'}
+        'recent_pickups', 'graph', 'current_target', 'plan', 'ride_labels'}
     assert set(payload.keys()) == expected_keys, \
         f'wire schema drift: got {set(payload.keys()) ^ expected_keys}'
 

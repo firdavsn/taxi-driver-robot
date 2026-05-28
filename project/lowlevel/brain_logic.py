@@ -221,11 +221,19 @@ class BrainLogic:
         self.plan_cursor: int = 1
         # plan_labels is the REPLAN-TIME label (fallback). plan_keys maps each
         # plan_seq idx to a stable RideKey so we can relabel live each tick
-        # against the current snap's game/cab positions -- otherwise the
-        # dashboard freezes its labels while RViz re-numbers (P0/P2 drift).
+        # against the current snap's positions.
         self.plan_labels: dict[int, str] = {}
         self.plan_keys:   dict[int, RideKey] = {}
         self._live_labels: dict[RideKey, str] = {}
+        # Stable passenger ids. P/D/C share the same i per passenger for life.
+        # Initial batch (first tick that sees any rides) is sorted by
+        # ride_time_left ASC so the soonest-to-expire pre-existing passenger
+        # gets P0. After that, ids are assigned in msg arrival order -- a
+        # newcomer with shorter time_left never displaces existing ids.
+        # Persistent across initialpose resets.
+        self._ride_ids: dict[RideKey, int] = {}
+        self._next_ride_id: int = 0
+        self._initial_batch_done: bool = False
         self.true_pickups:  list[tuple[float, float]] = []
         self.true_dropoffs: list[tuple[float, float]] = []
         # leg
@@ -242,20 +250,48 @@ class BrainLogic:
         self.fsm = new_state
         self.fsm_since_s = now_s
 
-    def _refresh_live_labels(self, w: WorldSnapshot) -> None:
-        """Rebuild RideKey -> label map from the current snap's positions.
+    def ensure_ride_ids(self, game_rides: list[Ride],
+                        cab_rides:  list[Ride]) -> None:
+        """Assign stable ids to any newly-seen rides.
 
-        RViz publishes labels off the SAME live position (publish_rides_markers
-        iterates self.game_state.rides). By re-deriving labels here we keep
-        the dashboard's plan/scoreboard tags in sync with RViz across ride
-        completions / reorders, instead of holding whatever labels happened
-        to be assigned at the last _replan tick.
+        First non-empty batch is sorted ASC by time_left_s so the
+        soonest-expiring pre-existing passenger gets P0. Later batches
+        preserve msg arrival order, so a newcomer with a shorter ride
+        time never displaces an existing id. Idempotent and cheap -- safe
+        to call from cb_game/cb_taxi as well as step().
         """
+        # Collect new keys preserving msg arrival order; dedup across both lists.
+        new_keys:  list[RideKey] = []
+        new_times: list[float]   = []
+        seen_now:  set[RideKey]  = set()
+        for r in list(game_rides) + list(cab_rides):
+            if r.key in self._ride_ids or r.key in seen_now:
+                continue
+            seen_now.add(r.key)
+            new_keys.append(r.key)
+            new_times.append(r.time_left_s)
+        if not new_keys:
+            return
+        if not self._initial_batch_done:
+            # Sort the initial batch by time_left ASC, then mark done.
+            order = sorted(range(len(new_keys)), key=lambda i: new_times[i])
+            new_keys = [new_keys[i] for i in order]
+            self._initial_batch_done = True
+        for key in new_keys:
+            self._ride_ids[key] = self._next_ride_id
+            self._next_ride_id += 1
+
+    def _refresh_live_labels(self, w: WorldSnapshot) -> None:
+        """Build RideKey -> label using stable ride ids (P/C share i)."""
         live: dict[RideKey, str] = {}
-        for j, r in enumerate(w.game_rides):
-            live[r.key] = f'P{j}'
-        for j, r in enumerate(w.cab_rides):
-            live[r.key] = f'C{j}'
+        for r in w.game_rides:
+            i = self._ride_ids.get(r.key)
+            if i is not None:
+                live[r.key] = f'P{i}'
+        for r in w.cab_rides:
+            i = self._ride_ids.get(r.key)
+            if i is not None:
+                live[r.key] = f'C{i}'
         self._live_labels = live
 
     def _label_for(self, idx: int) -> str:
@@ -273,8 +309,9 @@ class BrainLogic:
     def step(self, w: WorldSnapshot, ev: Events) -> Action:
         cfg = self.cfg
 
-        # Live-relabel before any early returns so telemetry built from the
-        # post-step snapshot always reflects current game/cab positions.
+        # Assign stable ids first, then build the live label map. Both must
+        # run before any early returns so telemetry stays in sync.
+        self.ensure_ride_ids(w.game_rides, w.cab_rides)
         self._refresh_live_labels(w)
 
         # --- initialpose edge ---
@@ -357,28 +394,31 @@ class BrainLogic:
         if robot_snap is None:
             return None
 
-        # Carried: from cab rides. r.key carried through tuple position [5]
-        # so _replan can record per-plan-idx RideKey for live relabeling.
+        # Carried: from cab rides. Labels use stable ride ids (C{i} same i
+        # as the passenger's prior P{i}). r.key carried at tuple[5] so
+        # _replan can record per-plan-idx RideKey for live relabeling.
         carried_keys: set[RideKey] = set()
         carried = []
-        for j, r in enumerate(w.cab_rides):
+        for r in w.cab_rides:
             pu = _snap_to_prm(r.start_point, w.prm_nodes)
             do = _snap_to_prm(r.end_point, w.prm_nodes)
             if pu is None or do is None:
                 continue
-            carried.append((f'C{j}', pu, do, r.start_point, r.end_point, r.key))
+            i = self._ride_ids.get(r.key, -1)
+            carried.append((f'C{i}', pu, do, r.start_point, r.end_point, r.key))
             carried_keys.add(r.key)
 
         # Pending: from game rides, minus anything already in the cab.
         pending = []
-        for j, r in enumerate(w.game_rides):
+        for r in w.game_rides:
             if r.key in carried_keys:
                 continue
             pu = _snap_to_prm(r.start_point, w.prm_nodes)
             do = _snap_to_prm(r.end_point, w.prm_nodes)
             if pu is None or do is None:
                 continue
-            pending.append((f'P{j}', pu, do, r.start_point, r.end_point, r.key))
+            i = self._ride_ids.get(r.key, -1)
+            pending.append((f'P{i}', pu, do, r.start_point, r.end_point, r.key))
 
         if not carried and not pending:
             return None
@@ -427,16 +467,33 @@ class BrainLogic:
 
     # --- telemetry ----------------------------------------------------------
 
-    def telemetry(self) -> dict:
-        """Logic-owned subset of the /brain/status wire payload. The brain
-        shell merges this with its own state via build_wire_payload()."""
+    def label_for_key(self, key: RideKey, prefix: str) -> str:
+        """Build a stable {prefix}{i} label for a ride. Returns empty
+        string if the key was never registered (shouldn't happen if
+        ensure_ride_ids() ran first)."""
+        i = self._ride_ids.get(key)
+        return f'{prefix}{i}' if i is not None else ''
+
+    def telemetry(self, game_rides: list[Ride] | None = None,
+                  cab_rides:  list[Ride] | None = None) -> dict:
+        """Logic-owned subset of the /brain/status wire payload. Optional
+        game/cab lists let the brain shell embed per-ride stable labels
+        parallel to /game_state.rides and /taxi_state.rides for the
+        dashboard tables."""
         now_ns = int(self.fsm_since_s * 1e9)
+        ride_labels = None
+        if game_rides is not None or cab_rides is not None:
+            ride_labels = {
+                'game': [self.label_for_key(r.key, 'P') for r in (game_rides or [])],
+                'cab':  [self.label_for_key(r.key, 'C') for r in (cab_rides  or [])],
+            }
         return {
             'leg_state':          self.fsm.lower(),       # init | idle | driving
             'leg_state_since_ns': now_ns,
             'current_target':     self._build_current_target(),
             'plan':               self._build_plan_dict(),
             'graph':              {'prm_nodes': 0, 'prm_edges': 0},  # brain overwrites
+            'ride_labels':        ride_labels,
         }
 
     def _build_current_target(self) -> dict | None:
