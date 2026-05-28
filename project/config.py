@@ -5,18 +5,10 @@ Per-node + cross-cutting dataclass registry.
 """
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from enum import Enum
 
 from project.lowlevel.planner import PlannerConfig
-
-
-# Source-tree PRM cache dir. `__file__` = src/project/project/config.py ->
-# join '..' once -> src/project/cache/. Used for the default prm_cache_path
-# below; regen via `ros2 run project build_prm_cache <map.yaml>`.
-_PRM_CACHE_DIR = os.path.normpath(
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'cache'))
 
 
 # =============================================================================
@@ -339,10 +331,11 @@ class PlannerNodeConfig:
         alley_density_thresh   = 0.25,
         alley_jitter_m         = 0.04,
         # Pre-built roadmap. None -> sample fresh on 1st plan().
-        # Regen: `ros2 run project build_prm_cache <map.yaml>`. cb_map raises
+        # Filename only (rel to pkgdir('project')/cache after colcon install)
+        # OR an absolute path. Regen: `ros2 run project build_prm_cache ...`
+        # then `colcon build --packages-select project`. cb_map raises
         # PRMCacheMismatchError if map sha / any sampling knob above drifted.
-        prm_cache_path = os.path.join(
-            _PRM_CACHE_DIR, 'churchsidemaze1.prm.npz'),
+        prm_cache_path = 'churchsidemaze1.prm.npz',
     ))
     allow_replan: bool = True            # False => obstacle map stays static-only
     prm_viz_period_s: float = 10.0       # /prm_samples_markers re-broadcast [s]

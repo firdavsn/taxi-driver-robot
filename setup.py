@@ -11,6 +11,7 @@ otherfiles = [
     ('share/' + package_name + '/launch', glob('launch/*.launch.py')),
     ('share/' + package_name + '/urdf',   glob('urdf/*')),
     ('share/' + package_name + '/rviz',   glob('rviz/*')),
+    ('share/' + package_name + '/cache',  glob('cache/*.prm.npz')),
 ]
 
 setup(

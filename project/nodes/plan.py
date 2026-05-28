@@ -219,15 +219,20 @@ class PlannerNode(RclpyNode):
         self.get_logger().info(
             f"Map loaded: {W}x{H} @ {info.resolution:.4f} m/cell, "
             f"origin=({self.map_origin[0]:.2f}, {self.map_origin[1]:.2f})")
-        # Opt-in PRM cache load. Resolve current map yaml the same way the
-        # launch file does (shared169 share dir) so we can re-hash the .pgm
-        # and compare against the cache's stored sha. Fail loud on mismatch.
+        # Opt-in PRM cache load. cfg.prm_cache_path may be absolute or rel
+        # (resolved against pkgdir('project')/cache, populated by setup.py
+        # data_files at colcon build time). Map yaml resolved the same way
+        # the launch file does, so we can re-hash the .pgm against the
+        # cache's stored sha. Fail loud on mismatch.
         if self.cfg.prm_cache_path:
+            cpath = self.cfg.prm_cache_path
+            if not os.path.isabs(cpath):
+                cpath = os.path.join(
+                    get_package_share_directory('project'), 'cache', cpath)
             map_yaml = os.path.join(get_package_share_directory('shared169'),
                                     PLANNER_CONFIG.map.map_file)
             try:
-                self.planner.load_prm_cache(self.cfg.prm_cache_path,
-                                            map_yaml=map_yaml)
+                self.planner.load_prm_cache(cpath, map_yaml=map_yaml)
             except prm_cache.PRMCacheMismatchError as e:
                 self.get_logger().error(
                     f"PRM cache mismatch -- rebuild required:\n{e}")
