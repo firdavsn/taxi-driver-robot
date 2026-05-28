@@ -1,11 +1,10 @@
 """
 build_prm_cache.py
 
-Offline PRM cache builder. Reads a ROS map yaml, samples + validates the
-PRM using PLANNER_CONFIG.planner, persists samples + validated edges to
-.npz. Loaded at runtime via Planner.load_prm_cache.
+Offline PRM cache builder: yaml -> samples + validated edges -> .npz.
+Consumed at runtime by Planner.load_prm_cache.
 
-Usage:  ros2 run project build_prm_cache <map.yaml> [--out PATH] [--force] [--seed N]
+Usage: ros2 run project build_prm_cache <map.yaml> [--out PATH] [--force] [--seed N]
 """
 from __future__ import annotations
 
@@ -21,9 +20,7 @@ from project.lowlevel.world import OccupancyGridWorld
 
 
 def _default_out(map_yaml: str) -> str:
-    """`<repo>/src/project/cache/<map-stem>.prm.npz`."""
-    # Script lives at src/project/project/scripts/build_prm_cache.py;
-    # cache dir is src/project/cache (sibling of `project/`).
+    """src/project/cache/<stem>.prm.npz rel to this script's pkg root."""
     here = os.path.dirname(os.path.abspath(__file__))
     pkg_root = os.path.abspath(os.path.join(here, '..', '..'))
     cache_dir = os.path.join(pkg_root, 'cache')
@@ -32,7 +29,7 @@ def _default_out(map_yaml: str) -> str:
 
 
 def _resolve_pgm(map_yaml: str) -> str:
-    """Same logic as prm_cache._check_compat / world.from_map_yaml."""
+    """Yaml -> abs pgm path."""
     import yaml
     with open(map_yaml) as f:
         meta = yaml.safe_load(f)

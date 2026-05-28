@@ -330,12 +330,12 @@ class PlannerNodeConfig:
         alley_density_radius_m = 0.4,   # ~half alley width in this arena
         alley_density_thresh   = 0.25,
         alley_jitter_m         = 0.04,
-        # Pre-built roadmap. None -> sample fresh on 1st plan().
-        # Filename only (rel to pkgdir('project')/cache after colcon install)
-        # OR an absolute path. Regen: `ros2 run project build_prm_cache ...`
-        # then `colcon build --packages-select project`. cb_map raises
-        # PRMCacheMismatchError if map sha / any sampling knob above drifted.
+        # Pre-built roadmap; None = build fresh on 1st plan().
+        # Filename rel to pkgdir('project')/cache, or absolute path.
+        # Regen: build_prm_cache + colcon build. cb_map raises on drift.
         prm_cache_path = 'churchsidemaze1.prm.npz',
+        use_surgical_dyn_diff   = True,    # see PlannerConfig docstring
+        dyn_diff_fallback_frac  = 0.05,
     ))
     allow_replan: bool = True            # False => obstacle map stays static-only
     prm_viz_period_s: float = 10.0       # /prm_samples_markers re-broadcast [s]

@@ -219,11 +219,7 @@ class PlannerNode(RclpyNode):
         self.get_logger().info(
             f"Map loaded: {W}x{H} @ {info.resolution:.4f} m/cell, "
             f"origin=({self.map_origin[0]:.2f}, {self.map_origin[1]:.2f})")
-        # Opt-in PRM cache load. cfg.prm_cache_path may be absolute or rel
-        # (resolved against pkgdir('project')/cache, populated by setup.py
-        # data_files at colcon build time). Map yaml resolved the same way
-        # the launch file does, so we can re-hash the .pgm against the
-        # cache's stored sha. Fail loud on mismatch.
+        # Opt-in cache load; rel paths resolve to pkgdir('project')/cache.
         if self.cfg.prm_cache_path:
             cpath = self.cfg.prm_cache_path
             if not os.path.isabs(cpath):

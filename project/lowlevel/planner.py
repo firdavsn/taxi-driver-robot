@@ -100,9 +100,13 @@ class PlannerConfig:
     alley_jitter_m:         float = 0.05    # gaussian jitter std [m]
 
     # ---- Cache load -----
-    # Abs path to .npz built by `ros2 run project build_prm_cache`. None ->
-    # build PRM fresh on first plan() (legacy behavior).
-    prm_cache_path: str | None = None
+    prm_cache_path: str | None = None    # .npz from build_prm_cache; None=fresh
+
+    # ---- Dyn-diff surgical invalidation -----
+    # On version bump w/ footprint: recheck only edges in flipped cells.
+    # False = legacy wipe + lazy revalidate.
+    use_surgical_dyn_diff:  bool  = True
+    dyn_diff_fallback_frac: float = 0.05  # frac of cells -> legacy wipe
 
 
 # ---- Sampler abstraction -------------------------------------------------
@@ -227,17 +231,41 @@ class Planner:
         self.sampler = sampler or _make_sampler(
             self.cfg, world, self._py_rng, self._np_rng)
 
-        # Lazy PRM cache: topology built once per world; edge validity lazy +
-        # sticky-by-world-version (version bump drops validities, not topology).
+        # Lazy PRM: topology cached per-world; edge validity lazy + sticky.
         self._prm_world: World | None = None
         self._prm_world_version: int = 0
         self._prm_nodes: list[Node] | None = None
         self._prm_kdtree: KDTree | None = None
         self._prm_adj: list[list[tuple[int, float]]] | None = None
-        # Free edges -> cost-bias factor (>=1.0). Blocked edges -> in set.
-        # Absent from both = unchecked. (i, j) keys w/ i < j.
+        # _edge_factor          = free; val=cost factor (>=1.0)
+        # _edge_blocked_static  = pure-static blocked; never cleared
+        # _edge_blocked_dyn     = runtime/dyn blocked; flipped by dyn diffs
+        # absent from all three = unchecked. keys = (i, j) w/ i<j.
         self._edge_factor: dict[tuple[int, int], float] = {}
-        self._edge_blocked: set[tuple[int, int]] = set()
+        self._edge_blocked_static: set[tuple[int, int]] = set()
+        self._edge_blocked_dyn:    set[tuple[int, int]] = set()
+        # Footprint: built on load_prm_cache; drives _apply_dyn_diff.
+        self._footprint: "EdgeFootprintIndex | None" = None
+        self._edge_ids: dict[tuple[int, int], int] = {}
+        self._id_to_edge: list[tuple[int, int]] = []
+        self._next_edge_id: int = 0
+        self._last_dyn_snapshot: np.ndarray | None = None
+
+    @property
+    def _edge_blocked(self) -> set[tuple[int, int]]:
+        """Union view: static | dyn."""
+        return self._edge_blocked_static | self._edge_blocked_dyn
+
+    def _alloc_edge_id(self, key: tuple[int, int]) -> int:
+        """Stable int id for (i,j); idempotent."""
+        eid = self._edge_ids.get(key)
+        if eid is not None:
+            return eid
+        eid = self._next_edge_id
+        self._next_edge_id += 1
+        self._edge_ids[key] = eid
+        self._id_to_edge.append(key)
+        return eid
 
     # ---- Mutators --------------------------------------------------------
 
@@ -514,16 +542,86 @@ class Planner:
         return self._prm_query(start, goal)
 
     def _prm_ensure_cached(self) -> None:
-        """Build topology if absent; clear validities on world-version bump."""
+        """Build topology if absent; surgical-diff or wipe on world bump.
+
+        Static-blocked entries always survive.
+        """
         v_now = _world_version(self.world)
         if self._prm_world is not self.world:
             self._prm_build()
             self._prm_world_version = v_now
-        elif v_now != self._prm_world_version:
-            # Dyn mutations -> drop sticky edge validities; topology stays.
+            return
+        if v_now == self._prm_world_version:
+            return
+        self._prm_world_version = v_now
+        if (self.cfg.use_surgical_dyn_diff
+                and self._footprint is not None
+                and self._prm_nodes is not None):
+            self._apply_dyn_diff()
+        else:
             self._edge_factor.clear()
-            self._edge_blocked.clear()
-            self._prm_world_version = v_now
+            self._edge_blocked_dyn.clear()
+
+    def _apply_dyn_diff(self) -> None:
+        """Recheck edges whose footprint touches dyn-flipped cells.
+
+        Falls back to legacy wipe past dyn_diff_fallback_frac.
+        """
+        cur = getattr(self.world, '_dyn_mask', None)
+        if cur is None:
+            return                              # world stub w/o dyn layer
+        prev = self._last_dyn_snapshot
+        if prev is None or prev.shape != cur.shape:
+            self._last_dyn_snapshot = cur.copy()
+            return
+        changed = cur ^ prev
+        n_changed = int(changed.sum())
+        if n_changed == 0:
+            return
+        total = changed.size
+        if n_changed > self.cfg.dyn_diff_fallback_frac * total:
+            self.logger.info(
+                f"_apply_dyn_diff: catastrophic ({n_changed}/{total} cells); "
+                f"falling back to legacy wipe + lazy")
+            self._edge_factor.clear()
+            self._edge_blocked_dyn.clear()
+            self._last_dyn_snapshot = cur.copy()
+            return
+        changed_vu = np.argwhere(changed)
+        affected = self._footprint.edges_touching(changed_vu)
+        if not affected:
+            self._last_dyn_snapshot = cur.copy()
+            return
+        nodes = self._prm_nodes
+        n_flip_blocked = 0
+        n_flip_free    = 0
+        n_factor_only  = 0
+        for eid in affected:
+            i, j = self._id_to_edge[eid]
+            key = (i, j) if i < j else (j, i)
+            if key in self._edge_blocked_static:
+                continue
+            free, d_min = self._check_segment(nodes[i], nodes[j])
+            was_free = key in self._edge_factor
+            self._edge_factor.pop(key, None)
+            self._edge_blocked_dyn.discard(key)
+            if free:
+                self._edge_factor[key] = self._cost_factor(d_min)
+                if not was_free:
+                    n_flip_free += 1
+                else:
+                    n_factor_only += 1
+            else:
+                self._edge_blocked_dyn.add(key)
+                if was_free:
+                    n_flip_blocked += 1
+        self.logger.info(
+            f"_apply_dyn_diff: {n_changed} cells changed -> "
+            f"{len(affected)} edges checked: "
+            f"+{n_flip_blocked} newly-blocked, "
+            f"+{n_flip_free} newly-free, "
+            f"{n_factor_only} factor-only refresh")
+        self._last_dyn_snapshot = cur.copy()
 
     def _prm_build(self) -> None:
         """Sample free nodes; KDTree K-NN -> adjacency (no validity check)."""
@@ -562,31 +660,26 @@ class Planner:
         self._prm_kdtree = kdtree
         self._prm_adj = adj
         self._edge_factor.clear()
-        self._edge_blocked.clear()
+        self._edge_blocked_static.clear()
+        self._edge_blocked_dyn.clear()
+        self._edge_ids.clear()
+        self._id_to_edge.clear()
+        self._next_edge_id = 0
+        self._footprint = None
+        self._last_dyn_snapshot = None
         self._prm_world = self.world
 
     def build_prm_topology(self) -> None:
-        """Trigger sampling + KNN adjacency build (no edge validation).
-
-        Public alias for _prm_build, used by the offline cache builder.
-        Edges become valid on first plan() call (lazy), or eagerly via
-        validate_all_edges().
-        """
+        """Public alias for _prm_build (sampling + KNN; no edge validity)."""
         self._prm_build()
 
     def validate_all_edges(self
                            ) -> tuple[int, int, np.ndarray, np.ndarray,
                                       np.ndarray]:
-        """Drain _prm_adj into _edge_factor + _edge_blocked (eager).
+        """Eager-validate every (i<j) in _prm_adj.
 
-        Walks every undirected (i, j) i<j in adjacency; calls _check_segment.
-        After this, _prm_edge_free is a pure dict lookup.
-
-        Returns:
-          n_free, n_blocked  -- counts
-          edges_ij           -- int32 [E_free, 2], i<j
-          edge_min_edt       -- float32 [E_free]; aligned w/ edges_ij
-          blocked_ij         -- int32 [E_blocked, 2], i<j
+        Returns: n_free, n_blocked, edges_ij [E_free,2], edge_min_edt
+        [E_free], blocked_ij [E_blocked,2].
         """
         if self._prm_adj is None or self._prm_nodes is None:
             raise RuntimeError(
@@ -607,6 +700,7 @@ class Planner:
                     np.zeros((0, 2), dtype=np.int32))
         # Sorted -> determinism (same seed yields identical cache bytes).
         step = max(1, total // 10)
+        # Pure-static world (build script has no dyn) -> blocked = static.
         for n_done, (i, j) in enumerate(sorted(pairs)):
             free, d_min = self._check_segment(nodes[i], nodes[j])
             if free:
@@ -614,7 +708,7 @@ class Planner:
                 free_ij.append((i, j))
                 free_edt.append(float(d_min))
             else:
-                self._edge_blocked.add((i, j))
+                self._edge_blocked_static.add((i, j))
                 blocked_ij.append((i, j))
             if (n_done + 1) % step == 0:
                 self.logger.info(
@@ -630,14 +724,13 @@ class Planner:
         )
 
     def load_prm_cache(self, path: str, map_yaml: str) -> None:
-        """Pre-populate PRM from .npz cache; raises on header mismatch.
+        """Pre-populate PRM from .npz; raises PRMCacheMismatchError on drift.
 
-        Must be called before first plan(). map_yaml = current yaml path;
-        its .pgm is re-hashed + compared to the cache's map_sha256. Cost
-        factor is recomputed at load time from current
-        clearance_bias_alpha/scale (only edge min-EDT is persisted).
+        Call before first plan(). map_yaml re-hashed vs cache map_sha256.
+        Cost factor recomputed from current bias knobs (cache stores min-EDT).
         """
         from project.lowlevel import prm_cache as _pc
+        from project.lowlevel.edge_footprint import EdgeFootprintIndex
         blob = _pc.load(path, expected_cfg=self.cfg, map_yaml=map_yaml)
         n = int(blob.xs.size)
         nodes = [Node(float(blob.xs[i]), float(blob.ys[i]),
@@ -645,9 +738,8 @@ class Planner:
         kdtree = (KDTree(np.column_stack(
             [blob.xs, blob.ys]).astype(np.float32))
                   if n > 0 else None)
-        # Rebuild adj from edges_ij U knn_blocked_ij (original KNN set).
-        # Adj must include blocked entries so _prm_edge_free can short-
-        # circuit on them; A* prunes via _edge_blocked.
+        # Adj = KNN union (free + blocked); blocked entries needed so
+        # _prm_edge_free short-circuits via _edge_blocked.
         adj: list[list[tuple[int, float]]] = [[] for _ in range(n)]
         def _add(i: int, j: int) -> None:
             d = nodes[i].distance(nodes[j])
@@ -658,29 +750,59 @@ class Planner:
         for i, j in blob.knn_blocked_ij.tolist():
             _add(int(i), int(j))
         self._edge_factor.clear()
-        self._edge_blocked.clear()
+        self._edge_blocked_static.clear()
+        self._edge_blocked_dyn.clear()
+        self._edge_ids.clear()
+        self._id_to_edge.clear()
+        self._next_edge_id = 0
+        # Hydrate factor + assign edge IDs (free first, then static-blocked).
+        free_pairs: list[tuple[tuple[int, int], float]] = []
         for (i, j), d_min in zip(blob.edges_ij.tolist(),
                                  blob.edge_min_edt.tolist()):
-            self._edge_factor[(int(i), int(j))] = self._cost_factor(
-                float(d_min))
+            key = (int(i), int(j))
+            self._edge_factor[key] = self._cost_factor(float(d_min))
+            self._alloc_edge_id(key)
+            free_pairs.append((key, float(d_min)))
         for i, j in blob.knn_blocked_ij.tolist():
-            self._edge_blocked.add((int(i), int(j)))
+            key = (int(i), int(j))
+            self._edge_blocked_static.add(key)
+            self._alloc_edge_id(key)
         self._prm_nodes = nodes
         self._prm_kdtree = kdtree
         self._prm_adj = adj
+        # Footprint over free U static-blocked (full KNN candidate set).
+        all_edges: list[tuple[int, int]] = (
+            [k for k, _ in free_pairs]
+            + [tuple(map(int, p)) for p in blob.knn_blocked_ij.tolist()])
+        all_eids = [self._edge_ids[k] for k in all_edges]
+        coords_xy = np.column_stack(
+            [blob.xs, blob.ys]).astype(np.float32, copy=False) if n > 0 \
+            else np.zeros((0, 2), dtype=np.float32)
+        w = self.world
+        self._footprint = EdgeFootprintIndex.build(
+            coords_xy, all_edges, all_eids,
+            H=getattr(w, 'H', 0), W=getattr(w, 'W', 0),
+            res=getattr(w, 'res', self.cfg.connect_step),
+            ox=getattr(w, 'ox', 0.0), oy=getattr(w, 'oy', 0.0),
+            connect_step=self.cfg.connect_step,
+            clearance_m=self.cfg.clearance_m)
+        # _apply_dyn_diff keys subsequent diffs off this snapshot.
+        dyn = getattr(self.world, '_dyn_mask', None)
+        self._last_dyn_snapshot = dyn.copy() if dyn is not None else None
         self._prm_world = self.world
         self._prm_world_version = _world_version(self.world)
+        fp = self._footprint.stats()
         self.logger.info(
             f"PRM cache loaded: {n} samples, "
             f"{len(self._edge_factor)} free edges, "
-            f"{len(self._edge_blocked)} blocked edges from {path!r}")
+            f"{len(self._edge_blocked_static)} static-blocked edges; "
+            f"footprint: {int(fp['cells'])} cells / "
+            f"{fp['avg_cells_per_edge']:.1f} cells/edge from {path!r}")
 
     def extend_prm(self, n_extra: int) -> int:
-        """Append n_extra new samples; KNN-connect + eager-validate new edges.
+        """Append samples; KNN-connect + validate new edges; returns n_free.
 
-        In-memory only; no cache write-back. Bootstraps via
-        build_prm_topology() if PRM not yet populated. Returns count of
-        free edges added.
+        In-memory only; bootstraps via build_prm_topology if PRM empty.
         """
         if n_extra <= 0:
             return 0
@@ -707,18 +829,26 @@ class Planner:
                 if j == i:
                     continue
                 key = (i, j) if i < j else (j, i)
-                if key in self._edge_factor or key in self._edge_blocked:
+                if (key in self._edge_factor
+                        or key in self._edge_blocked_static
+                        or key in self._edge_blocked_dyn):
                     continue
-                d = self._prm_nodes[i].distance(self._prm_nodes[j])
+                a = self._prm_nodes[i]
+                b = self._prm_nodes[j]
+                d = a.distance(b)
                 self._prm_adj[i].append((j, d))
                 self._prm_adj[j].append((i, d))
-                free, d_min = self._check_segment(
-                    self._prm_nodes[i], self._prm_nodes[j])
+                free, d_min = self._check_segment(a, b)
                 if free:
                     self._edge_factor[key] = self._cost_factor(d_min)
                     n_free_added += 1
                 else:
-                    self._edge_blocked.add(key)
+                    # Conservative: dyn-bucket (might actually be static).
+                    self._edge_blocked_dyn.add(key)
+                # No footprint = no cache loaded; legacy wipe handles invalidation.
+                if self._footprint is not None:
+                    eid = self._alloc_edge_id(key)
+                    self._footprint.add_edge(eid, a.x, a.y, b.x, b.y)
         self.logger.info(
             f"extend_prm: +{len(new_nodes)} samples "
             f"(N={n_total}), +{n_free_added} free edges")
@@ -741,16 +871,22 @@ class Planner:
         factor = self._edge_factor.get(key)
         if factor is not None:
             return True, factor
-        if key in self._edge_blocked:
+        if key in self._edge_blocked_static or key in self._edge_blocked_dyn:
             return False, 1.0
         a = self._prm_nodes[i]
         b = self._prm_nodes[j]
         free, dist_min = self._check_segment(a, b)
         if not free:
-            self._edge_blocked.add(key)
+            self._edge_blocked_dyn.add(key)        # conservative bucket
+            if self._footprint is not None:
+                eid = self._alloc_edge_id(key)
+                self._footprint.add_edge(eid, a.x, a.y, b.x, b.y)
             return False, 1.0
         factor = self._cost_factor(dist_min)
         self._edge_factor[key] = factor
+        if self._footprint is not None:
+            eid = self._alloc_edge_id(key)
+            self._footprint.add_edge(eid, a.x, a.y, b.x, b.y)
         return True, factor
 
     def _prm_query(self, start: Node, goal: Node) -> list[Node] | None:

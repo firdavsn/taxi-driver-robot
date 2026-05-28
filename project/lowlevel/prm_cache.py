@@ -113,10 +113,9 @@ def save(path: str, blob: PRMCacheBlob) -> None:
 
 
 def load(path: str, expected_cfg: Any, map_yaml: str) -> PRMCacheBlob:
-    """Read .npz; refuse on schema/map/param mismatch.
+    """Read .npz; raise PRMCacheMismatchError on schema/map/param mismatch.
 
-    map_yaml = current yaml path; its .pgm is re-hashed and compared to
-    the stored map_sha256.
+    map_yaml: current path; its .pgm is re-hashed vs cache's map_sha256.
     """
     if not os.path.exists(path):
         raise PRMCacheMismatchError(f"cache not found: {path}")
@@ -142,7 +141,7 @@ def _check_compat(meta: dict[str, Any], cfg: Any, map_yaml: str) -> None:
         diffs.append(f"schema_version: cache={meta.get('schema_version')!r} "
                      f"vs code={SCHEMA_VERSION}")
     # Re-resolve current pgm path from current yaml; hash it.
-    import yaml as _yaml  # local import: avoid hard dep on yaml at module top
+    import yaml as _yaml
     with open(map_yaml) as f:
         ymeta = _yaml.safe_load(f)
     img = ymeta['image']
