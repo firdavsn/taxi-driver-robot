@@ -120,8 +120,8 @@ export default class BrainPanel extends PanelBase {
     // ---- scoreboard (labeled, no decorative emoji) ----
     if (s?.game) {
       const g = s.game;
-      const cost = s.plan?.cost;
-      const costStr = (cost == null) ? '—' : `${cost.toFixed(2)} m`;
+      const score = s.plan?.score;
+      const scoreStr = (score == null) ? '—' : score.toFixed(2);
       const cab    = (g.cab && g.cab.length) ? g.cab.join(', ') : 'empty';
       const sb = document.createElement('div');
       sb.className = 'brain-row';
@@ -130,7 +130,7 @@ export default class BrainPanel extends PanelBase {
         ` &nbsp;·&nbsp; rides remaining <b>${g.rides_remaining}</b>` +
         ` &nbsp;·&nbsp; time left <b>${this._fmtTime(g.time_left_s)}</b>` +
         ` &nbsp;·&nbsp; carrying ${cab}` +
-        ` &nbsp;·&nbsp; route ${costStr}`;
+        ` &nbsp;·&nbsp; score ${scoreStr}`;
       this.body.appendChild(sb);
     }
 

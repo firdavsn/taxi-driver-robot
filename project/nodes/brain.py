@@ -27,7 +27,7 @@ from game_msgs.msg import GameState, TaxiState
 
 from project.config import BRAIN_CONFIG, BRAIN_LOGIC_CONFIG
 from project.lowlevel.brain_logic import (
-    BrainLogic, Ride, WorldSnapshot, Events, build_wire_payload)
+    BrainLogic, Ride, WorldSnapshot, Events, build_wire_payload, msg_to_ride)
 from project.nodes.util import GREEN, MarkersCreator, ORANGE, RED
 
 # Ride viz: small sphere at the point, label nudged to the side so the dot
@@ -43,8 +43,8 @@ class BrainNode(Node):
         self.cfg_brain = BRAIN_CONFIG
         self.logic     = BrainLogic(BRAIN_LOGIC_CONFIG)
 
-        # Latest-message caches.
         self.game_state: GameState | None = None
+        self._game_state_rx_s: float | None = None  # None until cb_game fires
         self.taxi_state: TaxiState | None = None
         self.robot_pose: PoseStamped | None = None
         self.prm_nodes: list[tuple[float, float]] = []
@@ -95,6 +95,7 @@ class BrainNode(Node):
 
     def cb_game(self, msg: GameState) -> None:
         self.game_state = msg
+        self._game_state_rx_s = self.get_clock().now().nanoseconds * 1e-9
         self.publish_rides_markers()
 
     def cb_taxi(self, msg: TaxiState) -> None:
@@ -200,11 +201,15 @@ class BrainNode(Node):
         pose_xy = (self.robot_pose.pose.position.x,
                    self.robot_pose.pose.position.y)
 
-        game_rides = [self._msg_to_ride(r) for r in self.game_state.rides]
-        cab_rides  = ([self._msg_to_ride(r) for r in self.taxi_state.rides]
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        # cold-start: skip age comp if cb_game never fired (else 1.7e9-s over-age)
+        age_s = (0.0 if self._game_state_rx_s is None
+                 else max(0.0, now_s - self._game_state_rx_s))
+        game_rides = [msg_to_ride(r, age_s) for r in self.game_state.rides]
+        cab_rides  = ([msg_to_ride(r, age_s) for r in self.taxi_state.rides]
                       if self.taxi_state is not None else [])
         return WorldSnapshot(
-            now_s                = self.get_clock().now().nanoseconds * 1e-9,
+            now_s                = now_s,
             pose                 = pose_xy,
             world                = None,
             prm_nodes            = self.prm_nodes,
@@ -276,8 +281,8 @@ class BrainNode(Node):
         # Lift to Ride dataclasses so we can register them with the logic
         # before reading back stable ids (cb_game/cb_taxi can fire before
         # step() runs in the timer loop).
-        game_rides = [self._msg_to_ride(r) for r in game_msg_rides]
-        cab_rides  = [self._msg_to_ride(r) for r in cab_msg_rides]
+        game_rides = [msg_to_ride(r) for r in game_msg_rides]
+        cab_rides  = [msg_to_ride(r) for r in cab_msg_rides]
         self.logic.ensure_ride_ids(game_rides, cab_rides)
 
         mc = MarkersCreator(self)
@@ -324,25 +329,14 @@ class BrainNode(Node):
 
         mc.publish(self.pub_rides)
 
-    @staticmethod
-    def _msg_to_ride(r) -> Ride:
-        sx, sy = r.start_point.x, r.start_point.y
-        ex, ey = r.end_point.x,   r.end_point.y
-        tl = r.ride_time_left
-        return Ride(
-            key=(sx, sy, ex, ey),
-            start_point=(sx, sy), end_point=(ex, ey),
-            price=float(getattr(r, 'price', 0.0)),
-            time_left_s=float(tl.sec) + float(tl.nanosec) * 1e-9)
-
     # --- telemetry ----------------------------------------------------------
 
     def _publish_telemetry(self) -> None:
         # Lift the latest ROS msgs to Ride dataclasses so the logic can emit
         # per-ride stable labels parallel to the live msg arrays.
-        game_rides = ([self._msg_to_ride(r) for r in self.game_state.rides]
+        game_rides = ([msg_to_ride(r) for r in self.game_state.rides]
                       if self.game_state is not None else [])
-        cab_rides  = ([self._msg_to_ride(r) for r in self.taxi_state.rides]
+        cab_rides  = ([msg_to_ride(r) for r in self.taxi_state.rides]
                       if self.taxi_state is not None else [])
         logic_tel = self.logic.telemetry(game_rides, cab_rides)
         brain_state = {

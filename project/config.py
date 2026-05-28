@@ -384,6 +384,13 @@ class BrainLogicConfig:
     unreachable_cost: float = 1_000_000.0
     goal_dedup_tol_m: float = 0.05
 
+    # max-score solver (rev 3 additions)
+    effective_speed_mps:  float = 0.3
+    gamma_per_s:          float = 0.98
+    pickup_bonus_frac:    float = 0.5
+    replan_period_s:      float = 5.0
+    preempt_min_gain:     float = 1.0
+
 
 BRAIN_LOGIC_CONFIG = BrainLogicConfig()
 

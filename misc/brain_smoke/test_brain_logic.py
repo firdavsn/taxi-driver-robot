@@ -58,12 +58,14 @@ def make_events(new_initialpose=False, last_pickup_t_s=None,
                   last_pickup_id=last_pickup_id)
 
 
-def make_idle_logic_post_ready(prm=None) -> BrainLogic:
+def make_idle_logic_post_ready(prm=None, cfg=None) -> BrainLogic:
     """BrainLogic in stable post-/ready IDLE state. The PRM is used only
     during setup; tests supply their own PRM in later snapshots."""
     if prm is None:
         prm = make_prm()
-    logic = BrainLogic(BrainLogicConfig())
+    if cfg is None:
+        cfg = BrainLogicConfig()
+    logic = BrainLogic(cfg)
     action = logic.step(make_snapshot(prm=prm), make_events(new_initialpose=True))
     assert action.kind == 'publish_ready', \
         f'helper setup expected publish_ready, got {action.kind}'
@@ -135,6 +137,7 @@ def test_driving_pickup_before_goal_does_not_advance():
 
 
 def test_driving_pickup_after_goal_advances():
+    """Drain advances cursor + emits next leg same tick."""
     logic = make_idle_logic_post_ready()
     ride = make_ride(0.4, 0.4, 0.95, 0.05)
     logic.step(make_snapshot(game_rides=[ride], now_s=1.0), make_events())
@@ -142,10 +145,11 @@ def test_driving_pickup_after_goal_advances():
     logic.step(make_snapshot(game_rides=[ride], now_s=2.0),
                make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
     assert logic.plan_cursor == cursor_before + 1, logic.plan_cursor
-    assert logic.fsm == 'IDLE', logic.fsm
+    assert logic.fsm == 'DRIVING', logic.fsm
 
 
 def test_advance_then_same_snap_node_republishes():
+    """Same-snap pickup+dropoff: drain advances + re-emits same node."""
     prm = make_prm(collision=True)
     logic = make_idle_logic_post_ready(prm=prm)
     ride = make_ride(0.95, 1.0, 1.05, 1.0)   # both snap to (1, 1)
@@ -155,12 +159,9 @@ def test_advance_then_same_snap_node_republishes():
     assert (a1.goal_x, a1.goal_y) == (1.0, 1.0), (a1.goal_x, a1.goal_y)
     a2 = logic.step(make_snapshot(prm=prm, game_rides=[ride], now_s=2.0),
                     make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
-    assert a2.kind == 'noop', a2.kind
-    assert logic.fsm == 'IDLE', logic.fsm
-    a3 = logic.step(make_snapshot(prm=prm, game_rides=[ride], now_s=3.0),
-                    make_events())
-    assert a3.kind == 'send_goal', a3.kind
-    assert (a3.goal_x, a3.goal_y) == (1.0, 1.0), (a3.goal_x, a3.goal_y)
+    assert a2.kind == 'send_goal', a2.kind
+    assert (a2.goal_x, a2.goal_y) == (1.0, 1.0), (a2.goal_x, a2.goal_y)
+    assert logic.fsm == 'DRIVING', logic.fsm
 
 
 def test_solver_carry_aware():
@@ -234,6 +235,249 @@ def test_no_ros_imports():
     assert result.returncode == 0, f'subprocess import failed: {result.stderr}'
 
 
+def test_solve_maxscore_single_viable_ride_picks_it_up():
+    """Sanity: 1 pending ride, plenty of time, no race. Plan = pickup + dropoff."""
+    from project.lowlevel.brain_logic import (
+        _solve_maxscore, _compute_dist_matrix)
+    from project.config import BrainLogicConfig
+
+    nodes, adj = make_prm()
+    pickups   = [(0.5, 0.5)]
+    dropoffs  = [(1.0, 0.0)]
+    prices    = [10.0]
+    time_left = [120.0]
+    p_other   = [0.0]
+    robot_snap = (0.0, 0.0)
+    key_nodes  = [robot_snap, *pickups, *dropoffs]
+    dist = _compute_dist_matrix(key_nodes, adj, 1e6)
+
+    cfg = BrainLogicConfig()
+    best_score, best_seq = _solve_maxscore(
+        dist, pickups, dropoffs, prices, time_left, p_other,
+        in_cab_init=frozenset(),
+        robot_start=robot_snap, capacity=cfg.capacity, cfg=cfg)
+
+    assert best_seq is not None
+    kinds = [t[0] for t in best_seq]
+    assert kinds == ['start', 'pickup', 'dropoff'], f"got {kinds}"
+    assert best_score > 0.0, f"expected positive score, got {best_score}"
+
+
+def test_solve_maxscore_impossible_deadline_skips_ride():
+    """Pending ride with deadline too tight: plan = [start] only."""
+    from project.lowlevel.brain_logic import (
+        _solve_maxscore, _compute_dist_matrix)
+    from project.config import BrainLogicConfig
+
+    nodes, adj = make_prm()
+    pickups   = [(0.5, 0.5)]
+    dropoffs  = [(1.0, 0.0)]
+    prices    = [10.0]
+    time_left = [0.5]                   # 0.5 s -- can't reach pickup at 0.3 m/s
+    p_other   = [0.0]
+    robot_snap = (0.0, 0.0)
+    key_nodes  = [robot_snap, *pickups, *dropoffs]
+    dist = _compute_dist_matrix(key_nodes, adj, 1e6)
+
+    cfg = BrainLogicConfig()
+    best_score, best_seq = _solve_maxscore(
+        dist, pickups, dropoffs, prices, time_left, p_other,
+        in_cab_init=frozenset(),
+        robot_start=robot_snap, capacity=cfg.capacity, cfg=cfg)
+
+    assert best_seq == [('start', -1, robot_snap)], f"got {best_seq}"
+    assert best_score == 0.0
+
+
+def test_solve_maxscore_race_factor_scales_reward():
+    """Two fixtures identical except p_other; ratio of scores ~= 0.5."""
+    from project.lowlevel.brain_logic import (
+        _solve_maxscore, _compute_dist_matrix)
+    from project.config import BrainLogicConfig
+
+    nodes, adj = make_prm()
+    pickups   = [(0.5, 0.5)]
+    dropoffs  = [(1.0, 0.0)]
+    prices    = [10.0]
+    time_left = [120.0]
+    robot_snap = (0.0, 0.0)
+    key_nodes  = [robot_snap, *pickups, *dropoffs]
+    dist = _compute_dist_matrix(key_nodes, adj, 1e6)
+    cfg = BrainLogicConfig()
+
+    s0, _ = _solve_maxscore(
+        dist, pickups, dropoffs, prices, time_left, [0.0],
+        frozenset(), robot_snap, cfg.capacity, cfg)
+    s5, _ = _solve_maxscore(
+        dist, pickups, dropoffs, prices, time_left, [0.5],
+        frozenset(), robot_snap, cfg.capacity, cfg)
+
+    assert abs(s5 / s0 - 0.5) < 1e-9, f"ratio {s5/s0}, expected 0.5"
+
+
+def test_no_plan_telemetry_score_is_none_not_neg_inf():
+    """no-plan = -inf -> _build_plan_dict emits None (else JSON crash)."""
+    logic = BrainLogic(BrainLogicConfig())
+    logic.plan_seq    = [('start', -1, (0.0, 0.0))]
+    logic.plan_score  = float('-inf')
+    logic.plan_cursor = 1
+    d = logic._build_plan_dict()
+    assert d is not None
+    assert d['score'] is None, f"expected None for -inf score, got {d['score']!r}"
+    assert 'cost' not in d
+
+
+def test_config_has_maxscore_fields():
+    from project.config import BrainLogicConfig
+    cfg = BrainLogicConfig()
+    assert cfg.effective_speed_mps == 0.3
+    assert cfg.gamma_per_s         == 0.98
+    assert cfg.pickup_bonus_frac   == 0.5
+    assert cfg.replan_period_s     == 5.0
+    assert cfg.preempt_min_gain    == 1.0
+
+
+def test_replan_uses_maxscore_score():
+    """live _replan's plan_score matches a direct _solve_maxscore call."""
+    from project.lowlevel.brain_logic import (
+        _solve_maxscore, _compute_dist_matrix)
+    from project.config import BrainLogicConfig
+    cfg = BrainLogicConfig()
+    logic = make_idle_logic_post_ready(cfg=cfg)
+
+    ride = make_ride(0.4, 0.4, 0.95, 0.05, price=10.0, ttl=120.0)
+    snap = make_snapshot(pose=(0.0, 0.0), game_rides=[ride], now_s=0.0)
+    logic.step(snap, make_events())
+
+    pickups   = [(0.5, 0.5)]
+    dropoffs  = [(1.0, 0.0)]
+    prices    = [10.0]
+    time_left = [120.0]
+    p_other   = [0.0]
+    nodes, adj = make_prm()
+    key_nodes = [(0.0, 0.0), *pickups, *dropoffs]
+    dist = _compute_dist_matrix(key_nodes, adj, 1e6)
+    expected_score, _ = _solve_maxscore(
+        dist, pickups, dropoffs, prices, time_left, p_other,
+        in_cab_init=frozenset(),
+        robot_start=(0.0, 0.0), capacity=cfg.capacity, cfg=cfg)
+
+    assert abs(logic.plan_score - expected_score) < 1e-9, \
+        f"plan_score {logic.plan_score} != direct solver {expected_score}"
+
+
+def test_preempt_on_dominant_new_ride():
+    """Dominant new ride appears mid-DRIVING -> preempt fires."""
+    from project.config import BrainLogicConfig
+    cfg = BrainLogicConfig()
+    logic = make_idle_logic_post_ready(cfg=cfg)
+
+    ride_a = make_ride(0.95, 0.05, 0.05, 0.95, price=10.0, ttl=120.0)
+    snap1 = make_snapshot(pose=(0.0, 0.0), game_rides=[ride_a], now_s=0.0)
+    a1 = logic.step(snap1, make_events())
+    assert a1.kind == 'send_goal', f"setup: expected send_goal, got {a1.kind}"
+    assert logic.fsm == 'DRIVING'
+    goal_a = logic.last_goal_pt
+
+    ride_b = make_ride(0.4, 0.4, 0.95, 0.05, price=100.0, ttl=120.0)
+    snap2 = make_snapshot(
+        pose=(0.0, 0.0), game_rides=[ride_a, ride_b], now_s=0.1)
+    a2 = logic.step(snap2, make_events())
+    assert a2.kind == 'send_goal', \
+        f"preempt expected, got {a2.kind} (log={a2.log!r})"
+    assert logic.last_goal_pt != goal_a, \
+        "preempt should redirect to a different node"
+    assert logic.fsm == 'DRIVING', \
+        f"preempt should stay DRIVING, got {logic.fsm}"
+
+
+def test_preempt_on_old_target_invalidated():
+    """Old target vanishes from plan -> preempt fires even w/ new_score < cached."""
+    from project.config import BrainLogicConfig
+    cfg = BrainLogicConfig()
+    logic = make_idle_logic_post_ready(cfg=cfg)
+
+    ride_a = make_ride(0.4, 0.4, 0.95, 0.05, price=20.0, ttl=120.0)
+    ride_b = make_ride(0.5, 1.5, 1.0, 1.0, price=5.0,  ttl=120.0)
+
+    snap1 = make_snapshot(
+        pose=(0.0, 0.0), game_rides=[ride_a, ride_b], now_s=0.0)
+    a1 = logic.step(snap1, make_events())
+    assert a1.kind == 'send_goal'
+    goal_a = logic.last_goal_pt
+    assert abs(goal_a[0] - 0.5) < 0.01 and abs(goal_a[1] - 0.5) < 0.01, \
+        f"setup: expected first leg to (0.5, 0.5) for A, got {goal_a}"
+
+    snap2 = make_snapshot(
+        pose=(0.0, 0.0), game_rides=[ride_b], now_s=0.1)
+    a2 = logic.step(snap2, make_events())
+    assert a2.kind == 'send_goal', \
+        f"preempt-on-invalidation expected, got {a2.kind}"
+    assert logic.last_goal_pt != goal_a
+
+
+def test_plan_key_includes_period_bin():
+    """period_bin bumps -> plan_key changes -> periodic replan fires."""
+    from project.config import BrainLogicConfig
+    cfg = BrainLogicConfig(replan_period_s=1.0)
+    logic = make_idle_logic_post_ready(cfg=cfg)
+
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    snap1 = make_snapshot(pose=(0.0, 0.0), game_rides=[ride], now_s=0.5)
+    logic.step(snap1, make_events())
+    key1 = logic.plan_key
+    assert key1 is not None, "plan_key should be set after _replan"
+    assert key1[3] == 0, f"period bin at now_s=0.5 should be 0, got {key1[3]}"
+
+    snap2 = make_snapshot(pose=(0.0, 0.0), game_rides=[ride], now_s=1.5)
+    logic.step(snap2, make_events())
+    key2 = logic.plan_key
+    assert key2[3] == 1, f"period bin at now_s=1.5 should be 1, got {key2[3]}"
+    assert key1 != key2, "plan_key must change when period bin changes"
+
+
+def test_build_current_target_filters_abandon():
+    """cursor on abandon -> _build_current_target returns None."""
+    from project.config import BrainLogicConfig
+    logic = BrainLogic(BrainLogicConfig())
+    logic.plan_seq = [
+        ('start', -1, (0.0, 0.0)),
+        ('abandon', 0, (0.0, 0.0)),
+        ('pickup', 1, (1.0, 0.0)),
+    ]
+    logic.plan_cursor = 1
+    logic.true_pickups  = [(0.0, 0.0), (1.0, 0.0)]
+    logic.true_dropoffs = [(0.5, 0.5), (1.5, 0.5)]
+    target = logic._build_current_target()
+    assert target is None, f"expected None for abandon kind, got {target!r}"
+
+
+def test_msg_to_ride_age_compensation():
+    """msg_to_ride(age_s=...) subtracts age, floors at 0."""
+    from project.lowlevel.brain_logic import msg_to_ride
+    from types import SimpleNamespace
+
+    fake = SimpleNamespace(
+        start_point=SimpleNamespace(x=0.5, y=0.5),
+        end_point  =SimpleNamespace(x=1.0, y=0.0),
+        price=10,
+        ride_time_left=SimpleNamespace(sec=10, nanosec=0),
+    )
+
+    r0 = msg_to_ride(fake, age_s=0.0)
+    assert abs(r0.time_left_s - 10.0) < 1e-9, \
+        f"age_s=0 should leave time_left_s untouched; got {r0.time_left_s}"
+
+    r2 = msg_to_ride(fake, age_s=2.0)
+    assert abs(r2.time_left_s - 8.0) < 1e-9, \
+        f"age_s=2 should subtract 2; got {r2.time_left_s}"
+
+    rmax = msg_to_ride(fake, age_s=999.0)
+    assert rmax.time_left_s == 0.0, \
+        f"age_s exceeds time_left should clamp to 0; got {rmax.time_left_s}"
+
+
 def test_wire_payload_schema_byte_compatible():
     logic = BrainLogic(BrainLogicConfig())
     logic_tel = logic.telemetry()
@@ -255,6 +499,130 @@ def test_wire_payload_schema_byte_compatible():
         f'wire schema drift: got {set(payload.keys()) ^ expected_keys}'
 
 
+def test_carried_abandon_for_dominant():
+    """Spec Tests B5 + rev 3 R2-F11 known limitation: requires capacity=1.
+    UNIT-TEST ONLY -- physical demo uses capacity=2 (engine hardcodes 2)."""
+    from project.lowlevel.brain_logic import (
+        _solve_maxscore, _compute_dist_matrix)
+    from project.config import BrainLogicConfig
+
+    # Carried C: low price, dropoff far. Pending D: high price, pickup
+    # 0=carried C (far dropoff, low price); 1=pending D (close, high price)
+    nodes, adj = make_prm()
+    pickups   = [(0.5, 1.5), (0.5, 0.5)]    # C's pickup unused (in_cab_init)
+    dropoffs  = [(0.5, 1.5), (1.0, 0.0)]
+    prices    = [5.0, 100.0]
+    time_left = [120.0, 120.0]
+    p_other   = [0.0, 0.0]
+    robot_snap = (0.0, 0.0)
+    key_nodes  = [robot_snap, *pickups, *dropoffs]
+    dist = _compute_dist_matrix(key_nodes, adj, 1e6)
+
+    cfg = BrainLogicConfig(capacity=1)
+    best_score, best_seq = _solve_maxscore(
+        dist, pickups, dropoffs, prices, time_left, p_other,
+        in_cab_init=frozenset({0}),
+        robot_start=robot_snap, capacity=1, cfg=cfg)
+
+    assert best_seq is not None
+    kind_idx = list(zip((t[0] for t in best_seq), (t[1] for t in best_seq)))
+    assert ('abandon', 0) in kind_idx, f"got {best_seq}"
+    assert ('pickup', 1) in kind_idx, f"got {best_seq}"
+    assert ('dropoff', 1) in kind_idx, f"got {best_seq}"
+
+
+def test_high_p_other_self_prunes():
+    """High p_other deprioritizes via ordering delta vs p_other=0 baseline."""
+    from project.lowlevel.brain_logic import (
+        _solve_maxscore, _compute_dist_matrix)
+    from project.config import BrainLogicConfig
+
+    nodes, adj = make_prm()
+    pickups   = [(0.5, 0.5), (1.0, 0.0)]
+    dropoffs  = [(1.0, 1.0), (0.5, 1.5)]
+    prices    = [10.0, 10.0]
+    time_left = [120.0, 120.0]
+    robot_snap = (0.0, 0.0)
+    key_nodes  = [robot_snap, *pickups, *dropoffs]
+    dist = _compute_dist_matrix(key_nodes, adj, 1e6)
+    cfg = BrainLogicConfig()
+
+    def first_pickup_idx(seq):
+        for kind, idx, _node in seq:
+            if kind == 'pickup':
+                return idx
+        return -1
+
+    _, seq_with_race = _solve_maxscore(
+        dist, pickups, dropoffs, prices, time_left, [0.99, 0.0],
+        in_cab_init=frozenset(),
+        robot_start=robot_snap, capacity=cfg.capacity, cfg=cfg)
+    _, seq_no_race = _solve_maxscore(
+        dist, pickups, dropoffs, prices, time_left, [0.0, 0.0],
+        in_cab_init=frozenset(),
+        robot_start=robot_snap, capacity=cfg.capacity, cfg=cfg)
+
+    assert first_pickup_idx(seq_with_race) == 1, seq_with_race
+    assert first_pickup_idx(seq_no_race) == 0, seq_no_race
+
+
+def test_preempt_min_gain_blocks_thrash():
+    """New first-leg target diff, gain < preempt_min_gain, old in plan -> noop."""
+    from project.config import BrainLogicConfig
+    cfg = BrainLogicConfig(preempt_min_gain=1000.0)
+    logic = make_idle_logic_post_ready(cfg=cfg)
+
+    # A pickup snaps to (1.0,1.0); B pickup snaps to (0.5,0.5).
+    # Setup picks A first; B's slightly-higher price re-orders plan to B-first
+    # next tick -> different PRM node -> preempt gate evaluated, not dedup.
+    ride_a = make_ride(1.0, 1.0, 1.5, 1.5, price=10.0, ttl=120.0)
+    snap1 = make_snapshot(pose=(0.0, 0.0), game_rides=[ride_a], now_s=0.0)
+    a1 = logic.step(snap1, make_events())
+    assert a1.kind == 'send_goal'
+    goal_a = logic.last_goal_pt
+    assert abs(goal_a[0] - 1.0) < 0.01 and abs(goal_a[1] - 1.0) < 0.01, goal_a
+
+    ride_b = make_ride(0.5, 0.5, 1.0, 0.0, price=11.0, ttl=120.0)
+    snap2 = make_snapshot(
+        pose=(0.0, 0.0), game_rides=[ride_a, ride_b], now_s=0.1)
+    a2 = logic.step(snap2, make_events())
+
+    # Preempt blocked: action is noop AND last_goal_pt unchanged AND
+    # log identifies the gate (NOT the dedup path).
+    assert a2.kind == 'noop', f"expected noop, got {a2.kind}"
+    assert logic.last_goal_pt == goal_a, \
+        f"goal must not change; got {logic.last_goal_pt}"
+    assert 'preempt blocked' in a2.log, \
+        f"expected preempt-blocked log; got {a2.log!r} " \
+        f"(dedup would say 'same target; continue')"
+
+
+def test_carried_deadline_missed_no_late_dropoff():
+    """Carried w/ non-viable dropoff -> no ('dropoff', i) in plan."""
+    from project.lowlevel.brain_logic import (
+        _solve_maxscore, _compute_dist_matrix)
+    from project.config import BrainLogicConfig
+
+    nodes, adj = make_prm()
+    pickups   = [(0.5, 1.5)]
+    dropoffs  = [(0.5, 1.5)]                # far from robot
+    prices    = [10.0]
+    time_left = [0.5]                       # < tt(robot, dropoff)
+    p_other   = [0.0]
+    robot_snap = (0.0, 0.0)
+    key_nodes  = [robot_snap, *pickups, *dropoffs]
+    dist = _compute_dist_matrix(key_nodes, adj, 1e6)
+    cfg = BrainLogicConfig()
+
+    _, best_seq = _solve_maxscore(
+        dist, pickups, dropoffs, prices, time_left, p_other,
+        in_cab_init=frozenset({0}),
+        robot_start=robot_snap, capacity=cfg.capacity, cfg=cfg)
+
+    assert best_seq is not None
+    assert ('dropoff', 0) not in [(t[0], t[1]) for t in best_seq], best_seq
+
+
 TESTS = [
     test_init_blocked_no_initialpose,
     test_initialpose_with_prm_publishes_ready_same_tick,
@@ -270,6 +638,21 @@ TESTS = [
     test_logic_telemetry_keyset,
     test_no_ros_imports,
     test_wire_payload_schema_byte_compatible,
+    test_config_has_maxscore_fields,
+    test_no_plan_telemetry_score_is_none_not_neg_inf,
+    test_solve_maxscore_single_viable_ride_picks_it_up,
+    test_solve_maxscore_impossible_deadline_skips_ride,
+    test_solve_maxscore_race_factor_scales_reward,
+    test_replan_uses_maxscore_score,
+    test_preempt_on_dominant_new_ride,
+    test_preempt_on_old_target_invalidated,
+    test_plan_key_includes_period_bin,
+    test_build_current_target_filters_abandon,
+    test_msg_to_ride_age_compensation,
+    test_carried_abandon_for_dominant,
+    test_high_p_other_self_prunes,
+    test_preempt_min_gain_blocks_thrash,
+    test_carried_deadline_missed_no_late_dropoff,
 ]
 
 

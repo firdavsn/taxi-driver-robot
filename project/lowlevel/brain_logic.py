@@ -84,6 +84,22 @@ class Action:
         return cls(kind='publish_ready', log=log)
 
 
+# --- msg lift (ROS-free, duck-typed) ----------------------------------------
+
+def msg_to_ride(r, age_s: float = 0.0) -> Ride:
+    """Duck-typed msg -> Ride. age_s subtracts rx staleness from time_left_s."""
+    sx, sy = r.start_point.x, r.start_point.y
+    ex, ey = r.end_point.x,   r.end_point.y
+    tl     = r.ride_time_left
+    time_left_s = max(0.0,
+                      float(tl.sec) + float(tl.nanosec) * 1e-9 - age_s)
+    return Ride(
+        key=(sx, sy, ex, ey),
+        start_point=(sx, sy), end_point=(ex, ey),
+        price=float(getattr(r, 'price', 0.0)),
+        time_left_s=time_left_s)
+
+
 # --- snapping ---------------------------------------------------------------
 
 def _snap_to_prm(pt: tuple[float, float],
@@ -207,6 +223,107 @@ def _solve_sequence(dist_matrix, pickups: list[Node], dropoffs: list[Node],
     return best_dist, best_seq
 
 
+def _solve_maxscore(
+    dist:        dict[Node, dict[Node, float]],
+    pickups:     list[Node],
+    dropoffs:    list[Node],
+    prices:      list[float],
+    time_left:   list[float],
+    p_other:     list[float],
+    in_cab_init: frozenset[int],
+    robot_start: Node,
+    capacity:    int,
+    cfg:         'BrainLogicConfig',
+) -> tuple[float, list[tuple[str, int, Node]] | None]:
+    """Max-score DFS with B&B + Pareto memo. See spec rev 3."""
+    n        = len(pickups)
+    gamma    = cfg.gamma_per_s
+    pu_w     = cfg.pickup_bonus_frac
+    speed    = cfg.effective_speed_mps
+
+    def tt(a: Node, b: Node) -> float:
+        return dist[a][b] / speed
+
+    def race_factor(i: int) -> float:
+        # in_cab_init is solver-entry frozen set; NOT in_cab (which mutates).
+        return 1.0 if i in in_cab_init else (1.0 - p_other[i])
+
+    def seats_free(in_cab: frozenset[int]) -> int:
+        return capacity - len(in_cab)
+
+    memo: dict[tuple, list[tuple[float, float]]] = {}
+    best_score:   float = float('-inf')
+    best_elapsed: float = float('inf')
+    best_seq:     list | None = None
+
+    def dfs(loc, in_cab, completed, abandoned, elapsed, score, seq) -> None:
+        nonlocal best_score, best_elapsed, best_seq
+
+        pending_viable = [
+            i for i in range(n)
+            if i not in in_cab and i not in completed and i not in abandoned
+            and elapsed + tt(loc, pickups[i]) + tt(pickups[i], dropoffs[i])
+                <= time_left[i]
+        ]
+        cab_dropoff_viable = [
+            i for i in in_cab
+            if elapsed + tt(loc, dropoffs[i]) <= time_left[i]
+        ]
+
+        disc = gamma ** elapsed
+        ub = score \
+           + sum(race_factor(i) * (pu_w + 1.0) * prices[i] * disc
+                 for i in pending_viable) \
+           + sum(race_factor(i) * 1.0 * prices[i] * disc
+                 for i in cab_dropoff_viable)
+        # strict < so equal-bound branches can still refine via elapsed tiebreak
+        if ub < best_score:
+            return
+
+        state = (loc, in_cab, completed, abandoned)
+        frontier = memo.get(state, [])
+        if any(e2 <= elapsed and s2 >= score for (e2, s2) in frontier):
+            return
+        memo[state] = [
+            (e2, s2) for (e2, s2) in frontier
+            if not (elapsed <= e2 and score >= s2)
+        ] + [(elapsed, score)]
+
+        if score > best_score or (score == best_score and elapsed < best_elapsed):
+            best_score   = score
+            best_elapsed = elapsed
+            best_seq     = list(seq)
+
+        sf = seats_free(in_cab)
+
+        if sf > 0:
+            for i in pending_viable:
+                ne  = elapsed + tt(loc, pickups[i])
+                rwd = race_factor(i) * pu_w * prices[i] * (gamma ** ne)
+                seq.append(('pickup', i, pickups[i]))
+                dfs(pickups[i], in_cab | {i}, completed, abandoned,
+                    ne, score + rwd, seq)
+                seq.pop()
+
+        for i in cab_dropoff_viable:
+            ne  = elapsed + tt(loc, dropoffs[i])
+            rwd = race_factor(i) * 1.0 * prices[i] * (gamma ** ne)
+            seq.append(('dropoff', i, dropoffs[i]))
+            dfs(dropoffs[i], in_cab - {i}, completed | {i}, abandoned,
+                ne, score + rwd, seq)
+            seq.pop()
+
+        for i in in_cab:
+            seq.append(('abandon', i, loc))
+            dfs(loc, in_cab - {i}, completed, abandoned | {i},
+                elapsed, score, seq)
+            seq.pop()
+
+    dfs(robot_start, in_cab_init, frozenset(), frozenset(),
+        0.0, 0.0, [('start', -1, robot_start)])
+    return best_score, best_seq
+
+
 class BrainLogic:
     """Leg FSM + plan cache + route solver. Pure python; no ROS."""
 
@@ -216,35 +333,25 @@ class BrainLogic:
         self.fsm_since_s: float = 0.0
         # plan cache
         self.plan_seq:    list[tuple[str, int, Node]] | None = None
-        self.plan_cost:   float = float('inf')
+        self.plan_score:  float = float('-inf')
         self.plan_key:    tuple | None = None
         self.plan_cursor: int = 1
-        # plan_labels is the REPLAN-TIME label (fallback). plan_keys maps each
-        # plan_seq idx to a stable RideKey so we can relabel live each tick
-        # against the current snap's positions.
+        # plan_labels: replan-time fallback; plan_keys maps idx -> RideKey for live relabel
         self.plan_labels: dict[int, str] = {}
         self.plan_keys:   dict[int, RideKey] = {}
         self._live_labels: dict[RideKey, str] = {}
-        # Stable passenger ids. P/D/C share the same i per passenger for life.
-        # Initial batch (first tick that sees any rides) is sorted by
-        # ride_time_left ASC so the soonest-to-expire pre-existing passenger
-        # gets P0. After that, ids are assigned in msg arrival order -- a
-        # newcomer with shorter time_left never displaces existing ids.
-        # Persistent across initialpose resets.
+        # stable passenger ids; survive initialpose; initial batch sorted by ttl ASC
         self._ride_ids: dict[RideKey, int] = {}
         self._next_ride_id: int = 0
         self._initial_batch_done: bool = False
         self.true_pickups:  list[tuple[float, float]] = []
         self.true_dropoffs: list[tuple[float, float]] = []
-        # leg
         self.last_goal_pt:  Node | None = None
         self.goal_sent_s:   float = 0.0    # PUBLIC; brain reads directly
-        # one-shot
         self._ready_published: bool = False
 
     def _set_fsm(self, new_state: str, now_s: float) -> None:
-        """Mutate fsm + bump fsm_since_s only on an actual transition, so
-        the dashboard 'time in state' counter doesn't reset on no-ops."""
+        """Bump fsm_since_s only on a real transition (no-op idempotent)."""
         if new_state == self.fsm:
             return
         self.fsm = new_state
@@ -252,15 +359,7 @@ class BrainLogic:
 
     def ensure_ride_ids(self, game_rides: list[Ride],
                         cab_rides:  list[Ride]) -> None:
-        """Assign stable ids to any newly-seen rides.
-
-        First non-empty batch is sorted ASC by time_left_s so the
-        soonest-expiring pre-existing passenger gets P0. Later batches
-        preserve msg arrival order, so a newcomer with a shorter ride
-        time never displaces an existing id. Idempotent and cheap -- safe
-        to call from cb_game/cb_taxi as well as step().
-        """
-        # Collect new keys preserving msg arrival order; dedup across both lists.
+        """Stable id assignment for newly-seen rides. Idempotent."""
         new_keys:  list[RideKey] = []
         new_times: list[float]   = []
         seen_now:  set[RideKey]  = set()
@@ -273,7 +372,7 @@ class BrainLogic:
         if not new_keys:
             return
         if not self._initial_batch_done:
-            # Sort the initial batch by time_left ASC, then mark done.
+            # initial batch sorted by ttl ASC so P0 = soonest-to-expire
             order = sorted(range(len(new_keys)), key=lambda i: new_times[i])
             new_keys = [new_keys[i] for i in order]
             self._initial_batch_done = True
@@ -309,62 +408,76 @@ class BrainLogic:
     def step(self, w: WorldSnapshot, ev: Events) -> Action:
         cfg = self.cfg
 
-        # Assign stable ids first, then build the live label map. Both must
-        # run before any early returns so telemetry stays in sync.
         self.ensure_ride_ids(w.game_rides, w.cab_rides)
         self._refresh_live_labels(w)
 
-        # --- initialpose edge ---
         if ev.new_initialpose:
             self._set_fsm('IDLE', w.now_s)
             self.plan_seq = None
             self.plan_key = None
             self.last_goal_pt = None
-            # _ready_published stays True once set (engine's bots_ready is
-            # monotonic; re-pub would be harmless but noisy).
 
-        # --- gates ---
         if not w.initialpose_received:
             return Action.noop()
         if not w.prm_adj:
             return Action.noop(log='no PRM yet; cannot plan')
 
-        # --- /ready one-shot (after PRM gate; not "ready" without a map) ---
+        # /ready one-shot gated on PRM to mean "ready w/ map"
         if self.fsm == 'IDLE' and not self._ready_published:
             self._ready_published = True
             return Action.publish_ready(log='ready=True')
 
-        # --- DRIVING ---
-        if self.fsm == 'DRIVING':
-            if (ev.last_pickup_t_s is not None
-                    and ev.last_pickup_t_s > self.goal_sent_s):
-                # Advance; clear last_goal_pt so back-to-back same-snap legs
-                # still republish.
-                self.plan_cursor = min(self.plan_cursor + 1,
-                                       len(self.plan_seq or []))
-                self.last_goal_pt = None
-                self._set_fsm('IDLE', w.now_s)
-            return Action.noop()
+        # drain /picked_up: advance cursor, demote to IDLE for same-tick re-emit
+        if (self.fsm == 'DRIVING'
+                and ev.last_pickup_t_s is not None
+                and ev.last_pickup_t_s > self.goal_sent_s):
+            self.plan_cursor = min(
+                self.plan_cursor + 1, len(self.plan_seq or []))
+            self.last_goal_pt = None
+            self._set_fsm('IDLE', w.now_s)
 
-        # --- IDLE branch ---
         inputs = self._plan_inputs(w)
         if inputs is None:
             return Action.noop(log='no rides')
         robot_snap, pending, carried, key = inputs
+
+        cached_score = self.plan_score       # snapshot BEFORE _replan
         if key != self.plan_key:
             self._replan(robot_snap, pending, carried, key, w.prm_adj)
+        new_score = self.plan_score
+
         if self.plan_seq is None or self.plan_cursor >= len(self.plan_seq):
             return Action.noop()
+
+        while (self.plan_cursor < len(self.plan_seq)
+               and self.plan_seq[self.plan_cursor][0] == 'abandon'):
+            self.plan_cursor += 1
+        if self.plan_cursor >= len(self.plan_seq):
+            return Action.noop()
+
         kind, idx, node = self.plan_seq[self.plan_cursor]
 
-        # dedup against last_goal_pt -- explicit L_infinity check.
-        if self.last_goal_pt is not None:
-            lx, ly = self.last_goal_pt
-            tol = cfg.goal_dedup_tol_m
-            if abs(node[0] - lx) < tol and abs(node[1] - ly) < tol:
-                self.goal_sent_s = w.now_s
-                self._set_fsm('DRIVING', w.now_s)
-                return Action.noop(log='dedup; rearmed')
+        # in-flight DRIVING: dedup same-target, else gate preempt
+        if self.fsm == 'DRIVING':
+            if self.last_goal_pt is not None:
+                lx, ly = self.last_goal_pt
+                tol = cfg.goal_dedup_tol_m
+                if abs(node[0] - lx) < tol and abs(node[1] - ly) < tol:
+                    return Action.noop(log='same target; continue')
+            # preempt fires if old goal vanished from plan OR new beats cached
+            old_goal_in_new_plan = False
+            if self.last_goal_pt is not None:
+                lx, ly = self.last_goal_pt
+                tol = cfg.goal_dedup_tol_m
+                for (kj, _ij, nj) in self.plan_seq:
+                    if kj in ('pickup', 'dropoff') \
+                            and abs(nj[0] - lx) < tol \
+                            and abs(nj[1] - ly) < tol:
+                        old_goal_in_new_plan = True
+                        break
+            if old_goal_in_new_plan \
+                    and (new_score - cached_score) < cfg.preempt_min_gain:
+                return Action.noop(log='preempt blocked; under min_gain')
 
         true_pt = (self.true_pickups[idx]  if kind == 'pickup'
                    else self.true_dropoffs[idx] if kind == 'dropoff'
@@ -405,7 +518,9 @@ class BrainLogic:
             if pu is None or do is None:
                 continue
             i = self._ride_ids.get(r.key, -1)
-            carried.append((f'C{i}', pu, do, r.start_point, r.end_point, r.key))
+            carried.append(
+                (f'C{i}', pu, do, r.start_point, r.end_point, r.key,
+                 float(r.price), float(r.time_left_s)))
             carried_keys.add(r.key)
 
         # Pending: from game rides, minus anything already in the cab.
@@ -418,29 +533,34 @@ class BrainLogic:
             if pu is None or do is None:
                 continue
             i = self._ride_ids.get(r.key, -1)
-            pending.append((f'P{i}', pu, do, r.start_point, r.end_point, r.key))
+            pending.append(
+                (f'P{i}', pu, do, r.start_point, r.end_point, r.key,
+                 float(r.price), float(r.time_left_s)))
 
         if not carried and not pending:
             return None
 
-        # Hashable signature. Intentionally excludes robot_snap: once a plan
-        # is built, executing it leg-by-leg stays optimal until the PRM,
-        # pending rides, or cab contents change. len(adj) is a graph-version
-        # proxy that forces a replan on PRM rebuild.
+        # excludes robot_snap; leg-by-leg execution stays optimal across snaps.
+        # len(adj) forces replan on PRM rebuild; period_bin forces periodic replan.
+        period_bin = int(w.now_s // self.cfg.replan_period_s)
         key = (
             tuple((p[1], p[2]) for p in carried),
             tuple((p[1], p[2]) for p in pending),
             len(w.prm_adj),
+            period_bin,
         )
         return robot_snap, pending, carried, key
 
     def _replan(self, robot_snap, pending, carried, key, adj) -> None:
-        """Recompute the route plan and cache it."""
-        # Carried first so their pickups can be pre-marked visited.
+        """Recompute + cache the route plan via _solve_maxscore."""
+        # carried first so indices [0..len(carried)-1] match in_cab_init
         all_rides = carried + pending
-        pickups  = [r[1] for r in all_rides]
-        dropoffs = [r[2] for r in all_rides]
-        labels   = {i: r[0] for i, r in enumerate(all_rides)}
+        pickups   = [r[1] for r in all_rides]
+        dropoffs  = [r[2] for r in all_rides]
+        prices    = [r[6] for r in all_rides]
+        time_left = [r[7] for r in all_rides]
+        p_other   = [0.0] * len(all_rides)       # stub until estimator lands
+        labels    = {i: r[0] for i, r in enumerate(all_rides)}
         ride_keys = {i: r[5] for i, r in enumerate(all_rides)}
         self.true_pickups  = [r[3] for r in all_rides]
         self.true_dropoffs = [r[4] for r in all_rides]
@@ -448,18 +568,18 @@ class BrainLogic:
         key_nodes = [robot_snap, *pickups, *dropoffs]
         dist = _compute_dist_matrix(key_nodes, adj, self.cfg.unreachable_cost)
 
-        initial_visited = frozenset(range(len(carried)))
-        initial_load    = len(carried)
+        in_cab_init = frozenset(range(len(carried)))
 
-        best_dist, best_seq = _solve_sequence(
-            dist, pickups, dropoffs, robot_snap,
-            self.cfg.capacity,
-            initial_visited_pickups=initial_visited,
-            initial_load=initial_load,
+        best_score, best_seq = _solve_maxscore(
+            dist, pickups, dropoffs, prices, time_left, p_other,
+            in_cab_init=in_cab_init,
+            robot_start=robot_snap,
+            capacity=self.cfg.capacity,
+            cfg=self.cfg,
         )
 
         self.plan_seq    = best_seq
-        self.plan_cost   = best_dist
+        self.plan_score  = best_score
         self.plan_key    = key
         self.plan_cursor = 1    # skip the synthetic 'start' entry
         self.plan_labels = labels
@@ -501,6 +621,9 @@ class BrainLogic:
                 and 0 < self.plan_cursor < len(self.plan_seq)):
             return None
         kind, idx, node = self.plan_seq[self.plan_cursor]
+        # abandons are synthetic — never render as physical target
+        if kind == 'abandon':
+            return None
         true_pt = (self.true_pickups[idx]  if kind == 'pickup'
                    else self.true_dropoffs[idx] if kind == 'dropoff'
                    else None)
@@ -526,8 +649,9 @@ class BrainLogic:
                 'y':     float(node[1]),
                 'idx':   int(idx),
             })
-        cost = None if math.isinf(self.plan_cost) else float(self.plan_cost)
-        return {'cost': cost, 'cursor': int(self.plan_cursor), 'seq': seq_out}
+        # isfinite (not ==-inf) so allow_nan=False JSON guard never sees ±inf
+        score = float(self.plan_score) if math.isfinite(self.plan_score) else None
+        return {'score': score, 'cursor': int(self.plan_cursor), 'seq': seq_out}
 
 
 def build_wire_payload(logic_tel: dict, brain_state: dict, now_ns: int) -> dict:
