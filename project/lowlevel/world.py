@@ -5,10 +5,13 @@ OccupancyGrid + EDT world. Bot = circle; clearance_m folded into
 free_mask at build (lookup = single fancy-index read).
 Obstacle-map flow: accumulate_scan_logodds -> commit_obstacles -> _refresh.
 """
+import os
 from contextlib import contextmanager
 
 import numpy as np
 import scipy.ndimage as ndi
+import yaml
+from PIL import Image
 
 
 class OccupancyGridWorld:
@@ -56,6 +59,38 @@ class OccupancyGridWorld:
         return cls(free_mask, dist, float(resolution),
                    float(origin_xy[0]), float(origin_xy[1]),
                    float(clearance_m), static_occ=occupied.copy())
+
+    @classmethod
+    def from_map_yaml(cls, yaml_path: str, clearance_m: float
+                      ) -> "OccupancyGridWorld":
+        """Build world from ROS nav_msgs map yaml (no ROS dep).
+
+        Mirrors nodes/plan.py:cb_map: unknown (between free_thresh and
+        occupied_thresh) treated as occupied. Pixel y-axis flipped to match
+        ROS map convention (image row 0 = top, world y increases upward).
+        """
+        with open(yaml_path) as f:
+            meta = yaml.safe_load(f)
+        img_path = meta['image']
+        if not os.path.isabs(img_path):
+            img_path = os.path.join(os.path.dirname(yaml_path), img_path)
+        res = float(meta['resolution'])
+        origin = meta['origin']                 # [ox, oy, oyaw]
+        oth = float(meta.get('occupied_thresh', 0.65))
+        fth = float(meta.get('free_thresh', 0.196))
+        negate = int(meta.get('negate', 0))
+        pix = np.asarray(Image.open(img_path), dtype=np.uint8)
+        if pix.ndim == 3:
+            pix = pix[..., 0]
+        # ROS map_server convention: p = (255 - pix)/255, or pix/255 if negate.
+        p = (pix.astype(np.float32) / 255.0
+             if negate else (255 - pix).astype(np.float32) / 255.0)
+        # Unknown band (fth <= p <= oth) -> occupied, matching plan.py.
+        occupied_top = (p >= oth) | ((p > fth) & (p < oth))
+        # Image row 0 is top; world y=0 at origin grows upward -> flip.
+        occupied = np.flipud(occupied_top)
+        return cls.build(occupied, res,
+                         (float(origin[0]), float(origin[1])), clearance_m)
 
     def is_free(self, x: float, y: float) -> bool:
         """True iff (x, y) in-bounds + inflated bot fits."""

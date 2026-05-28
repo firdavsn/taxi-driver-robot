@@ -9,11 +9,14 @@ Subscribe:   /pose_estimate, /planner_goal_pose, /map, /autodrive_status,
              /scan, /odom, /robot_detections, /initialpose
 Publish:     /path, /obstacle_map, /trajopt/*
 """
+import os
 import statistics
 import time
 import traceback
 from collections import deque
 from math import atan2, sin, cos
+
+from ament_index_python.packages import get_package_share_directory
 
 import numpy as np
 
@@ -37,6 +40,7 @@ from visualization_msgs.msg       import MarkerArray
 from shared169.planartransform    import PlanarTransform
 
 from project.lowlevel.planner     import Node as PNode, Planner
+from project.lowlevel              import prm_cache
 from project.lowlevel.world       import OccupancyGridWorld
 from project.lowlevel.mpc         import MpcController
 from project.config import (PLANNER_CONFIG, DETECTOR_CONFIG, TRAJOPT_CONFIG,
@@ -215,6 +219,19 @@ class PlannerNode(RclpyNode):
         self.get_logger().info(
             f"Map loaded: {W}x{H} @ {info.resolution:.4f} m/cell, "
             f"origin=({self.map_origin[0]:.2f}, {self.map_origin[1]:.2f})")
+        # Opt-in PRM cache load. Resolve current map yaml the same way the
+        # launch file does (shared169 share dir) so we can re-hash the .pgm
+        # and compare against the cache's stored sha. Fail loud on mismatch.
+        if self.cfg.prm_cache_path:
+            map_yaml = os.path.join(get_package_share_directory('shared169'),
+                                    PLANNER_CONFIG.map.map_file)
+            try:
+                self.planner.load_prm_cache(self.cfg.prm_cache_path,
+                                            map_yaml=map_yaml)
+            except prm_cache.PRMCacheMismatchError as e:
+                self.get_logger().error(
+                    f"PRM cache mismatch -- rebuild required:\n{e}")
+                raise
 
     # ---- Pose stash ----------------------------------------------------
 

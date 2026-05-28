@@ -99,6 +99,11 @@ class PlannerConfig:
     alley_extra_samples:    int   = 150
     alley_jitter_m:         float = 0.05    # gaussian jitter std [m]
 
+    # ---- Cache load -----
+    # Abs path to .npz built by `ros2 run project build_prm_cache`. None ->
+    # build PRM fresh on first plan() (legacy behavior).
+    prm_cache_path: str | None = None
+
 
 # ---- Sampler abstraction -------------------------------------------------
 
@@ -559,6 +564,165 @@ class Planner:
         self._edge_factor.clear()
         self._edge_blocked.clear()
         self._prm_world = self.world
+
+    def build_prm_topology(self) -> None:
+        """Trigger sampling + KNN adjacency build (no edge validation).
+
+        Public alias for _prm_build, used by the offline cache builder.
+        Edges become valid on first plan() call (lazy), or eagerly via
+        validate_all_edges().
+        """
+        self._prm_build()
+
+    def validate_all_edges(self
+                           ) -> tuple[int, int, np.ndarray, np.ndarray,
+                                      np.ndarray]:
+        """Drain _prm_adj into _edge_factor + _edge_blocked (eager).
+
+        Walks every undirected (i, j) i<j in adjacency; calls _check_segment.
+        After this, _prm_edge_free is a pure dict lookup.
+
+        Returns:
+          n_free, n_blocked  -- counts
+          edges_ij           -- int32 [E_free, 2], i<j
+          edge_min_edt       -- float32 [E_free]; aligned w/ edges_ij
+          blocked_ij         -- int32 [E_blocked, 2], i<j
+        """
+        if self._prm_adj is None or self._prm_nodes is None:
+            raise RuntimeError(
+                "validate_all_edges: call build_prm_topology() first")
+        pairs: set[tuple[int, int]] = set()
+        for i, nbrs in enumerate(self._prm_adj):
+            for j, _w in nbrs:
+                pairs.add((i, j) if i < j else (j, i))
+        free_ij: list[tuple[int, int]] = []
+        free_edt: list[float] = []
+        blocked_ij: list[tuple[int, int]] = []
+        nodes = self._prm_nodes
+        total = len(pairs)
+        if total == 0:
+            return (0, 0,
+                    np.zeros((0, 2), dtype=np.int32),
+                    np.zeros((0,), dtype=np.float32),
+                    np.zeros((0, 2), dtype=np.int32))
+        # Sorted -> determinism (same seed yields identical cache bytes).
+        step = max(1, total // 10)
+        for n_done, (i, j) in enumerate(sorted(pairs)):
+            free, d_min = self._check_segment(nodes[i], nodes[j])
+            if free:
+                self._edge_factor[(i, j)] = self._cost_factor(d_min)
+                free_ij.append((i, j))
+                free_edt.append(float(d_min))
+            else:
+                self._edge_blocked.add((i, j))
+                blocked_ij.append((i, j))
+            if (n_done + 1) % step == 0:
+                self.logger.info(
+                    f"validate_all_edges: {n_done + 1}/{total} "
+                    f"({100.0 * (n_done + 1) / total:.0f}%)")
+        return (
+            len(free_ij), len(blocked_ij),
+            (np.asarray(free_ij, dtype=np.int32) if free_ij
+             else np.zeros((0, 2), dtype=np.int32)),
+            np.asarray(free_edt, dtype=np.float32),
+            (np.asarray(blocked_ij, dtype=np.int32) if blocked_ij
+             else np.zeros((0, 2), dtype=np.int32)),
+        )
+
+    def load_prm_cache(self, path: str, map_yaml: str) -> None:
+        """Pre-populate PRM from .npz cache; raises on header mismatch.
+
+        Must be called before first plan(). map_yaml = current yaml path;
+        its .pgm is re-hashed + compared to the cache's map_sha256. Cost
+        factor is recomputed at load time from current
+        clearance_bias_alpha/scale (only edge min-EDT is persisted).
+        """
+        from project.lowlevel import prm_cache as _pc
+        blob = _pc.load(path, expected_cfg=self.cfg, map_yaml=map_yaml)
+        n = int(blob.xs.size)
+        nodes = [Node(float(blob.xs[i]), float(blob.ys[i]),
+                      float(blob.thetas[i])) for i in range(n)]
+        kdtree = (KDTree(np.column_stack(
+            [blob.xs, blob.ys]).astype(np.float32))
+                  if n > 0 else None)
+        # Rebuild adj from edges_ij U knn_blocked_ij (original KNN set).
+        # Adj must include blocked entries so _prm_edge_free can short-
+        # circuit on them; A* prunes via _edge_blocked.
+        adj: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+        def _add(i: int, j: int) -> None:
+            d = nodes[i].distance(nodes[j])
+            adj[i].append((j, d))
+            adj[j].append((i, d))
+        for i, j in blob.edges_ij.tolist():
+            _add(int(i), int(j))
+        for i, j in blob.knn_blocked_ij.tolist():
+            _add(int(i), int(j))
+        self._edge_factor.clear()
+        self._edge_blocked.clear()
+        for (i, j), d_min in zip(blob.edges_ij.tolist(),
+                                 blob.edge_min_edt.tolist()):
+            self._edge_factor[(int(i), int(j))] = self._cost_factor(
+                float(d_min))
+        for i, j in blob.knn_blocked_ij.tolist():
+            self._edge_blocked.add((int(i), int(j)))
+        self._prm_nodes = nodes
+        self._prm_kdtree = kdtree
+        self._prm_adj = adj
+        self._prm_world = self.world
+        self._prm_world_version = _world_version(self.world)
+        self.logger.info(
+            f"PRM cache loaded: {n} samples, "
+            f"{len(self._edge_factor)} free edges, "
+            f"{len(self._edge_blocked)} blocked edges from {path!r}")
+
+    def extend_prm(self, n_extra: int) -> int:
+        """Append n_extra new samples; KNN-connect + eager-validate new edges.
+
+        In-memory only; no cache write-back. Bootstraps via
+        build_prm_topology() if PRM not yet populated. Returns count of
+        free edges added.
+        """
+        if n_extra <= 0:
+            return 0
+        if self._prm_nodes is None:
+            self.build_prm_topology()
+        new_nodes = self.sampler.sample_n(int(n_extra))
+        if not new_nodes:
+            return 0
+        n_old = len(self._prm_nodes)
+        self._prm_nodes.extend(new_nodes)
+        n_total = len(self._prm_nodes)
+        coords = np.asarray([(p.x, p.y) for p in self._prm_nodes],
+                            dtype=np.float32)
+        self._prm_kdtree = KDTree(coords)
+        self._prm_adj.extend([] for _ in range(len(new_nodes)))
+        k = min(self.cfg.prm_k_neighbors + 1, n_total)
+        _, idxs = self._prm_kdtree.query(coords[n_old:], k=k)
+        idxs = np.atleast_2d(idxs)
+        n_free_added = 0
+        for local, nbrs in enumerate(idxs):
+            i = n_old + local
+            for j in nbrs:
+                j = int(j)
+                if j == i:
+                    continue
+                key = (i, j) if i < j else (j, i)
+                if key in self._edge_factor or key in self._edge_blocked:
+                    continue
+                d = self._prm_nodes[i].distance(self._prm_nodes[j])
+                self._prm_adj[i].append((j, d))
+                self._prm_adj[j].append((i, d))
+                free, d_min = self._check_segment(
+                    self._prm_nodes[i], self._prm_nodes[j])
+                if free:
+                    self._edge_factor[key] = self._cost_factor(d_min)
+                    n_free_added += 1
+                else:
+                    self._edge_blocked.add(key)
+        self.logger.info(
+            f"extend_prm: +{len(new_nodes)} samples "
+            f"(N={n_total}), +{n_free_added} free edges")
+        return n_free_added
 
     def prm_nodes(self) -> list[Node] | None:
         """Live PRM sample list (None until 1st plan builds roadmap)."""

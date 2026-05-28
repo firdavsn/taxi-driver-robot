@@ -55,6 +55,7 @@ setup(
             'dashboard     = project.dashboard.server:main',
             'vel_vs_pwm    = project.scripts.vel_vs_pwm:main',
             'plotwheeldata = project.scripts.plotwheeldata:main',
+            'build_prm_cache = project.scripts.build_prm_cache:main',
         ],
     },
 )
