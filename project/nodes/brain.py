@@ -99,6 +99,9 @@ class BrainNode(Node):
 
     def cb_taxi(self, msg: TaxiState) -> None:
         self.taxi_state = msg
+        # Cab rides feed dropoff markers too -- otherwise picked-up rides
+        # vanish from RViz the moment they leave game_state.rides.
+        self.publish_rides_markers()
 
     def cb_pose(self, msg: PoseStamped) -> None:
         self.robot_pose = msg
@@ -266,38 +269,50 @@ class BrainNode(Node):
         """Pub every ride: pickup + dropoff dots in distinct colors with
         numbered text labels next to each.
 
-        ArUco anchors are shared across rides (e.g. P0 and P3 can pin to the
-        same physical marker). Labels are grouped per anchor and stacked
-        vertically so they don't z-fight in RViz.
+        Renders both outstanding rides (game_state.rides, labeled P/D) AND
+        in-cab rides (taxi_state.rides, labeled C) so dropoffs stay visible
+        after pickup. ArUco anchors are shared across rides; labels at the
+        same anchor are stacked vertically so they don't z-fight in RViz.
         """
         if not self.cfg_brain.play_game:
             return
-        if self.game_state is None:
+        if self.game_state is None and self.taxi_state is None:
             return
 
         mc = MarkersCreator(self)
         # Wipe previous markers first so vanished rides disappear.
         mc.add(MarkersCreator.delete_all().markers[0])
 
-        rides = self.game_state.rides
-        pickup_pts  = [(r.start_point.x, r.start_point.y) for r in rides]
-        dropoff_pts = [(r.end_point.x,   r.end_point.y)   for r in rides]
-        if pickup_pts:
+        game_rides = self.game_state.rides if self.game_state is not None else []
+        cab_rides  = self.taxi_state.rides if self.taxi_state is not None else []
+
+        game_pickups  = [(r.start_point.x, r.start_point.y) for r in game_rides]
+        game_dropoffs = [(r.end_point.x,   r.end_point.y)   for r in game_rides]
+        cab_dropoffs  = [(r.end_point.x,   r.end_point.y)   for r in cab_rides]
+
+        if game_pickups:
             mc.add_sphere_list(
-                pickup_pts, ns='rides_pickup', color=GREEN, radius=DOT_RADIUS)
+                game_pickups, ns='rides_pickup', color=GREEN, radius=DOT_RADIUS)
+        if game_dropoffs or cab_dropoffs:
             mc.add_sphere_list(
-                dropoff_pts, ns='rides_dropoff', color=ORANGE, radius=DOT_RADIUS)
+                game_dropoffs + cab_dropoffs,
+                ns='rides_dropoff', color=ORANGE, radius=DOT_RADIUS)
 
         # Stack labels per shared anchor. LABEL_DY ~= LABEL_SIZE so adjacent
-        # rows touch but don't overlap. Anchor key is rounded to 2cm so
+        # rows touch but don't overlap. Anchor key rounded to 2cm so
         # near-identical coords (float drift) merge into one stack.
         LABEL_DY = LABEL_SIZE
         stacks: dict[tuple[float, float], list[tuple[str, str, int, tuple]]] = {}
-        for i, (pu, do) in enumerate(zip(pickup_pts, dropoff_pts)):
+        for i, (pu, do) in enumerate(zip(game_pickups, game_dropoffs)):
             ka = (round(pu[0], 2), round(pu[1], 2))
             kb = (round(do[0], 2), round(do[1], 2))
             stacks.setdefault(ka, []).append(('rides_pickup_lbl',  f'P{i}', i, pu))
             stacks.setdefault(kb, []).append(('rides_dropoff_lbl', f'D{i}', i, do))
+        # Cab dropoffs use C{j} -- matches dashboard's TaxiState labeling.
+        for j, do in enumerate(cab_dropoffs):
+            kb = (round(do[0], 2), round(do[1], 2))
+            stacks.setdefault(kb, []).append(('rides_dropoff_lbl', f'C{j}',
+                                              1000 + j, do))
         for labels in stacks.values():
             for k, (ns, txt, idx, anchor) in enumerate(labels):
                 color = GREEN if ns == 'rides_pickup_lbl' else ORANGE
