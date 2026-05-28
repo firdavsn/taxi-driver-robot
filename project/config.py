@@ -367,6 +367,22 @@ class BrainNodeConfig:
 
 
 @dataclass
+class BrainLogicConfig:
+    """Pure-logic params for BrainLogic (brain_logic.py). ROS-free.
+
+    Split out of BrainNodeConfig so the FSM + solver can be constructed
+    and tested without importing the ROS node. capacity / unreachable_cost
+    mirror BrainNodeConfig; goal_dedup_tol_m too.
+    """
+    capacity:         int   = 2
+    unreachable_cost: float = 1_000_000.0
+    goal_dedup_tol_m: float = 0.05
+
+
+BRAIN_LOGIC_CONFIG = BrainLogicConfig()
+
+
+@dataclass
 class DetectorNodeConfig:
     """Detector node. Scan -> /robot_detections."""
     mask_half_extent_m:       float = 2.5     # +/- m around bot
