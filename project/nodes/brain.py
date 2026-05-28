@@ -133,7 +133,7 @@ class BrainNode(Node):
         now_s = self.get_clock().now().nanoseconds * 1e-9
         self._pending_last_pickup_t_s = now_s
         self._pending_last_pickup_id  = int(msg.data)
-        after_goal = now_s > self.logic.goal_sent_s
+        after_goal = self.logic.fsm == 'DRIVING' and now_s > self.logic.goal_sent_s
         self._recent_pickups.append({
             'id':         int(msg.data),
             't_ns':       int(now_s * 1e9),
