@@ -145,8 +145,18 @@ class SubscriberManager:
         infos = self._node.get_publishers_info_by_topic(topic)
         if not infos:
             return self._default_qos()
-        return infos[0].qos_profile     # real rclpy QoSProfile when prod, FakePubInfo.qos_profile in tests
-
+        qos = infos[0].qos_profile     # real rclpy QoSProfile when prod
+        
+        # Guard and sanitize production profiles to prevent C-layer crashes
+        if not self._test_mode:
+            from rclpy.qos import HistoryPolicy
+            if qos.history in (HistoryPolicy.UNKNOWN, HistoryPolicy.SYSTEM_DEFAULT):
+                qos.history = HistoryPolicy.KEEP_LAST
+                if qos.depth <= 0:
+                    qos.depth = 10  # Provide a safe fallback queue depth
+                    
+        return qos
+    
     def _default_qos(self):
         if self._test_mode:
             class _Q: durability = 'VOLATILE'; reliability = 'RELIABLE'
