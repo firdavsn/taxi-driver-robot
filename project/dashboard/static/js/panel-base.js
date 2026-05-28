@@ -78,15 +78,24 @@ export class PanelBase {
 
   // child overrides
   renderSummary() { this.body.innerHTML = '<div class="placeholder">no widget</div>'; }
-  renderExpanded() { /* default: show raw inspector of primary topic */
+  renderExpanded() {
+    // Default expanded view = the panel's normal summary visuals, then the
+    // raw inspector for the primary topic below. Without this layering,
+    // panels that don't override renderExpanded (autodrive, planner, gyro,
+    // etc.) would show ONLY the raw JSON tree when expanded -- the user
+    // loses their badges/bars/canvas. The raw inspector's <details> open
+    // state survives re-renders via this._rawOpenPaths.
+    this.renderSummary();
     const primary = this.constructor.topics[0]?.name;
     if (!primary) return;
     const entry = this._lastByTopic.get(primary);
-    this.body.innerHTML = '';
-    if (entry?.last_msg) {
-      this.body.appendChild(renderRaw(entry.last_msg, primary,
-                                      {openPaths: this._rawOpenPaths}));
-    }
+    if (!entry?.last_msg) return;
+    const sep = document.createElement('div');
+    sep.style.cssText = 'margin-top:10px; padding-top:6px; border-top:1px solid #222; font-size:0.8em; color:#666;';
+    sep.textContent = `raw ${primary}`;
+    this.body.appendChild(sep);
+    this.body.appendChild(renderRaw(entry.last_msg, primary,
+                                    {openPaths: this._rawOpenPaths}));
   }
 
   _onTopicUpdate({topic, entry}) {

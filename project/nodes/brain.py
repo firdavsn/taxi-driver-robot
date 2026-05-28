@@ -264,7 +264,12 @@ class BrainNode(Node):
 
     def publish_rides_markers(self) -> None:
         """Pub every ride: pickup + dropoff dots in distinct colors with
-        numbered text labels next to each."""
+        numbered text labels next to each.
+
+        ArUco anchors are shared across rides (e.g. P0 and P3 can pin to the
+        same physical marker). Labels are grouped per anchor and stacked
+        vertically so they don't z-fight in RViz.
+        """
         if not self.cfg_brain.play_game:
             return
         if self.game_state is None:
@@ -282,13 +287,23 @@ class BrainNode(Node):
                 pickup_pts, ns='rides_pickup', color=GREEN, radius=DOT_RADIUS)
             mc.add_sphere_list(
                 dropoff_pts, ns='rides_dropoff', color=ORANGE, radius=DOT_RADIUS)
+
+        # Stack labels per shared anchor. LABEL_DY ~= LABEL_SIZE so adjacent
+        # rows touch but don't overlap. Anchor key is rounded to 2cm so
+        # near-identical coords (float drift) merge into one stack.
+        LABEL_DY = LABEL_SIZE
+        stacks: dict[tuple[float, float], list[tuple[str, str, int, tuple]]] = {}
         for i, (pu, do) in enumerate(zip(pickup_pts, dropoff_pts)):
-            mc.add_text(
-                f'P{i}', pu[0] + LABEL_OFFSET, pu[1],
-                ns='rides_pickup_lbl',  id=i, color=GREEN,  size=LABEL_SIZE)
-            mc.add_text(
-                f'D{i}', do[0] + LABEL_OFFSET, do[1],
-                ns='rides_dropoff_lbl', id=i, color=ORANGE, size=LABEL_SIZE)
+            ka = (round(pu[0], 2), round(pu[1], 2))
+            kb = (round(do[0], 2), round(do[1], 2))
+            stacks.setdefault(ka, []).append(('rides_pickup_lbl',  f'P{i}', i, pu))
+            stacks.setdefault(kb, []).append(('rides_dropoff_lbl', f'D{i}', i, do))
+        for labels in stacks.values():
+            for k, (ns, txt, idx, anchor) in enumerate(labels):
+                color = GREEN if ns == 'rides_pickup_lbl' else ORANGE
+                mc.add_text(
+                    txt, anchor[0] + LABEL_OFFSET, anchor[1] + k * LABEL_DY,
+                    ns=ns, id=idx, color=color, size=LABEL_SIZE)
 
         mc.publish(self.pub_rides)
 

@@ -219,7 +219,13 @@ class BrainLogic:
         self.plan_cost:   float = float('inf')
         self.plan_key:    tuple | None = None
         self.plan_cursor: int = 1
+        # plan_labels is the REPLAN-TIME label (fallback). plan_keys maps each
+        # plan_seq idx to a stable RideKey so we can relabel live each tick
+        # against the current snap's game/cab positions -- otherwise the
+        # dashboard freezes its labels while RViz re-numbers (P0/P2 drift).
         self.plan_labels: dict[int, str] = {}
+        self.plan_keys:   dict[int, RideKey] = {}
+        self._live_labels: dict[RideKey, str] = {}
         self.true_pickups:  list[tuple[float, float]] = []
         self.true_dropoffs: list[tuple[float, float]] = []
         # leg
@@ -236,10 +242,40 @@ class BrainLogic:
         self.fsm = new_state
         self.fsm_since_s = now_s
 
+    def _refresh_live_labels(self, w: WorldSnapshot) -> None:
+        """Rebuild RideKey -> label map from the current snap's positions.
+
+        RViz publishes labels off the SAME live position (publish_rides_markers
+        iterates self.game_state.rides). By re-deriving labels here we keep
+        the dashboard's plan/scoreboard tags in sync with RViz across ride
+        completions / reorders, instead of holding whatever labels happened
+        to be assigned at the last _replan tick.
+        """
+        live: dict[RideKey, str] = {}
+        for j, r in enumerate(w.game_rides):
+            live[r.key] = f'P{j}'
+        for j, r in enumerate(w.cab_rides):
+            live[r.key] = f'C{j}'
+        self._live_labels = live
+
+    def _label_for(self, idx: int) -> str:
+        """Live label for a plan_seq idx; falls back to the replan-time label
+        when the underlying ride has left game/cab state (completed)."""
+        key = self.plan_keys.get(idx)
+        if key is not None:
+            live = self._live_labels.get(key)
+            if live is not None:
+                return live
+        return self.plan_labels.get(idx, '')
+
     # --- main step ----------------------------------------------------------
 
     def step(self, w: WorldSnapshot, ev: Events) -> Action:
         cfg = self.cfg
+
+        # Live-relabel before any early returns so telemetry built from the
+        # post-step snapshot always reflects current game/cab positions.
+        self._refresh_live_labels(w)
 
         # --- initialpose edge ---
         if ev.new_initialpose:
@@ -301,7 +337,7 @@ class BrainLogic:
         self.last_goal_pt = node
         self.goal_sent_s  = w.now_s
         self._set_fsm('DRIVING', w.now_s)
-        label = self.plan_labels.get(idx, f'#{idx}')
+        label = self._label_for(idx) or f'#{idx}'
         return Action.send_goal(
             node[0], node[1], theta,
             log=f'step {self.plan_cursor}/{len(self.plan_seq) - 1}: '
@@ -321,7 +357,8 @@ class BrainLogic:
         if robot_snap is None:
             return None
 
-        # Carried: from cab rides.
+        # Carried: from cab rides. r.key carried through tuple position [5]
+        # so _replan can record per-plan-idx RideKey for live relabeling.
         carried_keys: set[RideKey] = set()
         carried = []
         for j, r in enumerate(w.cab_rides):
@@ -329,7 +366,7 @@ class BrainLogic:
             do = _snap_to_prm(r.end_point, w.prm_nodes)
             if pu is None or do is None:
                 continue
-            carried.append((f'C{j}', pu, do, r.start_point, r.end_point))
+            carried.append((f'C{j}', pu, do, r.start_point, r.end_point, r.key))
             carried_keys.add(r.key)
 
         # Pending: from game rides, minus anything already in the cab.
@@ -341,7 +378,7 @@ class BrainLogic:
             do = _snap_to_prm(r.end_point, w.prm_nodes)
             if pu is None or do is None:
                 continue
-            pending.append((f'P{j}', pu, do, r.start_point, r.end_point))
+            pending.append((f'P{j}', pu, do, r.start_point, r.end_point, r.key))
 
         if not carried and not pending:
             return None
@@ -364,6 +401,7 @@ class BrainLogic:
         pickups  = [r[1] for r in all_rides]
         dropoffs = [r[2] for r in all_rides]
         labels   = {i: r[0] for i, r in enumerate(all_rides)}
+        ride_keys = {i: r[5] for i, r in enumerate(all_rides)}
         self.true_pickups  = [r[3] for r in all_rides]
         self.true_dropoffs = [r[4] for r in all_rides]
 
@@ -385,6 +423,7 @@ class BrainLogic:
         self.plan_key    = key
         self.plan_cursor = 1    # skip the synthetic 'start' entry
         self.plan_labels = labels
+        self.plan_keys   = ride_keys
 
     # --- telemetry ----------------------------------------------------------
 
@@ -412,7 +451,7 @@ class BrainLogic:
                  if true_pt is not None else 0.0)
         return {
             'kind':      kind,
-            'label':     self.plan_labels.get(idx, '') if idx >= 0 else '',
+            'label':     self._label_for(idx) if idx >= 0 else '',
             'x':         float(node[0]),
             'y':         float(node[1]),
             'theta_deg': math.degrees(theta),
@@ -425,7 +464,7 @@ class BrainLogic:
         for (kind, idx, node) in self.plan_seq:
             seq_out.append({
                 'kind':  kind,
-                'label': self.plan_labels.get(idx, '') if idx >= 0 else '',
+                'label': self._label_for(idx) if idx >= 0 else '',
                 'x':     float(node[0]),
                 'y':     float(node[1]),
                 'idx':   int(idx),
