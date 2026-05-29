@@ -630,12 +630,25 @@ def _solve_maxscore(
     dfs(robot_start, in_cab_init, frozenset(), frozenset(),
         0.0, 0.0, [('start', -1, robot_start)])
 
-    # Guarantee: the plan is never empty. If the DFS produced only the start
-    # entry (all rides expired or unreachable), force a greedy next step
-    # ignoring deadlines -- doing something is always better than nothing.
-    # Priority: if anyone is in the cab, drop them off first (we already have
-    # the passenger; completing the ride is highest EV). Only fall back to a
-    # pending pickup when the cab is empty.
+    best_seq = _apply_solver_fallback(
+        best_seq, n, in_cab_init, pickups, dropoffs, prices)
+    return best_score, best_seq
+
+
+def _apply_solver_fallback(
+    best_seq: list | None,
+    n: int,
+    in_cab_init: frozenset,
+    pickups: list,
+    dropoffs: list,
+    prices: list,
+) -> list | None:
+    """Guarantee a non-empty plan when the solver found no actionable step.
+
+    If best_seq is only the synthetic 'start' entry, force a greedy next
+    move ignoring deadlines: dropoff the highest-priced carried ride first,
+    else pickup the highest-priced pending ride. Shared by both solvers.
+    """
     if best_seq is not None and len(best_seq) == 1 and n > 0:
         if in_cab_init:
             best_i = max(in_cab_init, key=lambda i: prices[i])
@@ -648,7 +661,124 @@ def _solve_maxscore(
                     ('pickup',  best_i, pickups[best_i]),
                     ('dropoff', best_i, dropoffs[best_i]),
                 ]
+    return best_seq
 
+
+def _solve_beam(
+    dist:        dict,
+    pickups:     list,
+    dropoffs:    list,
+    prices:      list,
+    time_left:   list,
+    p_other:     list,
+    in_cab_init: frozenset,
+    robot_start: tuple,
+    capacity:    int,
+    cfg,
+) -> tuple:
+    """Greedy beam search over the ride assignment problem.
+
+    Same reward model and state representation as _solve_maxscore; used
+    when n > cfg.exact_solver_max_rides. Maintains a frontier of at most
+    cfg.heuristic_beam_width partial states, ranked by score + optimistic
+    upper bound. Each iteration expands every state in the frontier,
+    collects all children, prunes back to beam_width, and repeats until
+    no state can generate new actions.
+
+    Complexity: O(beam_width * n * 3n) per ride — tractable for any n.
+    Quality: beam_width=1 is pure greedy; larger widths explore more
+    alternatives and approach the exact solution as width → ∞.
+    """
+    n         = len(pickups)
+    gamma     = cfg.gamma_per_s
+    pu_w      = cfg.pickup_bonus_frac
+    speed     = cfg.effective_speed_mps
+    bw        = cfg.heuristic_beam_width
+    _gamma_cap = 1000.0
+
+    def tt(a, b):
+        return dist[a][b] / speed
+
+    def race_factor(i):
+        return 1.0 if i in in_cab_init else (1.0 - p_other[i])
+
+    def upper_bound(loc, in_cab, completed, abandoned, elapsed, score):
+        disc = gamma ** elapsed
+        pending_viable = [
+            i for i in range(n)
+            if i not in in_cab and i not in completed and i not in abandoned
+            and elapsed + tt(loc, pickups[i]) + tt(pickups[i], dropoffs[i])
+                <= time_left[i]
+        ]
+        return (score
+                + sum(race_factor(i) * (pu_w + 1.0) * prices[i] * disc
+                      for i in pending_viable)
+                + sum(race_factor(i) * prices[i] * disc
+                      for i in in_cab))
+
+    # Each frontier entry: (loc, in_cab, completed, abandoned, elapsed, score, seq)
+    frontier = [(robot_start, in_cab_init, frozenset(), frozenset(),
+                 0.0, 0.0, [('start', -1, robot_start)])]
+
+    best_score   = float('-inf')
+    best_elapsed = float('inf')
+    best_seq     = None
+
+    while frontier:
+        children = []
+        for (loc, in_cab, completed, abandoned, elapsed, score, seq) in frontier:
+            # Track best terminal (or intermediate) state seen.
+            if score > best_score or (score == best_score and elapsed < best_elapsed):
+                best_score   = score
+                best_elapsed = elapsed
+                best_seq     = list(seq)
+
+            expanded = False
+
+            # Branch 1: pickup
+            if capacity - len(in_cab) > 0:
+                for i in range(n):
+                    if (i in in_cab or i in completed or i in abandoned):
+                        continue
+                    if (elapsed + tt(loc, pickups[i]) + tt(pickups[i], dropoffs[i])
+                            > time_left[i]):
+                        continue
+                    ne  = elapsed + tt(loc, pickups[i])
+                    rwd = race_factor(i) * pu_w * prices[i] * (gamma ** ne)
+                    new_seq = seq + [('pickup', i, pickups[i])]
+                    children.append((pickups[i], in_cab | {i}, completed, abandoned,
+                                     ne, score + rwd, new_seq))
+                    expanded = True
+
+            # Branch 2: dropoff
+            for i in in_cab:
+                ne  = elapsed + tt(loc, dropoffs[i])
+                rwd = race_factor(i) * prices[i] * (gamma ** min(ne, _gamma_cap))
+                new_seq = seq + [('dropoff', i, dropoffs[i])]
+                children.append((dropoffs[i], in_cab - {i}, completed | {i}, abandoned,
+                                 ne, score + rwd, new_seq))
+                expanded = True
+
+            # Branch 3: abandon
+            for i in in_cab:
+                new_seq = seq + [('abandon', i, loc)]
+                children.append((loc, in_cab - {i}, completed, abandoned | {i},
+                                 elapsed, score, new_seq))
+                expanded = True
+
+            # If no actions were possible, this is a terminal state —
+            # already captured in best above; don't re-add to children.
+
+        if not children:
+            break
+
+        # Rank children by score + optimistic upper bound; keep top bw.
+        children.sort(
+            key=lambda s: -(s[5] + upper_bound(s[0], s[1], s[2], s[3], s[4], s[5])))
+        frontier = children[:bw]
+
+    best_seq = _apply_solver_fallback(
+        best_seq, n, in_cab_init, pickups, dropoffs, prices)
     return best_score, best_seq
 
 
@@ -1133,7 +1263,18 @@ class BrainLogic:
         # The solver starts these passengers as already in the cab.
         in_cab_init = frozenset(range(len(carried)))
 
-        best_score, best_seq = _solve_maxscore(
+        n_rides = len(all_rides)
+        use_beam = n_rides > self.cfg.exact_solver_max_rides
+        solver_name = 'beam' if use_beam else 'exact'
+        if logger:
+            logger.info(
+                f'plan: solving {n_rides} ride(s) '
+                f'via {solver_name} solver '
+                f'(threshold={self.cfg.exact_solver_max_rides}) '
+                f'from robot_snap={robot_snap}')
+
+        solver = _solve_beam if use_beam else _solve_maxscore
+        best_score, best_seq = solver(
             dist, pickups, dropoffs, prices, time_left, p_other,
             in_cab_init=in_cab_init,
             robot_start=robot_snap,

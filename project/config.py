@@ -390,6 +390,10 @@ class BrainLogicConfig:
     replan_period_s:      float = 5.0
     preempt_min_gain:     float = 1.0
 
+    # Solver mode: use exact DFS when n <= threshold, beam search above it.
+    exact_solver_max_rides: int = 5   # DFS is tractable up to ~5 rides
+    heuristic_beam_width:   int = 8   # parallel partial sequences in beam search
+
 
 BRAIN_LOGIC_CONFIG = BrainLogicConfig()
 

@@ -854,6 +854,52 @@ class Planner:
             f"(N={n_total}), +{n_free_added} free edges")
         return n_free_added
 
+    def insert_node(self, x: float, y: float) -> bool:
+        """Insert a specific (x, y) into the PRM; KNN-connect + validate edges.
+
+        Returns True if inserted, False if the point is occupied or the PRM
+        hasn't been built yet. Bootstraps PRM topology if it is None.
+        """
+        if self._prm_nodes is None:
+            self.build_prm_topology()
+        if not self.world.is_free(x, y):
+            return False
+        new_node = Node(x, y, 0.0)
+        n_old = len(self._prm_nodes)
+        self._prm_nodes.append(new_node)
+        n_total = len(self._prm_nodes)
+        coords = np.asarray([(p.x, p.y) for p in self._prm_nodes],
+                            dtype=np.float32)
+        self._prm_kdtree = KDTree(coords)
+        self._prm_adj.append([])
+        k = min(self.cfg.prm_k_neighbors + 1, n_total)
+        _, nbrs = self._prm_kdtree.query(coords[n_old:n_old + 1], k=k)
+        nbrs = np.atleast_1d(nbrs[0])
+        for j in nbrs:
+            j = int(j)
+            if j == n_old:
+                continue
+            key = (n_old, j) if n_old < j else (j, n_old)
+            if (key in self._edge_factor
+                    or key in self._edge_blocked_static
+                    or key in self._edge_blocked_dyn):
+                continue
+            b = self._prm_nodes[j]
+            d = new_node.distance(b)
+            self._prm_adj[n_old].append((j, d))
+            self._prm_adj[j].append((n_old, d))
+            free, d_min = self._check_segment(new_node, b)
+            if free:
+                self._edge_factor[key] = self._cost_factor(d_min)
+            else:
+                self._edge_blocked_dyn.add(key)
+            if self._footprint is not None:
+                eid = self._alloc_edge_id(key)
+                self._footprint.add_edge(eid, new_node.x, new_node.y, b.x, b.y)
+        self.logger.info(
+            f"insert_node: pinned ({x:.2f}, {y:.2f}), N={n_total}")
+        return True
+
     def prm_nodes(self) -> list[Node] | None:
         """Live PRM sample list (None until 1st plan builds roadmap)."""
         return self._prm_nodes

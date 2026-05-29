@@ -37,6 +37,8 @@ from std_msgs.msg                 import (Bool, Float64MultiArray,
                                           Int32MultiArray, MultiArrayDimension)
 from visualization_msgs.msg       import MarkerArray
 
+from game_msgs.msg                import GameState
+
 from shared169.planartransform    import PlanarTransform
 
 from project.lowlevel.planner     import Node as PNode, Planner
@@ -118,6 +120,11 @@ class PlannerNode(RclpyNode):
         # solution; reset on first feasible. Published in /trajopt/diag.
         self._mpc_consec_infeasible: int = 0
 
+        # Ride pickup/dropoff points pinned as PRM nodes.
+        # Keyed by raw ride coordinate; cleared on PRM invalidation so nodes
+        # are re-inserted into the fresh graph on the next game_state delivery.
+        self._pinned_ride_pts: set[tuple[float, float]] = set()
+
         # Publish-on-change gates (TRANSIENT_LOCAL latches handle late subs).
         self._last_pub_world_version_obstacle: int = -1
         self._last_pub_world_version_dyn:      int = -1
@@ -170,6 +177,9 @@ class PlannerNode(RclpyNode):
         self.create_subscription(
             PoseArray, 'robot_detections', self.cb_robot_detections, 10,
             callback_group=self._cg_plan)
+        self.create_subscription(
+            GameState, 'game_state', self.cb_game_state, 10,
+            callback_group=self._cg_plan)
 
         self.create_timer(1.0 / float(PLANNER_CONFIG.obstacle.pub_hz),
                           self.cb_pub_obstacle_map,
@@ -213,6 +223,7 @@ class PlannerNode(RclpyNode):
             occupied=occupied, resolution=info.resolution,
             origin_xy=self.map_origin, clearance_m=self.cfg.clearance_m)
         self.planner = Planner(self.world, self.get_logger(), self.cfg)
+        self._pinned_ride_pts.clear()
         self.get_logger().info(
             f"Map loaded: {W}x{H} @ {info.resolution:.4f} m/cell, "
             f"origin=({self.map_origin[0]:.2f}, {self.map_origin[1]:.2f})")
@@ -290,6 +301,7 @@ class PlannerNode(RclpyNode):
         body_r = DETECTOR_CONFIG.robot_body_radius_m
         planner.set_seed(self.cfg.seed)
         planner.invalidate_prm()
+        self._pinned_ride_pts.clear()
         with world.transient_detections(centers, body_r):
             path = self._try_plan(msg, planner=planner)
         if path is None or len(path) < 2:
@@ -366,6 +378,28 @@ class PlannerNode(RclpyNode):
         self._robot_dets = [(p.position.x, p.position.y) for p in msg.poses]
         self._robot_dets_t = time.monotonic()
 
+    def cb_game_state(self, msg: GameState) -> None:
+        """Pin ride pickup/dropoff points as PRM nodes on first sight."""
+        if self.world is None or self.planner is None:
+            return
+        for ride in msg.rides:
+            for pt in ((ride.start_point.x, ride.start_point.y),
+                       (ride.end_point.x,   ride.end_point.y)):
+                if pt in self._pinned_ride_pts:
+                    continue
+                snapped = self.world.nearest_free(pt[0], pt[1], max_radius_m=1.0)
+                if snapped is None:
+                    self.get_logger().warn(
+                        f"[ride_pin] no free cell near "
+                        f"({pt[0]:.2f}, {pt[1]:.2f}); skipping")
+                    continue
+                self._pinned_ride_pts.add(pt)
+                inserted = self.planner.insert_node(snapped[0], snapped[1])
+                self.get_logger().info(
+                    f"[ride_pin] {'inserted' if inserted else 'skipped'} "
+                    f"({snapped[0]:.2f}, {snapped[1]:.2f}) "
+                    f"for ride pt ({pt[0]:.2f}, {pt[1]:.2f})")
+
     def cb_scan(self, msg: LaserScan) -> None:
         """Continuous log-odds accum + scan-rate proxy counter."""
         self._scans_since_last_replan += 1
@@ -417,6 +451,7 @@ class PlannerNode(RclpyNode):
             if self.cfg.seed is not None:
                 planner.set_seed(int(time.monotonic() * 1000) & 0xFFFFFF)
             planner.invalidate_prm()
+            self._pinned_ride_pts.clear()
 
             # Transient detection disks for this plan only.
             centers = list(self._robot_dets_map())      # defensive copy

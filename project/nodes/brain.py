@@ -72,7 +72,8 @@ from game_msgs.msg import GameState, TaxiState
 
 from project.config import BRAIN_CONFIG, BRAIN_LOGIC_CONFIG
 from project.lowlevel.brain_logic import (
-    BrainLogic, Ride, WorldSnapshot, Events, build_wire_payload, msg_to_ride)
+    BrainLogic, Ride, WorldSnapshot, Events, build_wire_payload, msg_to_ride,
+    _snap_to_prm)
 from project.nodes.util import GREEN, MarkersCreator, ORANGE, RED
 
 # RViz marker sizing for ride visualizations.
@@ -535,6 +536,32 @@ class BrainNode(Node):
                 mc.add_text(
                     txt, anchor[0] + LABEL_OFFSET, anchor[1] + k * LABEL_DY,
                     ns=ns, id=idx, color=color, size=LABEL_SIZE)
+
+        # Cyan dots at the PRM nodes the brain actually navigates to, plus
+        # line segments from the raw ride point to the snapped node so the
+        # offset is visually obvious. Skipped when the PRM isn't ready yet.
+        CYAN = (0.0, 1.0, 1.0, 1.0)
+        if self.prm_nodes:
+            snap_nodes: list[tuple[float, float]] = []
+            raw_pts:    list[tuple[float, float]] = []
+            for r in game_rides:
+                for raw in (r.start_point, r.end_point):
+                    snapped = _snap_to_prm(raw, self.prm_nodes)
+                    if snapped is not None:
+                        snap_nodes.append(snapped)
+                        raw_pts.append(raw)
+            for r in cab_rides:
+                snapped = _snap_to_prm(r.end_point, self.prm_nodes)
+                if snapped is not None:
+                    snap_nodes.append(snapped)
+                    raw_pts.append(r.end_point)
+            if snap_nodes:
+                mc.add_sphere_list(
+                    snap_nodes, ns='rides_snap_node',
+                    color=CYAN, radius=DOT_RADIUS * 1.5)
+                mc.add_line_list(
+                    raw_pts, snap_nodes,
+                    ns='rides_snap_line', color=CYAN, width=0.01)
 
         mc.publish(self.pub_rides)
 
