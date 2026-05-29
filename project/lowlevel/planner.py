@@ -106,7 +106,7 @@ class PlannerConfig:
     # Set use_ride_standoff=False to fall back to plain nearest_free snapping
     # (the pre-standoff behavior), useful when the standoff point lands in a
     # dynamically occupied region and the planner keeps aborting.
-    use_ride_standoff: bool  = False
+    use_ride_standoff: bool  = True
     ride_standoff_m:   float = 0.25
 
     # ---- Cache load -----
