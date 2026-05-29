@@ -557,18 +557,29 @@ class BrainNode(Node):
         # Cyan dots at the PRM nodes the brain actually navigates to, plus
         # line segments from the raw ride point to the snapped node so the
         # offset is visually obvious. Skipped when the PRM isn't ready yet.
+        # Uses standoff_map first (same lookup as planning) so the dots are
+        # stable across PRM rebuilds rather than jumping to whatever random
+        # sample happens to be nearest after each invalidate_prm().
         CYAN = (0.0, 1.0, 1.0, 1.0)
         if self.prm_nodes:
+            prm_set = set(self.prm_nodes)
+
+            def _snap_viz(raw):
+                node = self.standoff_map.get(raw)
+                if node is not None and node in prm_set:
+                    return node
+                return _snap_to_prm(raw, self.prm_nodes)
+
             snap_nodes: list[tuple[float, float]] = []
             raw_pts:    list[tuple[float, float]] = []
             for r in game_rides:
                 for raw in (r.start_point, r.end_point):
-                    snapped = _snap_to_prm(raw, self.prm_nodes)
+                    snapped = _snap_viz(raw)
                     if snapped is not None:
                         snap_nodes.append(snapped)
                         raw_pts.append(raw)
             for r in cab_rides:
-                snapped = _snap_to_prm(r.end_point, self.prm_nodes)
+                snapped = _snap_viz(r.end_point)
                 if snapped is not None:
                     snap_nodes.append(snapped)
                     raw_pts.append(r.end_point)
