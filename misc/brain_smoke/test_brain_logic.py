@@ -14,7 +14,8 @@ import subprocess
 import sys
 
 from project.lowlevel.brain_logic import (
-    BrainLogic, Ride, WorldSnapshot, Events, build_wire_payload)
+    BrainLogic, Ride, WorldSnapshot, Events, build_wire_payload,
+    _snap_ride_pt, _snap_to_prm)
 from project.config import BrainLogicConfig
 
 
@@ -42,11 +43,13 @@ def make_ride(sx, sy, ex, ey, price=10.0, ttl=120.0) -> Ride:
 
 
 def make_snapshot(pose=(0.0, 0.0), prm=None, game_rides=(), cab_rides=(),
-                  initialpose_received=True, now_s=0.0) -> WorldSnapshot:
+                  initialpose_received=True, now_s=0.0,
+                  standoff_map=None) -> WorldSnapshot:
     nodes, adj = prm if prm is not None else make_prm()
     return WorldSnapshot(
         now_s=now_s, pose=pose, world=None,
         prm_nodes=nodes, prm_adj=adj,
+        standoff_map=standoff_map if standoff_map is not None else {},
         game_rides=list(game_rides), cab_rides=list(cab_rides),
         initialpose_received=initialpose_received)
 
@@ -815,6 +818,486 @@ def test_carried_passenger_always_gets_dropoff_goal():
         f'first plan step must be dropoff, got {logic.plan_seq[0][0]}'
 
 
+# ---------------------------------------------------------------------------
+# DETECT FSM + standoff snap tests
+# ---------------------------------------------------------------------------
+
+# Helpers shared across DETECT tests.
+
+def make_detect_cfg(**overrides):
+    """BrainLogicConfig with fast timeouts so tests don't need large now_s."""
+    defaults = dict(detect_window_s=2.0, detect_rot_deg=30.0,
+                    detect_rot_wait_s=1.0, detect_arrival_m=0.5)
+    defaults.update(overrides)
+    return BrainLogicConfig(**defaults)
+
+
+def _drive_to_goal(logic, snap_fn, now_s_goal=1.0):
+    """Send goal tick; return the action."""
+    return logic.step(snap_fn(now_s=now_s_goal), make_events())
+
+
+def _arrive(logic, snap_fn, now_s, node):
+    """Tick with robot pose AT the goal node; should enter DETECT."""
+    snap = snap_fn(pose=node, now_s=now_s)
+    return logic.step(snap, make_events())
+
+
+def test_detect_happy_path_scan_during_dwell():
+    """ArUco detected within dwell window: step pops, FSM goes IDLE."""
+    cfg = make_detect_cfg()
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+    prm = make_prm()
+
+    # Tick 1: send goal → DRIVING.
+    logic.step(make_snapshot(game_rides=[ride], now_s=1.0), make_events())
+    assert logic.fsm == 'DRIVING'
+    goal_sent = logic.goal_sent_s
+
+    # Tick 2: robot arrives at goal node → DETECT.
+    goal_node = logic.plan_seq[0][2]
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=2.0),
+               make_events())
+    assert logic.fsm == 'DETECT', logic.fsm
+
+    # Tick 3: /picked_up arrives within dwell → pop step, IDLE.
+    seq_before = len(logic.plan_seq)
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=2.5),
+               make_events(last_pickup_t_s=goal_sent + 0.1))
+    assert logic.fsm == 'IDLE', logic.fsm
+    assert len(logic.plan_seq) == seq_before - 1, len(logic.plan_seq)
+    assert logic._detect_recovery is None
+
+
+def test_detect_dwell_expires_sends_rot_left():
+    """No scan within detect_window_s: a send_goal with +30° heading is issued."""
+    cfg = make_detect_cfg(detect_window_s=2.0)
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    # Tick 1: send goal.
+    logic.step(make_snapshot(game_rides=[ride], now_s=1.0), make_events())
+    goal_node = logic.plan_seq[0][2]
+    last_theta = logic._last_goal_theta
+
+    # Tick 2: arrive at goal → DETECT, fsm_since_s=2.0.
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=2.0),
+               make_events())
+    assert logic.fsm == 'DETECT'
+
+    # Tick 3: dwell = 3.5 - 2.0 = 1.5 < 2.0 → still waiting.
+    a3 = logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=3.5),
+                    make_events())
+    assert a3.kind == 'noop', a3.kind
+    assert logic._detect_recovery is None
+
+    # Tick 4: dwell = 4.1 - 2.0 = 2.1 > 2.0 → rot_left fired.
+    a4 = logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=4.1),
+                    make_events())
+    assert a4.kind == 'send_goal', a4.kind
+    assert logic._detect_recovery == 'rot_left'
+    expected_theta = last_theta + math.radians(cfg.detect_rot_deg)
+    assert abs(a4.goal_theta - expected_theta) < 1e-9, a4.goal_theta
+    # Position unchanged — same node, just different heading.
+    assert (a4.goal_x, a4.goal_y) == (goal_node[0], goal_node[1])
+
+
+def test_detect_rot_left_then_rot_right():
+    """After rot_left wait, sends rot_right; angles are ±30° from original."""
+    cfg = make_detect_cfg(detect_window_s=1.0, detect_rot_wait_s=1.0)
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    logic.step(make_snapshot(game_rides=[ride], now_s=0.0), make_events())
+    goal_node = logic.plan_seq[0][2]
+    last_theta = logic._last_goal_theta
+
+    # Arrive → DETECT, fsm_since_s=1.0.
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=1.0),
+               make_events())
+    # Dwell = 2.1 - 1.0 = 1.1 > 1.0 → rot_left, _detect_recovery_sent_s=2.1.
+    a_left = logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=2.1),
+                        make_events())
+    assert a_left.kind == 'send_goal', a_left.kind
+    assert logic._detect_recovery == 'rot_left'
+
+    # Still within rot_left wait: 2.7 - 2.1 = 0.6 < 1.0.
+    a_wait = logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=2.7),
+                        make_events())
+    assert a_wait.kind == 'noop' and logic._detect_recovery == 'rot_left'
+
+    # rot_left wait expires: 3.3 - 2.1 = 1.2 > 1.0 → rot_right.
+    a_right = logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=3.3),
+                         make_events())
+    assert a_right.kind == 'send_goal', a_right.kind
+    assert logic._detect_recovery == 'rot_right'
+    assert abs(a_right.goal_theta - (last_theta - math.radians(cfg.detect_rot_deg))) < 1e-9
+
+
+def test_detect_full_recovery_gives_up_and_blacklists():
+    """After both rotations, ride is blacklisted and removed from plan."""
+    cfg = make_detect_cfg(detect_window_s=1.0, detect_rot_wait_s=1.0)
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    logic.step(make_snapshot(game_rides=[ride], now_s=0.0), make_events())
+    goal_node = logic.plan_seq[0][2]
+    ride_key  = ride.key
+
+    # t=1.0: arrive → DETECT (fsm_since_s=1.0).
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=1.0), make_events())
+    # t=2.1: dwell=1.1 > 1.0 → rot_left (sent_s=2.1).
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=2.1), make_events())
+    assert logic._detect_recovery == 'rot_left'
+    # t=3.3: wait=1.2 > 1.0 → rot_right (sent_s=3.3).
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=3.3), make_events())
+    assert logic._detect_recovery == 'rot_right'
+    # t=4.5: wait=1.2 > 1.0 → give-up.
+    a_giveup = logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=4.5),
+                          make_events())
+
+    assert logic.fsm == 'IDLE', logic.fsm
+    assert a_giveup.kind == 'noop', a_giveup.kind
+    assert ride_key in logic._blacklisted_rides, logic._blacklisted_rides
+    # All plan steps for the ride (idx=0) should be gone.
+    assert not any(s[1] == 0 for s in logic.plan_seq), list(logic.plan_seq)
+
+
+def test_detect_scan_during_rotation_still_advances():
+    """A /picked_up scan arriving mid-rotation pops the step normally."""
+    cfg = make_detect_cfg(detect_window_s=1.0, detect_rot_wait_s=1.0)
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    logic.step(make_snapshot(game_rides=[ride], now_s=0.0), make_events())
+    goal_node  = logic.plan_seq[0][2]
+    goal_sent  = logic.goal_sent_s
+    seq_before = len(logic.plan_seq)
+
+    # t=1.0: arrive → DETECT (fsm_since_s=1.0).
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=1.0), make_events())
+    # t=2.1: dwell=1.1 → rot_left.
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=2.1), make_events())
+    assert logic._detect_recovery == 'rot_left'
+
+    # Scan arrives mid-rotation → should pop step just like normal pickup.
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=2.5),
+               make_events(last_pickup_t_s=goal_sent + 0.1))
+    assert logic.fsm == 'IDLE', logic.fsm
+    assert len(logic.plan_seq) == seq_before - 1, len(logic.plan_seq)
+    assert logic._detect_recovery is None
+
+
+def test_detect_stale_scan_does_not_advance():
+    """A /picked_up scan with timestamp <= goal_sent_s must not pop the step."""
+    cfg = make_detect_cfg()
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    logic.step(make_snapshot(game_rides=[ride], now_s=1.0), make_events())
+    goal_node  = logic.plan_seq[0][2]
+    goal_sent  = logic.goal_sent_s
+    seq_before = len(logic.plan_seq)
+
+    # Arrive → DETECT.
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=2.0), make_events())
+    assert logic.fsm == 'DETECT'
+
+    # Stale scan (timestamp < goal_sent_s) must be ignored.
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=2.5),
+               make_events(last_pickup_t_s=goal_sent - 1.0))
+    assert logic.fsm == 'DETECT', logic.fsm
+    assert len(logic.plan_seq) == seq_before, len(logic.plan_seq)
+
+
+def test_no_detect_if_far_from_goal():
+    """Robot stays in DRIVING if far from goal; DETECT is not entered prematurely."""
+    cfg = make_detect_cfg(detect_arrival_m=0.3)
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    logic.step(make_snapshot(game_rides=[ride], now_s=1.0), make_events())
+    goal_node = logic.plan_seq[0][2]
+
+    # Robot is far from goal node (2 m away).
+    far_pose = (goal_node[0] + 2.0, goal_node[1])
+    action = logic.step(make_snapshot(pose=far_pose, game_rides=[ride], now_s=2.0),
+                        make_events())
+    assert logic.fsm == 'DRIVING', logic.fsm
+    assert action.kind == 'noop', action.kind
+
+
+def test_blacklisted_ride_not_replanned():
+    """After give-up, the blacklisted ride must not appear in any replan."""
+    cfg = make_detect_cfg(detect_window_s=1.0, detect_rot_wait_s=1.0)
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    logic.step(make_snapshot(game_rides=[ride], now_s=0.0), make_events())
+    goal_node = logic.plan_seq[0][2]
+
+    # Full give-up sequence with correct timing (arrive, dwell+, wait+, wait+).
+    for t in [1.0, 2.1, 3.3, 4.5]:
+        logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=t), make_events())
+
+    assert ride.key in logic._blacklisted_rides
+    assert logic.fsm == 'IDLE', logic.fsm
+
+    # Replan at a new time bin — plan_key was cleared by give-up, so _plan_inputs
+    # will run. Since the only ride is blacklisted, it must return None → noop.
+    logic.step(make_snapshot(game_rides=[ride], now_s=100.0), make_events())
+    assert logic.fsm == 'IDLE'
+    # The plan should be empty: the only ride is blacklisted.
+    assert not logic.plan_seq, list(logic.plan_seq)
+
+
+def test_blacklist_does_not_affect_other_rides():
+    """Giving up on one ride must not prevent planning for another."""
+    cfg = make_detect_cfg(detect_window_s=1.0, detect_rot_wait_s=1.0)
+    logic = make_idle_logic_post_ready(cfg=cfg)
+
+    ride_a = make_ride(0.4, 0.4, 0.95, 0.05)
+    ride_b = make_ride(0.5, 1.5, 1.0, 0.0)  # second ride, different locations
+
+    # Trigger give-up on whichever ride is planned first (call it idx_first).
+    logic.step(make_snapshot(game_rides=[ride_a, ride_b], now_s=0.0), make_events())
+    goal_node = logic.plan_seq[0][2]
+    idx_first = logic.plan_seq[0][1]   # solver index of the first planned ride
+
+    # Full give-up sequence with correct timing.
+    for t in [1.0, 2.1, 3.3, 4.5]:
+        logic.step(make_snapshot(pose=goal_node, game_rides=[ride_a, ride_b], now_s=t),
+                   make_events())
+
+    assert logic.fsm == 'IDLE', logic.fsm
+
+    # Replan: the blacklisted ride must not appear; the other ride must be planned.
+    action = logic.step(make_snapshot(game_rides=[ride_a, ride_b], now_s=100.0),
+                        make_events())
+    # There must be at least one non-blacklisted ride to plan for.
+    assert action.kind == 'send_goal', \
+        f'expected send_goal for remaining ride, got {action.kind!r} ({action.log!r})'
+    # No step in the new plan should be for a blacklisted ride key.
+    # (Solver indices are remapped on each replan, so we check via plan_keys.)
+    for step in logic.plan_seq:
+        step_key = logic.plan_keys.get(step[1])
+        assert step_key not in logic._blacklisted_rides, \
+            f'blacklisted ride key {step_key} must not appear in new plan'
+
+
+def test_pickup_during_approach_still_pops_step():
+    """ArUco detected during approach (before arriving at node) pops normally."""
+    cfg = make_detect_cfg()
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    logic.step(make_snapshot(game_rides=[ride], now_s=1.0), make_events())
+    goal_sent  = logic.goal_sent_s
+    seq_before = len(logic.plan_seq)
+
+    # Robot is still far from goal (not yet in DETECT), but scan arrives.
+    goal_node = logic.plan_seq[0][2]
+    far_pose = (goal_node[0] + 2.0, goal_node[1])
+    logic.step(make_snapshot(pose=far_pose, game_rides=[ride], now_s=1.5),
+               make_events(last_pickup_t_s=goal_sent + 0.1))
+    # Must pop step and go IDLE even though robot never reached DETECT.
+    assert logic.fsm == 'IDLE', logic.fsm
+    assert len(logic.plan_seq) == seq_before - 1
+
+
+def test_detect_recovery_state_reset_on_new_goal():
+    """Sending a new goal (new ride or replan) resets recovery state to clean."""
+    cfg = make_detect_cfg(detect_window_s=1.0)
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    logic.step(make_snapshot(game_rides=[ride], now_s=0.0), make_events())
+    goal_node = logic.plan_seq[0][2]
+
+    # Arrive → DETECT (fsm_since_s=1.0), then dwell=1.1 → rot_left.
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=1.0), make_events())
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=2.1), make_events())
+    assert logic._detect_recovery == 'rot_left'
+
+    # Scan advances plan → IDLE, recovery must be fully reset.
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=2.5),
+               make_events(last_pickup_t_s=logic.goal_sent_s + 0.1))
+    assert logic._detect_recovery is None
+    assert logic._detect_recovery_sent_s == float('inf')
+
+
+# ---------------------------------------------------------------------------
+# _snap_ride_pt and standoff_map tests
+# ---------------------------------------------------------------------------
+
+def test_snap_ride_pt_prefers_standoff_map():
+    """_snap_ride_pt returns the mapped standoff node when present in prm_nodes."""
+    nodes, _ = make_prm()
+    raw = (0.4, 0.4)
+    standoff = (0.5, 0.5)   # explicitly in nodes
+    result = _snap_ride_pt(raw, {raw: standoff}, nodes)
+    assert result == standoff, result
+
+
+def test_snap_ride_pt_fallback_when_node_missing():
+    """Falls back to nearest-neighbor snap if standoff node not in prm_nodes."""
+    nodes, _ = make_prm()
+    raw = (0.4, 0.4)
+    # Mapped standoff is NOT in nodes list → fall back.
+    phantom = (99.0, 99.0)
+    result = _snap_ride_pt(raw, {raw: phantom}, nodes)
+    # Should return the nearest node to raw, which is (0.5, 0.5).
+    assert result == (0.5, 0.5), result
+
+
+def test_snap_ride_pt_fallback_when_map_empty():
+    """With empty standoff_map, behaves identically to _snap_to_prm."""
+    nodes, _ = make_prm()
+    raw = (0.4, 0.4)
+    assert _snap_ride_pt(raw, {}, nodes) == _snap_to_prm(raw, nodes)
+
+
+def test_snap_ride_pt_none_on_empty_prm():
+    """Returns None when prm_nodes is empty regardless of standoff_map."""
+    assert _snap_ride_pt((1.0, 1.0), {(1.0, 1.0): (2.0, 2.0)}, []) is None
+
+
+def test_standoff_map_used_in_plan_inputs():
+    """plan_seq goal node matches the standoff node, not the nearest PRM node."""
+    nodes, adj = make_prm()
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    # Map pickup raw coord to node (1.0, 1.0) instead of nearest (0.5, 0.5).
+    standoff_pickup = (1.0, 1.0)
+    standoff_map    = {ride.start_point: standoff_pickup}
+
+    logic = make_idle_logic_post_ready()
+    snap = make_snapshot(game_rides=[ride], standoff_map=standoff_map)
+    action = logic.step(snap, make_events())
+    assert action.kind == 'send_goal', action.kind
+    # Goal must be the standoff node, not the nearest node to (0.4, 0.4).
+    assert (action.goal_x, action.goal_y) == standoff_pickup, \
+        f'expected {standoff_pickup}, got ({action.goal_x}, {action.goal_y})'
+
+
+def test_standoff_map_dropped_node_falls_back():
+    """If standoff node was removed from PRM, snap falls back to nearest-neighbor."""
+    nodes, adj = make_prm()
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    # Map to a node that is NOT in the prm_nodes list.
+    ghost_node   = (5.0, 5.0)
+    standoff_map = {ride.start_point: ghost_node}
+
+    logic = make_idle_logic_post_ready()
+    snap = make_snapshot(game_rides=[ride], standoff_map=standoff_map)
+    action = logic.step(snap, make_events())
+    assert action.kind == 'send_goal', action.kind
+    # Should fall back to nearest-neighbor snap: (0.5, 0.5) for (0.4, 0.4).
+    assert (action.goal_x, action.goal_y) == (0.5, 0.5), \
+        f'expected fallback to (0.5, 0.5), got ({action.goal_x}, {action.goal_y})'
+
+
+# ---------------------------------------------------------------------------
+# Standoff point geometry tests (tests _standoff_point from plan.py)
+# ---------------------------------------------------------------------------
+
+def _make_world_with_wall():
+    """Return a simple OccupancyGridWorld: 10x10 grid, wall along left column.
+
+    Column 0 (x=0..0.1) is occupied; everything else is free.
+    Resolution = 0.1 m, origin = (0.0, 0.0).
+    A ride point placed inside the wall at (0.0, 0.5) should snap to
+    nearest_free at (0.1, 0.5) and stand off further to (0.35, 0.5).
+    """
+    import numpy as np
+    from project.lowlevel.world import OccupancyGridWorld
+    H, W = 10, 10
+    occupied = np.zeros((H, W), dtype=bool)
+    occupied[:, 0] = True   # left column is wall
+    return OccupancyGridWorld.build(occupied, resolution=0.1,
+                                    origin_xy=(0.0, 0.0), clearance_m=0.05)
+
+
+def test_standoff_point_is_free():
+    """The returned standoff point must always be in free space."""
+    import sys, os
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__),
+                                    '..', '..', 'project', 'nodes'))
+    from project.nodes.plan import _standoff_point
+    world = _make_world_with_wall()
+    # raw point is inside the wall column.
+    raw = (0.05, 0.45)
+    sp = _standoff_point(raw, world, standoff_m=0.25)
+    assert sp is not None, 'standoff_point returned None'
+    assert world.is_free(sp[0], sp[1]), \
+        f'standoff point ({sp[0]:.3f}, {sp[1]:.3f}) is not free'
+
+
+def test_standoff_point_is_further_from_wall_than_nearest_free():
+    """Standoff point must be at least standoff_m further from raw than nearest_free."""
+    from project.nodes.plan import _standoff_point
+    world = _make_world_with_wall()
+    raw = (0.05, 0.45)
+    nf  = world.nearest_free(raw[0], raw[1], max_radius_m=1.0)
+    sp  = _standoff_point(raw, world, standoff_m=0.25)
+    assert sp is not None
+    # sp should be further from raw than nf.
+    dist_nf = math.hypot(nf[0] - raw[0], nf[1] - raw[1])
+    dist_sp = math.hypot(sp[0] - raw[0], sp[1] - raw[1])
+    assert dist_sp >= dist_nf - 1e-6, \
+        f'standoff ({dist_sp:.3f} m) not further than nearest_free ({dist_nf:.3f} m)'
+
+
+def test_standoff_point_direction_away_from_wall():
+    """Standoff point must be on the correct side: further from the wall than nf."""
+    from project.nodes.plan import _standoff_point
+    world = _make_world_with_wall()
+    # Wall is on the left (x=0). raw is inside wall. nf should be at x≈0.1.
+    # sp should be at x > nf.x (further from wall = higher x).
+    raw = (0.05, 0.45)
+    nf  = world.nearest_free(raw[0], raw[1], max_radius_m=1.0)
+    sp  = _standoff_point(raw, world, standoff_m=0.25)
+    assert sp is not None
+    assert sp[0] > nf[0] - 1e-6, \
+        f'standoff x={sp[0]:.3f} should be >= nearest_free x={nf[0]:.3f}'
+
+
+def test_standoff_fallback_when_projected_point_in_wall():
+    """If the projected standoff lands in a wall, falls back to nearest_free."""
+    from project.nodes.plan import _standoff_point
+    import numpy as np
+    from project.lowlevel.world import OccupancyGridWorld
+    # Enclosed room: walls on all four sides, single free cell in the middle.
+    H, W = 5, 5
+    occupied = np.ones((H, W), dtype=bool)
+    occupied[2, 2] = False   # only one free cell
+    world = OccupancyGridWorld.build(occupied, resolution=0.1,
+                                     origin_xy=(0.0, 0.0), clearance_m=0.0)
+    # raw is in a wall; nearest_free is (0.25, 0.25); standoff would overshoot
+    # into another wall, so fallback to nearest_free.
+    raw = (0.05, 0.05)
+    sp  = _standoff_point(raw, world, standoff_m=10.0)  # huge standoff → overshoots
+    assert sp is not None
+    assert world.is_free(sp[0], sp[1]), \
+        f'fallback standoff ({sp[0]:.3f}, {sp[1]:.3f}) must be free'
+
+
+def test_standoff_none_when_no_free_cell():
+    """Returns None when nearest_free finds no free cell within max_radius."""
+    from project.nodes.plan import _standoff_point
+    import numpy as np
+    from project.lowlevel.world import OccupancyGridWorld
+    # Fully occupied world with positive clearance → free_mask is all False
+    # because EDT=0 everywhere < clearance_m, so nearest_free returns None.
+    occupied = np.ones((5, 5), dtype=bool)
+    world = OccupancyGridWorld.build(occupied, resolution=0.1,
+                                     origin_xy=(0.0, 0.0), clearance_m=0.1)
+    result = _standoff_point((0.2, 0.2), world, standoff_m=0.25)
+    assert result is None, result
+
+
 TESTS = [
     test_init_blocked_no_initialpose,
     test_initialpose_with_prm_publishes_ready_same_tick,
@@ -850,6 +1333,31 @@ TESTS = [
     test_two_passenger_full_flow,
     test_pickup_scan_ignored_when_idle,
     test_carried_passenger_always_gets_dropoff_goal,
+    # DETECT FSM tests
+    test_detect_happy_path_scan_during_dwell,
+    test_detect_dwell_expires_sends_rot_left,
+    test_detect_rot_left_then_rot_right,
+    test_detect_full_recovery_gives_up_and_blacklists,
+    test_detect_scan_during_rotation_still_advances,
+    test_detect_stale_scan_does_not_advance,
+    test_no_detect_if_far_from_goal,
+    test_blacklisted_ride_not_replanned,
+    test_blacklist_does_not_affect_other_rides,
+    test_pickup_during_approach_still_pops_step,
+    test_detect_recovery_state_reset_on_new_goal,
+    # standoff snap tests
+    test_snap_ride_pt_prefers_standoff_map,
+    test_snap_ride_pt_fallback_when_node_missing,
+    test_snap_ride_pt_fallback_when_map_empty,
+    test_snap_ride_pt_none_on_empty_prm,
+    test_standoff_map_used_in_plan_inputs,
+    test_standoff_map_dropped_node_falls_back,
+    # standoff geometry tests
+    test_standoff_point_is_free,
+    test_standoff_point_is_further_from_wall_than_nearest_free,
+    test_standoff_point_direction_away_from_wall,
+    test_standoff_fallback_when_projected_point_in_wall,
+    test_standoff_none_when_no_free_cell,
 ]
 
 

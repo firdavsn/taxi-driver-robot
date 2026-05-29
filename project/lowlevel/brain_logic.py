@@ -146,12 +146,22 @@ class WorldSnapshot:
     cab_rides:  rides currently in the cab (from /taxi_state).
     initialpose_received: True after the user has set the robot's pose in
                RViz. Brain stays in INIT until this is True.
+    standoff_map: dict mapping each raw ride coordinate (as published in
+               game_state / taxi_state) to the standoff PRM node that plan.py
+               inserted into the roadmap for it. The standoff node is placed
+               ~25 cm outward from the wall along the wall normal, so the
+               robot arrives at a position where its camera can see the ArUco
+               marker even if the raw coordinate is a few cm off. Built by
+               plan.py's cb_game_state and published on /ride_standoff_map;
+               empty dict until the first game_state arrives. _snap_ride_pt()
+               consults this map before falling back to nearest-neighbor snap.
     """
     now_s:                float
     pose:                 tuple[float, float]
     world:                'OccupancyGridWorld | None'
     prm_nodes:            list[Node]
     prm_adj:              dict[Node, list[tuple[Node, float]]]
+    standoff_map:         dict   # raw ride pt → standoff PRM node (from plan.py)
     game_rides:           list[Ride]
     cab_rides:            list[Ride]
     initialpose_received: bool
@@ -258,6 +268,32 @@ def _snap_to_prm(pt: tuple[float, float],
         return None
     x, y = pt
     return min(prm_nodes, key=lambda n: (n[0] - x) ** 2 + (n[1] - y) ** 2)
+
+
+def _snap_ride_pt(pt: tuple[float, float],
+                  standoff_map: dict,
+                  prm_nodes: list[Node]) -> Node | None:
+    """Snap a raw ride coordinate to a PRM node.
+
+    Two-step lookup, preferred first:
+
+    1. Explicit standoff node (standoff_map).  plan.py computes a standoff
+       point ~25 cm outward from the wall (along the wall normal) and inserts
+       it into the PRM, then publishes the raw→standoff mapping on
+       /ride_standoff_map.  Using this exact node guarantees the robot stops
+       at the intended standoff distance rather than at whatever random PRM
+       sample happens to be nearest.  The node is verified to still exist in
+       the current prm_nodes list, because the PRM is periodically rebuilt
+       (invalidate_prm) and old nodes are discarded.
+
+    2. Nearest-neighbor snap (_snap_to_prm) as fallback.  Used when the
+       standoff map hasn't been received yet, was cleared after a PRM
+       rebuild, or when the standoff node was dropped from the graph.
+    """
+    node = standoff_map.get(pt)
+    if node is not None and node in prm_nodes:
+        return node
+    return _snap_to_prm(pt, prm_nodes)
 
 
 # ---------------------------------------------------------------------------
@@ -869,6 +905,35 @@ class BrainLogic:
         # robot has a pose and a map and is ready to accept rides."
         self._ready_published: bool = False
 
+        # _last_goal_theta: the heading angle (radians) sent in the most
+        # recent Action.send_goal.  Cached so the DETECT recovery logic can
+        # rotate ±detect_rot_deg relative to the original approach angle
+        # without re-deriving it from true_pickups/dropoffs each tick.
+        # Reset to 0.0 on every new send_goal (step 10).
+        self._last_goal_theta: float = 0.0
+
+        # _detect_recovery: sub-state of the DETECT FSM phase.
+        #   None         -- dwell phase: waiting up to detect_window_s for scan.
+        #   'rot_left'   -- sent a goal rotated +detect_rot_deg from approach.
+        #   'rot_right'  -- sent a goal rotated -detect_rot_deg from approach.
+        # Transitions:  None → rot_left → rot_right → give_up (→ IDLE).
+        # Reset to None whenever a /picked_up scan pops a step, or when a
+        # new goal is dispatched (step 10).
+        self._detect_recovery: str | None = None
+        # Timestamp when the current recovery goal was sent.  Used to gate
+        # the wait between rotations (detect_rot_wait_s).
+        self._detect_recovery_sent_s: float = float('inf')
+
+        # _blacklisted_rides: RideKeys of rides that the robot gave up on
+        # after exhausting detection recovery (dwell + left + right rotations
+        # all failed).  _plan_inputs filters these out of both carried and
+        # pending lists, so the solver never generates a plan step for them
+        # again.  The blacklist persists for the lifetime of the BrainLogic
+        # instance (i.e. until /initialpose resets the node, not just until
+        # the next replan).  This prevents the robot from spinning on the
+        # same broken marker repeatedly across many replan cycles.
+        self._blacklisted_rides: set = set()
+
     def _set_fsm(self, new_state: str, now_s: float) -> None:
         """Transition the FSM to new_state. No-op if already in that state.
 
@@ -1032,13 +1097,127 @@ class BrainLogic:
                 # marker (robot sitting in front of it) don't pop more steps.
                 self.goal_sent_s = w.now_s
                 self.last_goal_pt = None
+                self._detect_recovery = None
+                self._detect_recovery_sent_s = float('inf')
                 self._set_fsm('IDLE', w.now_s)
             else:
+                # No pickup scan this tick.  Check whether the robot has
+                # arrived close enough to the goal node to start trying to
+                # detect the ArUco marker.  This is only relevant for
+                # pickup/dropoff steps (abandon steps have no physical goal).
+                # The threshold detect_arrival_m (default 0.30 m) matches the
+                # reliable camera detection range for the markers on the boxes.
+                # When the threshold is crossed we transition to DETECT, which
+                # starts the detection clock (fsm_since_s) from this tick.
+                if (self.plan_seq
+                        and self.plan_seq[0][0] in ('pickup', 'dropoff')):
+                    node = self.plan_seq[0][2]
+                    if (math.hypot(w.pose[0] - node[0], w.pose[1] - node[1])
+                            < cfg.detect_arrival_m):
+                        self._set_fsm('DETECT', w.now_s)
+                        return Action.noop(log='arrived; entering DETECT')
                 target = (f'{self.plan_seq[0][0]} @ '
                           f'({self.plan_seq[0][2][0]:.2f},{self.plan_seq[0][2][1]:.2f})'
                           if self.plan_seq else 'none')
                 return Action.noop(log=f'DRIVING -> {target}')
             return Action.noop()
+
+        # Step 5b -- DETECT branch.
+        #
+        # The robot has arrived within detect_arrival_m of the standoff node
+        # for a pickup or dropoff.  The game requires an ArUco scan (/picked_up)
+        # to register the event.  This branch runs a three-phase recovery loop:
+        #
+        #   Phase 0 -- dwell (None):
+        #     Sit at the goal for detect_window_s seconds.  A /picked_up scan
+        #     arriving in this phase (or in any phase) immediately completes
+        #     the step, resets recovery, and transitions to IDLE.  This is the
+        #     happy path: the marker is visible from the standoff position.
+        #
+        #   Phase 1 -- rotate left ('rot_left'):
+        #     The dwell expired without a scan.  The marker might be slightly
+        #     to the left of where the robot is facing.  We send a new goal at
+        #     the same (x, y) but with heading = _last_goal_theta + detect_rot_deg.
+        #     We stay at 'rot_left' until detect_rot_wait_s seconds have passed,
+        #     giving autodrive time to execute the rotation and the camera time
+        #     to scan the new angle.
+        #
+        #   Phase 2 -- rotate right ('rot_right'):
+        #     Left sweep didn't find the marker.  Try the symmetric right sweep:
+        #     heading = _last_goal_theta - detect_rot_deg.  Same wait.
+        #
+        #   Give-up:
+        #     Both sweeps exhausted without a scan.  Call _give_up_current_ride()
+        #     which blacklists the ride key and removes all remaining steps for
+        #     this ride from plan_seq.  The blacklist persists across replans so
+        #     the solver won't re-assign this ride.  Transition to IDLE so the
+        #     next tick can plan for remaining rides.
+        #
+        # IMPORTANT: the /picked_up check is first, before the timeout checks,
+        # so a late-arriving scan ALWAYS wins over any recovery action.  A scan
+        # received during a rotation (while _detect_recovery != None) still
+        # correctly advances the plan -- the recovery state is reset as part of
+        # the successful pickup/dropoff path.
+        #
+        # The rotation goals re-use the goal node's (x, y).  Autodrive only
+        # needs to spin in place; the robot stays at the standoff distance.
+        if self.fsm == 'DETECT':
+            # A /picked_up scan arriving at any point during DETECT (dwell or
+            # rotation) completes the current step.  goal_sent_s is bumped to
+            # now so repeated scans of the same marker can't pop a second step.
+            if (ev.last_pickup_t_s is not None
+                    and ev.last_pickup_t_s > self.goal_sent_s):
+                if self.plan_seq:
+                    completed = self.plan_seq.popleft()
+                    if logger:
+                        logger.info(
+                            f'/picked_up (DETECT): completed {completed[0]} {completed[1]}; '
+                            f'{len(self.plan_seq)} steps remaining')
+                self.goal_sent_s = w.now_s
+                self.last_goal_pt = None
+                self._detect_recovery = None
+                self._detect_recovery_sent_s = float('inf')
+                self._set_fsm('IDLE', w.now_s)
+                return Action.noop()
+
+            # Guard: if plan_seq is empty or the current step is not a
+            # pickup/dropoff (e.g. all steps were abandoned while DETECT was
+            # active), fall back to IDLE immediately.
+            if not self.plan_seq or self.plan_seq[0][0] not in ('pickup', 'dropoff'):
+                self._set_fsm('IDLE', w.now_s)
+                return Action.noop()
+
+            node  = self.plan_seq[0][2]
+            dwell = w.now_s - self.fsm_since_s  # seconds since DETECT was entered
+
+            # Phase 0 → Phase 1 transition: dwell expired, start left rotation.
+            if self._detect_recovery is None:
+                if dwell > cfg.detect_window_s:
+                    self._detect_recovery = 'rot_left'
+                    self._detect_recovery_sent_s = w.now_s
+                    theta = self._last_goal_theta + math.radians(cfg.detect_rot_deg)
+                    return Action.send_goal(node[0], node[1], theta,
+                                            log='DETECT: rotating left')
+
+            # Phase 1 → Phase 2 transition: left wait elapsed, start right rotation.
+            elif self._detect_recovery == 'rot_left':
+                if w.now_s - self._detect_recovery_sent_s > cfg.detect_rot_wait_s:
+                    self._detect_recovery = 'rot_right'
+                    self._detect_recovery_sent_s = w.now_s
+                    theta = self._last_goal_theta - math.radians(cfg.detect_rot_deg)
+                    return Action.send_goal(node[0], node[1], theta,
+                                            log='DETECT: rotating right')
+
+            # Phase 2 → give-up: right wait elapsed, all recovery exhausted.
+            elif self._detect_recovery == 'rot_right':
+                if w.now_s - self._detect_recovery_sent_s > cfg.detect_rot_wait_s:
+                    self._give_up_current_ride(logger)
+                    self._detect_recovery = None
+                    self._set_fsm('IDLE', w.now_s)
+                    return Action.noop(log='DETECT: detection failed; gave up ride')
+
+            # Still waiting (dwell or rotation pause not yet elapsed).
+            return Action.noop(log=f'DETECT dwell={dwell:.1f}s')
 
         # Step 6 -- plan inputs.
         # Snap the robot and all ride endpoints to PRM nodes and compute a
@@ -1134,6 +1313,9 @@ class BrainLogic:
         # Record state for the next tick's dedup + pickup-gate checks.
         self.last_goal_pt = node
         self.goal_sent_s  = w.now_s   # used by /picked_up gate in step 5
+        self._last_goal_theta = theta
+        self._detect_recovery = None
+        self._detect_recovery_sent_s = float('inf')
         self._set_fsm('DRIVING', w.now_s)
         label = self._label_for(idx) or f'#{idx}'
         return Action.send_goal(
@@ -1178,11 +1360,18 @@ class BrainLogic:
         # Carried: passengers already in the cab (from taxi_state).
         # These will be passed to the solver as in_cab_init, meaning the
         # solver starts with them already picked up and plans their dropoffs.
+        # Blacklisted rides are excluded even when carried -- this is a rare
+        # edge case (robot picked up a passenger but failed the dropoff scan),
+        # but excluding them prevents the solver from endlessly replanning a
+        # step the robot cannot complete.
         carried_keys: set[RideKey] = set()
         carried = []
         for r in w.cab_rides:
-            pu = _snap_to_prm(r.start_point, w.prm_nodes)
-            do = _snap_to_prm(r.end_point, w.prm_nodes)
+            if r.key in self._blacklisted_rides:
+                continue
+            # Use standoff map first, then nearest-neighbor snap as fallback.
+            pu = _snap_ride_pt(r.start_point, w.standoff_map, w.prm_nodes)
+            do = _snap_ride_pt(r.end_point,   w.standoff_map, w.prm_nodes)
             if pu is None or do is None:
                 continue
             i = self._ride_ids.get(r.key, -1)
@@ -1192,13 +1381,14 @@ class BrainLogic:
             carried_keys.add(r.key)
 
         # Pending: rides available for pickup (from game_state).
-        # Skip any ride that's already in the cab (carried_keys dedup).
+        # Skip rides already in the cab (carried_keys dedup) and blacklisted
+        # rides (detection gave up on them; solver must not re-plan for them).
         pending = []
         for r in w.game_rides:
-            if r.key in carried_keys:
+            if r.key in carried_keys or r.key in self._blacklisted_rides:
                 continue
-            pu = _snap_to_prm(r.start_point, w.prm_nodes)
-            do = _snap_to_prm(r.end_point, w.prm_nodes)
+            pu = _snap_ride_pt(r.start_point, w.standoff_map, w.prm_nodes)
+            do = _snap_ride_pt(r.end_point,   w.standoff_map, w.prm_nodes)
             if pu is None or do is None:
                 continue
             i = self._ride_ids.get(r.key, -1)
@@ -1293,6 +1483,39 @@ class BrainLogic:
             steps = ', '.join(f'{k} {labels.get(i, i)}' for k, i, _ in self.plan_seq)
             logger.info(f'plan: replanned score={best_score:.2f} '
                         f'steps=[{steps}]')
+
+    def _give_up_current_ride(self, logger) -> None:
+        """Permanently abandon the ride at plan_seq[0] after failed detection.
+
+        Called from the DETECT branch when all three recovery attempts (dwell,
+        rotate left, rotate right) have elapsed without a /picked_up scan.
+
+        Three actions:
+          1. Blacklist: add the ride's RideKey to _blacklisted_rides.
+             _plan_inputs checks this set when building the carried/pending
+             lists, so the solver will never generate a pickup or dropoff step
+             for this ride again -- not on the next tick, not after a PRM
+             rebuild, not after a periodic replan.
+          2. Purge plan_seq: remove every entry whose solver index matches
+             idx.  This removes both the current step AND any later step for
+             the same ride (e.g. if we're at the dropoff but the pickup is
+             somehow still queued, it goes too).
+          3. Force replan: clear plan_key so the next IDLE tick will call
+             _replan() with the blacklisted ride excluded.  This lets the
+             solver redistribute any remaining rides optimally.
+        """
+        if not self.plan_seq:
+            return
+        _, idx, _ = self.plan_seq[0]
+        ride_key = self.plan_keys.get(idx)
+        if ride_key is not None:
+            self._blacklisted_rides.add(ride_key)
+        if logger:
+            logger.warn(
+                f'gave up on ride {self._label_for(idx)} '
+                f'(key={ride_key}): blacklisted')
+        self.plan_seq = deque(s for s in self.plan_seq if s[1] != idx)
+        self.plan_key = None   # force replan next tick without this ride
 
     # -----------------------------------------------------------------------
     # Telemetry helpers (data for /brain/status → dashboard)

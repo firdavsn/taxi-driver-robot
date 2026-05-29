@@ -13,6 +13,7 @@ import os
 import statistics
 import time
 import traceback
+import math
 from collections import deque
 from math import atan2, sin, cos
 
@@ -53,6 +54,30 @@ from project.nodes.util           import (MarkersCreator, BLUE, GREEN, MAGENTA,
 
 # /autodrive_status state enum (mirrors autodrive.py).
 S_IDLE, S_DRIVING, S_BLOCKED, S_DONE, S_GAVE_UP = 0, 1, 2, 3, 4
+
+
+def _standoff_point(
+    raw: tuple[float, float],
+    world: 'OccupancyGridWorld',
+    standoff_m: float,
+) -> tuple[float, float] | None:
+    """Return a point standoff_m outward from the wall nearest to raw.
+
+    Direction is the unit vector from raw toward nearest_free(raw), then
+    extended by standoff_m. Falls back to nearest_free if the projected
+    point is occupied or if raw is already in free space (zero normal).
+    Returns None if nearest_free returns None (no free cell within 1m).
+    """
+    nf = world.nearest_free(raw[0], raw[1], max_radius_m=1.0)
+    if nf is None:
+        return None
+    dx, dy = nf[0] - raw[0], nf[1] - raw[1]
+    dist = math.hypot(dx, dy)
+    if dist < 1e-6:
+        return nf
+    nx, ny = dx / dist, dy / dist
+    sp = (nf[0] + nx * standoff_m, nf[1] + ny * standoff_m)
+    return sp if world.is_free(sp[0], sp[1]) else nf
 
 
 class PlannerNode(RclpyNode):
@@ -120,10 +145,11 @@ class PlannerNode(RclpyNode):
         # solution; reset on first feasible. Published in /trajopt/diag.
         self._mpc_consec_infeasible: int = 0
 
-        # Ride pickup/dropoff points pinned as PRM nodes.
-        # Keyed by raw ride coordinate; cleared on PRM invalidation so nodes
-        # are re-inserted into the fresh graph on the next game_state delivery.
-        self._pinned_ride_pts: set[tuple[float, float]] = set()
+        # Ride pickup/dropoff standoff nodes: raw_pt → standoff_pt.
+        # Cleared on PRM invalidation so nodes are re-inserted on the next
+        # game_state delivery. Published as /ride_standoff_map so brain.py
+        # can use the exact standoff node rather than nearest-neighbor snap.
+        self._standoff_map: dict[tuple[float, float], tuple[float, float]] = {}
 
         # Publish-on-change gates (TRANSIENT_LOCAL latches handle late subs).
         self._last_pub_world_version_obstacle: int = -1
@@ -139,6 +165,8 @@ class PlannerNode(RclpyNode):
         # because the planner has no active goal. User re-issues goal to
         # recover.
         self.pubpath = self.create_publisher(Path, 'path', latched_qos)
+        self.pub_standoff = self.create_publisher(
+            Float64MultiArray, '/ride_standoff_map', latched_qos)
         self.pubmarker = self.create_publisher(MarkerArray, '/path_markers', 1)
         self.pubobsmap = self.create_publisher(
             OccupancyGrid, 'obstacle_map', latched_qos)
@@ -223,7 +251,7 @@ class PlannerNode(RclpyNode):
             occupied=occupied, resolution=info.resolution,
             origin_xy=self.map_origin, clearance_m=self.cfg.clearance_m)
         self.planner = Planner(self.world, self.get_logger(), self.cfg)
-        self._pinned_ride_pts.clear()
+        self._standoff_map.clear()
         self.get_logger().info(
             f"Map loaded: {W}x{H} @ {info.resolution:.4f} m/cell, "
             f"origin=({self.map_origin[0]:.2f}, {self.map_origin[1]:.2f})")
@@ -301,7 +329,7 @@ class PlannerNode(RclpyNode):
         body_r = DETECTOR_CONFIG.robot_body_radius_m
         planner.set_seed(self.cfg.seed)
         planner.invalidate_prm()
-        self._pinned_ride_pts.clear()
+        self._standoff_map.clear()
         with world.transient_detections(centers, body_r):
             path = self._try_plan(msg, planner=planner)
         if path is None or len(path) < 2:
@@ -379,26 +407,40 @@ class PlannerNode(RclpyNode):
         self._robot_dets_t = time.monotonic()
 
     def cb_game_state(self, msg: GameState) -> None:
-        """Pin ride pickup/dropoff points as PRM nodes on first sight."""
+        """Pin ride pickup/dropoff standoff nodes into the PRM on first sight."""
         if self.world is None or self.planner is None:
             return
+        new_entries = False
         for ride in msg.rides:
             for pt in ((ride.start_point.x, ride.start_point.y),
                        (ride.end_point.x,   ride.end_point.y)):
-                if pt in self._pinned_ride_pts:
+                if pt in self._standoff_map:
                     continue
-                snapped = self.world.nearest_free(pt[0], pt[1], max_radius_m=1.0)
-                if snapped is None:
+                sp = _standoff_point(pt, self.world,
+                                     self.cfg.ride_standoff_m)
+                if sp is None:
                     self.get_logger().warn(
                         f"[ride_pin] no free cell near "
                         f"({pt[0]:.2f}, {pt[1]:.2f}); skipping")
                     continue
-                self._pinned_ride_pts.add(pt)
-                inserted = self.planner.insert_node(snapped[0], snapped[1])
+                self._standoff_map[pt] = sp
+                inserted = self.planner.insert_node(sp[0], sp[1])
                 self.get_logger().info(
                     f"[ride_pin] {'inserted' if inserted else 'skipped'} "
-                    f"({snapped[0]:.2f}, {snapped[1]:.2f}) "
+                    f"standoff ({sp[0]:.2f}, {sp[1]:.2f}) "
                     f"for ride pt ({pt[0]:.2f}, {pt[1]:.2f})")
+                new_entries = True
+        if new_entries:
+            self._publish_standoff_map()
+
+    def _publish_standoff_map(self) -> None:
+        """Publish the raw→standoff mapping as a latched Float64MultiArray."""
+        msg = Float64MultiArray()
+        data = []
+        for (rx, ry), (sx, sy) in self._standoff_map.items():
+            data.extend([rx, ry, sx, sy])
+        msg.data = data
+        self.pub_standoff.publish(msg)
 
     def cb_scan(self, msg: LaserScan) -> None:
         """Continuous log-odds accum + scan-rate proxy counter."""
@@ -451,7 +493,7 @@ class PlannerNode(RclpyNode):
             if self.cfg.seed is not None:
                 planner.set_seed(int(time.monotonic() * 1000) & 0xFFFFFF)
             planner.invalidate_prm()
-            self._pinned_ride_pts.clear()
+            self._standoff_map.clear()
 
             # Transient detection disks for this plan only.
             centers = list(self._robot_dets_map())      # defensive copy

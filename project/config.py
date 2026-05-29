@@ -394,6 +394,12 @@ class BrainLogicConfig:
     exact_solver_max_rides: int = 5   # DFS is tractable up to ~5 rides
     heuristic_beam_width:   int = 8   # parallel partial sequences in beam search
 
+    # ArUco detection timeout + recovery (DETECT FSM state)
+    detect_window_s:   float = 5.0   # dwell time in DETECT before recovery [s]
+    detect_rot_deg:    float = 30.0  # rotation sweep half-angle [degrees]
+    detect_rot_wait_s: float = 3.0   # pause at each rotated heading [s]
+    detect_arrival_m:  float = 0.30  # distance to goal that triggers DRIVING→DETECT
+
 
 BRAIN_LOGIC_CONFIG = BrainLogicConfig()
 

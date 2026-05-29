@@ -65,7 +65,7 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy
 
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
-from std_msgs.msg import Bool, Int64, String
+from std_msgs.msg import Bool, Float64MultiArray, Int64, String
 from visualization_msgs.msg import MarkerArray
 
 from game_msgs.msg import GameState, TaxiState
@@ -112,6 +112,11 @@ class BrainNode(Node):
         self.prm_adj: dict[tuple[float, float],
                            list[tuple[tuple[float, float], float]]] = {}
 
+        # Standoff map from /ride_standoff_map (published by plan.py).
+        # Maps raw ride coordinate → standoff PRM node. Used in _build_snapshot
+        # so brain_logic uses the exact inserted node rather than snap fallback.
+        self.standoff_map: dict[tuple[float, float], tuple[float, float]] = {}
+
         # Latched bool: True after the first /initialpose is received.
         # Never goes back to False (even after further /initialpose messages).
         self.initialpose_received: bool = False
@@ -141,6 +146,9 @@ class BrainNode(Node):
         # /picked_up is published by the ArUco detector node when it sees a
         # passenger marker. The Int64 payload is the ArUco marker ID.
         self.create_subscription(Int64, '/picked_up', self.cb_pickup, 10)
+        _latched = QoSProfile(durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
+        self.create_subscription(
+            Float64MultiArray, '/ride_standoff_map', self.cb_standoff_map, _latched)
 
         # --- publishers ---
         # planner_goal_pose: the brain's output. Each message tells autodrive
@@ -268,6 +276,14 @@ class BrainNode(Node):
             f'/picked_up id={msg.data} (fsm={self.logic.fsm}, '
             f'after_goal={after_goal})')
 
+    def cb_standoff_map(self, msg: Float64MultiArray) -> None:
+        """Receive the raw→standoff node mapping published by plan.py."""
+        d = msg.data
+        self.standoff_map = {
+            (d[i], d[i + 1]): (d[i + 2], d[i + 3])
+            for i in range(0, len(d) - 3, 4)
+        }
+
     # -----------------------------------------------------------------------
     # PRM graph construction
     # -----------------------------------------------------------------------
@@ -377,6 +393,7 @@ class BrainNode(Node):
             world                = None,       # not yet wired
             prm_nodes            = self.prm_nodes,
             prm_adj              = self.prm_adj,
+            standoff_map         = self.standoff_map,
             game_rides           = game_rides,
             cab_rides            = cab_rides,
             initialpose_received = self.initialpose_received)

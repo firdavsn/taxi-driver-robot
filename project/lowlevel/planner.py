@@ -99,6 +99,12 @@ class PlannerConfig:
     alley_extra_samples:    int   = 150
     alley_jitter_m:         float = 0.05    # gaussian jitter std [m]
 
+    # ---- Ride standoff approach -----
+    # When inserting a ride pickup/dropoff as a PRM node, project this far
+    # outward from the wall (along raw→nearest_free normal) so the camera
+    # covers a wider swath of the wall face on arrival.
+    ride_standoff_m: float = 0.25
+
     # ---- Cache load -----
     prm_cache_path: str | None = None    # .npz from build_prm_cache; None=fresh
 
