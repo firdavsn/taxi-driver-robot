@@ -165,7 +165,7 @@ class WorldSnapshot:
     game_rides:           list[Ride]
     cab_rides:            list[Ride]
     initialpose_received: bool
-    #other_robots:         list[tuple[float, float]]  # (x, y) positions of detected other bots
+    other_robots:         list[tuple[float, float]] = field(default_factory=list)  # (x, y) positions of detected other bots
 
 
 @dataclass
@@ -1376,6 +1376,8 @@ class BrainLogic:
         for r in w.cab_rides:
             if r.key in self._blacklisted_rides:
                 continue
+            if self._is_ride_near_robots(r.start_point, r.end_point, w.other_robots):
+                continue
             # Use standoff map first, then nearest-neighbor snap as fallback.
             pu = _snap_ride_pt(r.start_point, w.standoff_map, w.prm_nodes)
             do = _snap_ride_pt(r.end_point,   w.standoff_map, w.prm_nodes)
@@ -1393,6 +1395,8 @@ class BrainLogic:
         pending = []
         for r in w.game_rides:
             if r.key in carried_keys or r.key in self._blacklisted_rides:
+                continue
+            if self._is_ride_near_robots(r.start_point, r.end_point, w.other_robots):
                 continue
             pu = _snap_ride_pt(r.start_point, w.standoff_map, w.prm_nodes)
             do = _snap_ride_pt(r.end_point,   w.standoff_map, w.prm_nodes)

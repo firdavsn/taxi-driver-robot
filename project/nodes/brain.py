@@ -64,7 +64,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy
 
-from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, PoseArray
 from std_msgs.msg import Bool, Float64MultiArray, Int64, String
 from visualization_msgs.msg import MarkerArray
 
@@ -116,10 +116,12 @@ class BrainNode(Node):
         # Maps raw ride coordinate → standoff PRM node. Used in _build_snapshot
         # so brain_logic uses the exact inserted node rather than snap fallback.
         self.standoff_map: dict[tuple[float, float], tuple[float, float]] = {}
-
         # Latched bool: True after the first /initialpose is received.
         # Never goes back to False (even after further /initialpose messages).
         self.initialpose_received: bool = False
+
+        # Cached positions of other detected robots.
+        self.other_robot_poses: list[tuple[float, float]] = []
 
         # --- pending edge-triggered events ---
         # Callbacks set these; _drain_events() atomically moves them into an
@@ -149,6 +151,7 @@ class BrainNode(Node):
         _latched = QoSProfile(durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
         self.create_subscription(
             Float64MultiArray, '/ride_standoff_map', self.cb_standoff_map, _latched)
+        self.create_subscription(PoseArray, 'robot_detections', self.cb_detections, 10)
 
         # --- publishers ---
         # planner_goal_pose: the brain's output. Each message tells autodrive
@@ -284,6 +287,18 @@ class BrainNode(Node):
             for i in range(0, len(d) - 3, 4)
         }
 
+    def cb_detections(self, msg: PoseArray) -> None:
+        """Cache positions of other detected robots from /robot_detections.
+
+        Each pose in the PoseArray is an (x, y) position of a detected robot
+        in the map frame.  The list is replaced wholesale every message so
+        stale detections are automatically dropped when the detector stops
+        publishing them.
+        """
+        self.other_robot_poses = [
+            (p.position.x, p.position.y) for p in msg.poses
+        ]
+
     # -----------------------------------------------------------------------
     # PRM graph construction
     # -----------------------------------------------------------------------
@@ -396,7 +411,8 @@ class BrainNode(Node):
             standoff_map         = self.standoff_map,
             game_rides           = game_rides,
             cab_rides            = cab_rides,
-            initialpose_received = self.initialpose_received)
+            initialpose_received = self.initialpose_received,
+            other_robots         = self.other_robot_poses)
 
     def _drain_events(self) -> Events:
         """Atomically move pending edge events into an Events struct and clear them.
