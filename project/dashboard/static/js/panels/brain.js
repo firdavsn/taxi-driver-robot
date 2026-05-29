@@ -23,11 +23,13 @@ function _injectCss() {
     .brain-panel .brain-badge { display:inline-block; padding:2px 8px; border-radius:3px; font-weight:bold; color:#fff; }
     .brain-panel .brain-row   { margin-top:4px; font-size:0.85em; color:#bbb; }
     .brain-panel .brain-secondary { color:#888; }
-    .brain-panel ol.brain-plan { list-style:none; padding:0; margin:6px 0 0 0; font-size:0.85em; }
-    .brain-panel ol.brain-plan li { padding:2px 6px; border-left:2px solid transparent; color:#888; }
-    .brain-panel ol.brain-plan li.done    { color:#666; }
-    .brain-panel ol.brain-plan li.current { color:#e6edf3; border-left-color:#3fb950; background:#1a1a1a; font-weight:bold; }
-    .brain-panel ol.brain-plan li.todo    { color:#bbb; }
+    .brain-panel .brain-plan { margin:8px 0 0 0; }
+    .brain-panel .brain-plan-current { display:flex; justify-content:space-between; align-items:baseline; padding:5px 8px; border-left:3px solid #3fb950; background:#0d1f0d; color:#e6edf3; font-weight:bold; font-size:1em; }
+    .brain-panel .brain-plan-current .brain-plan-coords { font-size:0.8em; color:#7ee787; font-weight:normal; }
+    .brain-panel ol.brain-plan-steps { list-style:none; padding:0; margin:2px 0 0 0; font-size:0.85em; }
+    .brain-panel ol.brain-plan-steps li { display:flex; justify-content:space-between; align-items:baseline; padding:2px 8px; color:#bbb; border-left:3px solid transparent; }
+    .brain-panel ol.brain-plan-steps li .brain-plan-coords { color:#666; font-size:0.85em; }
+    .brain-panel .brain-plan-none { padding:4px 8px; font-size:0.85em; color:#666; font-style:italic; }
     .brain-panel table.brain-rides { width:100%; border-collapse:collapse; font-size:0.85em; margin-top:6px; }
     .brain-panel table.brain-rides th, .brain-panel table.brain-rides td { padding:2px 6px; text-align:left; }
     .brain-panel table.brain-rides th { color:#888; font-weight:normal; border-bottom:1px solid #333; }
@@ -69,7 +71,7 @@ export default class BrainPanel extends PanelBase {
     if (!s.initialpose_received)         return ['WAITING_INITIALPOSE', 'waiting for initialpose'];
     if ((s.graph?.prm_nodes ?? 0) === 0) return ['WAITING_PRM',         'waiting for PRM'];
     if (!s.game)                         return ['WAITING_GAME',        'waiting for game state'];
-    if (s.plan && s.plan.seq && s.plan.cursor >= s.plan.seq.length)
+    if (s.plan && s.plan.seq && s.plan.seq.length === 0)
                                          return ['PLAN_DONE',           'plan done'];
     if (s.leg_state === 'driving')       return ['DRIVING',             'driving'];
     return ['IDLE', 'idle'];
@@ -166,32 +168,59 @@ export default class BrainPanel extends PanelBase {
   }
 
   _renderPlanList(s) {
-    const ol = document.createElement('ol');
-    ol.className = 'brain-plan';
-    if (!s || !s.plan || !s.plan.seq || s.plan.seq.length === 0) {
-      const li = document.createElement('li');
-      li.innerHTML = '<span class="brain-secondary">no plan yet</span>';
-      ol.appendChild(li);
-      this.body.appendChild(ol);
+    const wrap = document.createElement('div');
+    wrap.className = 'brain-plan';
+
+    if (!s) {
+      const d = document.createElement('div');
+      d.className = 'brain-plan-none';
+      d.textContent = 'waiting for brain...';
+      wrap.appendChild(d);
+      this.body.appendChild(wrap);
       return;
     }
-    const seq = s.plan.seq;
-    const cur = s.plan.cursor;
-    for (let i = 0; i < seq.length; i++) {
-      const step = seq[i];
-      const li = document.createElement('li');
-      let cls;
-      if (i < cur)        cls = 'done';
-      else if (i === cur) cls = 'current';
-      else                cls = 'todo';
-      li.className = cls;
-      const text = step.kind === 'start'
-        ? 'start'
-        : `${step.kind} ${step.label}`;
-      li.innerHTML = `${text} <span class="brain-secondary">(${step.x.toFixed(2)}, ${step.y.toFixed(2)})</span>`;
-      ol.appendChild(li);
+
+    const seq = s.plan?.seq ?? [];
+    if (seq.length === 0) {
+      const d = document.createElement('div');
+      d.className = 'brain-plan-none';
+      const status = s.plan_status;
+      if (!s.initialpose_received)              d.textContent = 'waiting for initialpose';
+      else if ((s.graph?.prm_nodes ?? 0) === 0) d.textContent = 'waiting for PRM graph';
+      else if (!s.game)                         d.textContent = 'waiting for game state';
+      else if (status === 'done')               d.textContent = 'plan complete';
+      else                                      d.textContent = 'waiting for rides';
+      wrap.appendChild(d);
+      this.body.appendChild(wrap);
+      return;
     }
-    this.body.appendChild(ol);
+
+    // Current step (index 0) -- large, bold, unmissable
+    const cur = seq[0];
+    const curDiv = document.createElement('div');
+    curDiv.className = 'brain-plan-current';
+    curDiv.innerHTML =
+      `<span>${cur.kind.toUpperCase()} ${cur.label}</span>` +
+      `<span class="brain-plan-coords">(${cur.x.toFixed(2)}, ${cur.y.toFixed(2)})</span>`;
+    wrap.appendChild(curDiv);
+
+    // Remaining steps
+    if (seq.length > 1) {
+      const ol = document.createElement('ol');
+      ol.className = 'brain-plan-steps';
+      for (let i = 1; i < seq.length; i++) {
+        const step = seq[i];
+        if (step.kind === 'start' || step.kind === 'abandon') continue;
+        const li = document.createElement('li');
+        li.innerHTML =
+          `<span>${i}. ${step.kind} ${step.label}</span>` +
+          `<span class="brain-plan-coords">(${step.x.toFixed(2)}, ${step.y.toFixed(2)})</span>`;
+        ol.appendChild(li);
+      }
+      wrap.appendChild(ol);
+    }
+
+    this.body.appendChild(wrap);
   }
 
   // Expanded view: same summary widget at the top, then the cleaned

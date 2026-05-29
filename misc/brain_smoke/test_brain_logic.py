@@ -127,24 +127,24 @@ def test_driving_pickup_before_goal_does_not_advance():
     logic = make_idle_logic_post_ready()
     ride = make_ride(0.4, 0.4, 0.95, 0.05)
     logic.step(make_snapshot(game_rides=[ride], now_s=1.0), make_events())
-    cursor_before = logic.plan_cursor
+    seq_len_before = len(logic.plan_seq)
     action = logic.step(
         make_snapshot(game_rides=[ride], now_s=2.0),
         make_events(last_pickup_t_s=logic.goal_sent_s - 0.01))
     assert action.kind == 'noop', action.kind
-    assert logic.plan_cursor == cursor_before, logic.plan_cursor
+    assert len(logic.plan_seq) == seq_len_before, len(logic.plan_seq)
     assert logic.fsm == 'DRIVING', logic.fsm
 
 
 def test_driving_pickup_after_goal_advances():
-    """Drain advances cursor + emits next leg same tick."""
+    """Pickup scan pops the current step and emits next leg same tick."""
     logic = make_idle_logic_post_ready()
     ride = make_ride(0.4, 0.4, 0.95, 0.05)
     logic.step(make_snapshot(game_rides=[ride], now_s=1.0), make_events())
-    cursor_before = logic.plan_cursor
+    seq_len_before = len(logic.plan_seq)
     logic.step(make_snapshot(game_rides=[ride], now_s=2.0),
                make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
-    assert logic.plan_cursor == cursor_before + 1, logic.plan_cursor
+    assert len(logic.plan_seq) == seq_len_before - 1, len(logic.plan_seq)
     assert logic.fsm == 'DRIVING', logic.fsm
 
 
@@ -171,7 +171,8 @@ def test_solver_carry_aware():
     logic.step(make_snapshot(game_rides=[pending], cab_rides=[carried]),
                make_events())
     seq = logic.plan_seq
-    assert seq is not None and seq[0] == ('start', -1, (0.0, 0.0)), seq
+    # plan_seq has 'start' stripped; first entry is a real action
+    assert seq is not None and seq[0][0] != 'start', seq
     carried_idx, pending_idx = 0, 1   # all_rides = carried + pending
     assert not any(s[0] == 'pickup' and s[1] == carried_idx for s in seq), seq
     dropoffs_carried = [i for i, s in enumerate(seq)
@@ -197,7 +198,7 @@ def test_logic_telemetry_keyset():
     logic = BrainLogic(BrainLogicConfig())
     keys = set(logic.telemetry().keys())
     assert keys == {'leg_state', 'leg_state_since_ns', 'current_target',
-                    'plan', 'graph', 'ride_labels'}, keys
+                    'plan', 'plan_status', 'graph', 'ride_labels'}, keys
     assert 'fsm' not in keys
     assert 'fsm_since_s' not in keys
     assert 'goal_sent_s' not in keys
@@ -317,14 +318,17 @@ def test_solve_maxscore_race_factor_scales_reward():
 
 def test_no_plan_telemetry_score_is_none_not_neg_inf():
     """no-plan = -inf -> _build_plan_dict emits None (else JSON crash)."""
+    from collections import deque
     logic = BrainLogic(BrainLogicConfig())
-    logic.plan_seq    = [('start', -1, (0.0, 0.0))]
-    logic.plan_score  = float('-inf')
-    logic.plan_cursor = 1
+    logic.plan_seq   = deque([('pickup', 0, (1.0, 0.0))])
+    logic.plan_score = float('-inf')
+    logic.true_pickups  = [(1.0, 0.0)]
+    logic.true_dropoffs = [(2.0, 0.0)]
     d = logic._build_plan_dict()
     assert d is not None
     assert d['score'] is None, f"expected None for -inf score, got {d['score']!r}"
     assert 'cost' not in d
+    assert 'cursor' not in d
 
 
 def test_config_has_maxscore_fields():
@@ -438,15 +442,14 @@ def test_plan_key_includes_period_bin():
 
 
 def test_build_current_target_filters_abandon():
-    """cursor on abandon -> _build_current_target returns None."""
+    """abandon at front of plan -> _build_current_target returns None."""
+    from collections import deque
     from project.config import BrainLogicConfig
     logic = BrainLogic(BrainLogicConfig())
-    logic.plan_seq = [
-        ('start', -1, (0.0, 0.0)),
+    logic.plan_seq = deque([
         ('abandon', 0, (0.0, 0.0)),
         ('pickup', 1, (1.0, 0.0)),
-    ]
-    logic.plan_cursor = 1
+    ])
     logic.true_pickups  = [(0.0, 0.0), (1.0, 0.0)]
     logic.true_dropoffs = [(0.5, 0.5), (1.5, 0.5)]
     target = logic._build_current_target()
@@ -494,7 +497,8 @@ def test_wire_payload_schema_byte_compatible():
     expected_keys = {
         'leg_state', 'leg_state_since_ns', 't_ns', 'play_game',
         'initialpose_received', 'goal_sent_age_s', 'game',
-        'recent_pickups', 'graph', 'current_target', 'plan', 'ride_labels'}
+        'recent_pickups', 'graph', 'current_target', 'plan', 'plan_status',
+        'ride_labels'}
     assert set(payload.keys()) == expected_keys, \
         f'wire schema drift: got {set(payload.keys()) ^ expected_keys}'
 

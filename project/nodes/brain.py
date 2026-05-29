@@ -25,8 +25,8 @@ TOPICS SUBSCRIBED
   initialpose           geometry_msgs/PoseWithCovarianceStamped -- RViz "2D Pose
                                                   Estimate" button; gates brain
   /picked_up            std_msgs/Int64          -- ArUco marker ID detected by
-                                                  the detector node; advances the
-                                                  plan cursor when DRIVING
+                                                  the detector node; pops the
+                                                  current plan step when DRIVING
 
 ---------------------------------------------------------------------------
 TOPICS PUBLISHED
@@ -126,7 +126,7 @@ class BrainNode(Node):
         # Ring buffer of the last 5 /picked_up detections for the dashboard.
         # Each entry is {'id': int, 't_ns': int, 'after_goal': bool}.
         # after_goal=True means the scan arrived after the current goal was sent
-        # and WOULD trigger a cursor advance (barring other conditions).
+        # and WOULD trigger a plan step pop (barring other conditions).
         self._recent_pickups: collections.deque = collections.deque(maxlen=5)
 
         # --- subscriptions ---
@@ -241,13 +241,14 @@ class BrainNode(Node):
         """Handle an ArUco detection from the detector node.
 
         Stores the detection timestamp as a pending event. The actual
-        cursor-advance logic lives in BrainLogic.step() (step 5), not here.
+        plan-step-pop logic lives in BrainLogic.step() (step 5), not here.
         This callback only records the event and logs a diagnostic.
 
         after_goal (logged and stored for dashboard): True if the scan
         arrived while DRIVING and after the current goal was sent. This is
-        the condition that WOULD trigger a cursor advance. If False, the scan
-        will be discarded by step() (wrong FSM state or stale timestamp).
+        the condition that WOULD trigger popping the current plan step.
+        If False, the scan will be discarded by step() (wrong FSM state or
+        stale timestamp).
 
         IMPORTANT: _pending_last_pickup_t_s is overwritten if a second scan
         arrives before the next tick. Only the most recent scan's timestamp

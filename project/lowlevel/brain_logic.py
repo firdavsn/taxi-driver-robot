@@ -23,7 +23,7 @@ ARCHITECTURE OVERVIEW
     cb_pickup → set pending event              ↑_____________|
     cb_initialpose → set pending event           (via /picked_up scan)
                                         Solver: _solve_maxscore (DFS B&B)
-    tick() every 0.5s:                  Cache: plan_seq, plan_key, cursor
+    tick() every 0.5s:                  Cache: plan_seq, plan_key
       build WorldSnapshot
       drain Events (one-shot)
       call logic.step()
@@ -38,13 +38,14 @@ LEG FSM
 
     IDLE  -- ready to send the next leg. step() will call _plan_inputs,
              possibly replan, and then emit Action.send_goal for the
-             current plan_cursor entry. Transitions to DRIVING immediately
+             step at plan_seq[0]. Transitions to DRIVING immediately
              when a goal is sent.
 
     DRIVING -- a goal has been sent to the planner. The only exit is a
                /picked_up ArUco scan that arrives AFTER goal_sent_s.
-               When that scan arrives, cursor advances by 1 and FSM
-               drops back to IDLE so the next leg fires on the same tick.
+               When that scan arrives, plan_seq.popleft() removes the
+               completed step and FSM drops back to IDLE so the next
+               leg fires on the same tick.
 
                NOTE: there is NO timeout and NO coupling to autodrive_status.
                If the planner never reaches the goal, the robot stays in
@@ -54,25 +55,21 @@ LEG FSM
 PLAN SEQUENCE FORMAT
 ---------------------------------------------------------------------------
 
-    plan_seq is a list of (kind, ride_idx, prm_node) tuples:
+    plan_seq is a deque of (kind, ride_idx, prm_node) tuples representing
+    the REMAINING steps to execute. plan_seq[0] is always the current step.
+    Completed steps are popleft()ed; the synthetic 'start' entry is stripped
+    at replan time so it never appears in plan_seq.
 
-        [('start',   -1,  robot_snap_node),   ← always index 0; skipped
-         ('pickup',   0,  pu_node_for_ride_0),
+        deque([
+         ('pickup',   0,  pu_node_for_ride_0),   ← plan_seq[0]: current
          ('dropoff',  0,  do_node_for_ride_0),
          ('pickup',   1,  pu_node_for_ride_1),
          ('dropoff',  1,  do_node_for_ride_1),
-         ('abandon',  2,  current_loc),        ← optional; silently skipped
-         ...]
+         ('abandon',  2,  current_loc),           ← silently skipped
+        ])
 
-    plan_cursor starts at 1 (skipping 'start'). It advances by 1 each
-    time a /picked_up scan is received while DRIVING. The cursor is reset
-    to 1 on every replan.
-
-    IMPORTANT: the cursor advance and a potential replan can happen in the
-    SAME tick (see step() comments). If a replan fires after the advance,
-    it resets plan_cursor = 1, effectively undoing the advance. Whether
-    the new plan's cursor=1 is a pickup or a dropoff depends on what the
-    game server has reported by that tick.
+    On replan, plan_seq is rebuilt from scratch (deque of new best_seq[1:]).
+    An 'abandon' at plan_seq[0] is skipped with popleft() in step 8.
 
 ---------------------------------------------------------------------------
 RIDE INDEXING
@@ -95,6 +92,7 @@ from __future__ import annotations
 
 import heapq
 import math
+from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -635,19 +633,16 @@ class BrainLogic:
         self.fsm_since_s: float = 0.0
 
         # --- plan cache ---
-        # plan_seq: the ordered sequence of legs the solver chose.
+        # plan_seq: remaining steps the solver chose, as a deque.
         #   None means no plan has been computed yet (e.g. no rides visible).
+        #   plan_seq[0] is always the current step; steps are popleft()ed as
+        #   they complete. The synthetic 'start' entry is stripped at replan time.
         # plan_score: the solver's predicted score for this plan.
         # plan_key: hash of the inputs that produced plan_seq. When the
         #   current inputs hash to a different key, _replan() runs.
-        # plan_cursor: index into plan_seq of the NEXT leg to execute.
-        #   Always starts at 1 (skipping the synthetic 'start' entry).
-        #   Advances by 1 on each /picked_up scan.
-        #   RESET TO 1 on every replan (see _replan()).
-        self.plan_seq:    list[tuple[str, int, Node]] | None = None
-        self.plan_score:  float = float('-inf')
-        self.plan_key:    tuple | None = None
-        self.plan_cursor: int = 1
+        self.plan_seq:   deque[tuple[str, int, Node]] | None = None
+        self.plan_score: float = float('-inf')
+        self.plan_key:   tuple | None = None
 
         # --- label lookups ---
         # plan_labels: {solver_idx → label string} at the time of the last
@@ -679,7 +674,7 @@ class BrainLogic:
 
         # last_goal_pt: PRM node of the most recently sent goal. Used to detect
         # when the plan hasn't changed (dedup) and avoid spamming republishes.
-        # Cleared to None when the cursor advances (after a pickup scan).
+        # Cleared to None after a pickup scan advances the plan.
         self.last_goal_pt:  Node | None = None
 
         # goal_sent_s: timestamp (seconds) when the current leg's goal was sent.
@@ -778,7 +773,7 @@ class BrainLogic:
     # Main step -- called every tick by brain.py
     # -----------------------------------------------------------------------
 
-    def step(self, w: WorldSnapshot, ev: Events, logger) -> Action:
+    def step(self, w: WorldSnapshot, ev: Events, logger=None) -> Action:
         """Decide what to do this tick. Returns one Action for brain.py to execute.
 
         The function runs top-to-bottom with early returns at each gate.
@@ -833,39 +828,25 @@ class BrainLogic:
         # Step 5 -- /picked_up advance.
         # When the ArUco detector sees a passenger marker, it publishes on
         # /picked_up. cb_pickup in brain.py stores the timestamp in Events.
-        # Here we consume that event to advance the plan cursor by one step.
+        # Here we consume that event to pop the completed step off the plan.
         #
         # Three conditions must ALL be true to advance:
         #   a) FSM is DRIVING -- we're actively navigating to a goal.
-        #      If IDLE or INIT, the scan is not relevant (or we haven't
-        #      sent a goal yet) and we discard it silently.
-        #   b) ev.last_pickup_t_s is not None -- a scan actually arrived
-        #      since the last tick. This is a one-shot event; if it's None,
-        #      no scan arrived.
-        #   c) ev.last_pickup_t_s > goal_sent_s -- the scan arrived AFTER
-        #      the current leg's goal was dispatched. This prevents a scan
-        #      that happened during the PREVIOUS leg (but was delayed in the
-        #      ROS queue) from incorrectly advancing the new leg's cursor.
-        #
-        # WARNING: if a replan fires AFTER this advance (steps 6-7 below),
-        # _replan() resets plan_cursor = 1, potentially undoing the advance.
-        # Whether cursor=1 after the replan points to a pickup or a dropoff
-        # depends entirely on what game_rides / cab_rides contain at that
-        # exact moment. See BRAIN_LOGIC.md for the full analysis.
+        #   b) ev.last_pickup_t_s is not None -- a scan arrived this tick.
+        #   c) ev.last_pickup_t_s > goal_sent_s -- scan arrived AFTER the
+        #      current leg's goal was dispatched (not a stale queued scan).
         if (self.fsm == 'DRIVING'
                 and ev.last_pickup_t_s is not None
                 and ev.last_pickup_t_s > self.goal_sent_s):
-            prev_cursor = self.plan_cursor
-            self.plan_cursor = min(
-                self.plan_cursor + 1, len(self.plan_seq or []))
-            logger.info(f'/picked_up advance: cursor {prev_cursor} → {self.plan_cursor}')
+            if self.plan_seq:
+                completed = self.plan_seq.popleft()
+                if logger:
+                    logger.info(f'/picked_up advance: completed {completed[0]} {completed[1]}; '
+                                f'{len(self.plan_seq)} steps remaining')
             # Clear last_goal_pt so the dedup check in step 9 doesn't
-            # suppress the new leg's goal (which may be at the same PRM
-            # node as the just-finished leg in theory, though unlikely).
+            # suppress the next leg's goal.
             self.last_goal_pt = None
-            # Drop to IDLE so the "send goal" block below fires this tick
-            # (instead of hitting the DRIVING dedup path). This is what the
-            # comment "same-tick re-emit" refers to in the original code.
+            # Drop to IDLE so the "send goal" block below fires this tick.
             self._set_fsm('IDLE', w.now_s)
 
         # Step 6 -- plan inputs.
@@ -893,20 +874,19 @@ class BrainLogic:
 
         # Guard: solver returned no sequence (shouldn't happen if inputs is
         # not None, but defend against edge cases like all rides unreachable).
-        if self.plan_seq is None or self.plan_cursor >= len(self.plan_seq):
+        if not self.plan_seq:
             return Action.noop()
 
         # Step 8 -- skip 'abandon' entries.
         # 'abandon' steps are synthetic instructions to eject a passenger
         # (give up the ride to free cab capacity). There's no physical
-        # navigation needed -- just advance past them silently.
-        while (self.plan_cursor < len(self.plan_seq)
-               and self.plan_seq[self.plan_cursor][0] == 'abandon'):
-            self.plan_cursor += 1
-        if self.plan_cursor >= len(self.plan_seq):
+        # navigation needed -- just pop past them silently.
+        while self.plan_seq and self.plan_seq[0][0] == 'abandon':
+            self.plan_seq.popleft()
+        if not self.plan_seq:
             return Action.noop()
 
-        kind, idx, node = self.plan_seq[self.plan_cursor]
+        kind, idx, node = self.plan_seq[0]
 
         # Step 9 -- DRIVING dedup / preempt gate.
         # Only applies when we're already navigating to a goal. If IDLE,
@@ -961,9 +941,9 @@ class BrainLogic:
         label = self._label_for(idx) or f'#{idx}'
         return Action.send_goal(
             node[0], node[1], theta,
-            log=f'step {self.plan_cursor}/{len(self.plan_seq) - 1}: '
-                f'{kind} {label} @ ({node[0]:.2f}, {node[1]:.2f}) '
-                f'theta={math.degrees(theta):.0f}deg')
+            log=f'{kind} {label} @ ({node[0]:.2f}, {node[1]:.2f}) '
+                f'theta={math.degrees(theta):.0f}deg '
+                f'({len(self.plan_seq)} steps remaining)')
 
     # -----------------------------------------------------------------------
     # Replan orchestration
@@ -1094,13 +1074,11 @@ class BrainLogic:
             cfg=self.cfg,
         )
 
-        self.plan_seq    = best_seq
+        # Drop the synthetic ('start', -1, robot_snap) entry; plan_seq[0] is
+        # always the current step to execute.
+        self.plan_seq    = deque(best_seq[1:])
         self.plan_score  = best_score
         self.plan_key    = key
-        # Always reset to 1: index 0 is the synthetic ('start', -1, robot_snap)
-        # entry which just records where the robot was when we planned. The
-        # first real action is always at index 1.
-        self.plan_cursor = 1
         self.plan_labels = labels
         self.plan_keys   = ride_keys
 
@@ -1137,11 +1115,18 @@ class BrainLogic:
                 'game': [self.label_for_key(r.key, 'P') for r in (game_rides or [])],
                 'cab':  [self.label_for_key(r.key, 'C') for r in (cab_rides  or [])],
             }
+        if self.plan_seq is None:
+            plan_status = 'waiting'
+        elif not self.plan_seq:
+            plan_status = 'done'
+        else:
+            plan_status = 'ok'
         return {
             'leg_state':          self.fsm.lower(),   # 'init' | 'idle' | 'driving'
             'leg_state_since_ns': now_ns,
             'current_target':     self._build_current_target(),
             'plan':               self._build_plan_dict(),
+            'plan_status':        plan_status,
             'graph':              {'prm_nodes': 0, 'prm_edges': 0},  # brain.py overwrites
             'ride_labels':        ride_labels,
         }
@@ -1149,13 +1134,12 @@ class BrainLogic:
     def _build_current_target(self) -> dict | None:
         """Return a dict describing the current plan step for the dashboard.
 
-        Returns None if there is no active plan or the cursor is at a
-        synthetic 'abandon' step (no physical location to show).
+        Returns None if there is no active plan or the front step is a
+        synthetic 'abandon' entry (no physical location to show).
         """
-        if not (self.plan_seq is not None
-                and 0 < self.plan_cursor < len(self.plan_seq)):
+        if not self.plan_seq:
             return None
-        kind, idx, node = self.plan_seq[self.plan_cursor]
+        kind, idx, node = self.plan_seq[0]
         if kind == 'abandon':
             return None
         true_pt = (self.true_pickups[idx]  if kind == 'pickup'
@@ -1172,26 +1156,28 @@ class BrainLogic:
         }
 
     def _build_plan_dict(self) -> dict | None:
-        """Return the full plan sequence as a JSON-serialisable dict.
+        """Return the remaining plan steps as a JSON-serialisable dict.
 
-        Includes the cursor position so the dashboard can highlight the
-        active step. score is None if not finite (avoids JSON allow_nan issues).
+        plan_seq is already stripped of the 'start' entry and completed steps,
+        so seq[0] is the current step. score is None if not finite (avoids
+        JSON allow_nan issues). 'abandon' entries are omitted from the output.
         """
         if self.plan_seq is None:
             return None
         seq_out = []
         for (kind, idx, node) in self.plan_seq:
+            if kind == 'abandon':
+                continue
             seq_out.append({
                 'kind':  kind,
                 'label': self._label_for(idx) if idx >= 0 else '',
                 'x':     float(node[0]),
                 'y':     float(node[1]),
-                'idx':   int(idx),
             })
         # isfinite guard: plan_score starts as -inf; JSON encoder chokes on that
         # when allow_nan=False (which we use for strict dashboard compatibility).
         score = float(self.plan_score) if math.isfinite(self.plan_score) else None
-        return {'score': score, 'cursor': int(self.plan_cursor), 'seq': seq_out}
+        return {'score': score, 'seq': seq_out}
 
 
 # ---------------------------------------------------------------------------
