@@ -339,7 +339,6 @@ class PlannerNodeConfig:
     ))
     allow_replan: bool = True            # False => obstacle map stays static-only
     prm_viz_period_s: float = 10.0       # /prm_samples_markers re-broadcast [s]
-    replan_max_attempts: int   = 3       # K fails -> empty Path + give-up
 
 
 @dataclass

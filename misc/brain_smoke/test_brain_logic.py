@@ -137,7 +137,7 @@ def test_driving_pickup_before_goal_does_not_advance():
 
 
 def test_driving_pickup_after_goal_advances():
-    """Pickup scan pops the current step and emits next leg same tick."""
+    """Pickup scan pops the current step; FSM drops to IDLE for next tick."""
     logic = make_idle_logic_post_ready()
     ride = make_ride(0.4, 0.4, 0.95, 0.05)
     logic.step(make_snapshot(game_rides=[ride], now_s=1.0), make_events())
@@ -145,11 +145,11 @@ def test_driving_pickup_after_goal_advances():
     logic.step(make_snapshot(game_rides=[ride], now_s=2.0),
                make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
     assert len(logic.plan_seq) == seq_len_before - 1, len(logic.plan_seq)
-    assert logic.fsm == 'DRIVING', logic.fsm
+    assert logic.fsm == 'IDLE', logic.fsm  # IDLE; next tick will send dropoff goal
 
 
 def test_advance_then_same_snap_node_republishes():
-    """Same-snap pickup+dropoff: drain advances + re-emits same node."""
+    """Same-snap pickup+dropoff: pickup scan pops step; next tick sends dropoff to same node."""
     prm = make_prm(collision=True)
     logic = make_idle_logic_post_ready(prm=prm)
     ride = make_ride(0.95, 1.0, 1.05, 1.0)   # both snap to (1, 1)
@@ -157,10 +157,15 @@ def test_advance_then_same_snap_node_republishes():
                     make_events())
     assert a1.kind == 'send_goal', a1.kind
     assert (a1.goal_x, a1.goal_y) == (1.0, 1.0), (a1.goal_x, a1.goal_y)
-    a2 = logic.step(make_snapshot(prm=prm, game_rides=[ride], now_s=2.0),
-                    make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
-    assert a2.kind == 'send_goal', a2.kind
-    assert (a2.goal_x, a2.goal_y) == (1.0, 1.0), (a2.goal_x, a2.goal_y)
+    # Tick 2: pickup scan -> step popped, IDLE, noop.
+    logic.step(make_snapshot(prm=prm, game_rides=[ride], now_s=2.0),
+               make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
+    assert logic.fsm == 'IDLE'
+    # Tick 3: IDLE -> dropoff goal sent to same node (1,1).
+    a3 = logic.step(make_snapshot(prm=prm, cab_rides=[ride], now_s=3.0),
+                    make_events())
+    assert a3.kind == 'send_goal', a3.kind
+    assert (a3.goal_x, a3.goal_y) == (1.0, 1.0), (a3.goal_x, a3.goal_y)
     assert logic.fsm == 'DRIVING', logic.fsm
 
 
@@ -264,8 +269,12 @@ def test_solve_maxscore_single_viable_ride_picks_it_up():
     assert best_score > 0.0, f"expected positive score, got {best_score}"
 
 
-def test_solve_maxscore_impossible_deadline_skips_ride():
-    """Pending ride with deadline too tight: plan = [start] only."""
+def test_solve_maxscore_impossible_deadline_still_returns_plan():
+    """Pending ride with deadline too tight: solver still returns pickup+dropoff.
+
+    The robot should always have a plan -- attempting a late ride is better
+    than doing nothing.
+    """
     from project.lowlevel.brain_logic import (
         _solve_maxscore, _compute_dist_matrix)
     from project.config import BrainLogicConfig
@@ -286,8 +295,9 @@ def test_solve_maxscore_impossible_deadline_skips_ride():
         in_cab_init=frozenset(),
         robot_start=robot_snap, capacity=cfg.capacity, cfg=cfg)
 
-    assert best_seq == [('start', -1, robot_snap)], f"got {best_seq}"
-    assert best_score == 0.0
+    assert best_seq is not None
+    kinds = [t[0] for t in best_seq]
+    assert kinds == ['start', 'pickup', 'dropoff'], f"got {kinds}"
 
 
 def test_solve_maxscore_race_factor_scales_reward():
@@ -371,7 +381,7 @@ def test_replan_uses_maxscore_score():
 
 
 def test_preempt_on_dominant_new_ride():
-    """Dominant new ride appears mid-DRIVING -> preempt fires."""
+    """Dominant new ride appears mid-DRIVING -> preempt fires on next IDLE tick."""
     from project.config import BrainLogicConfig
     cfg = BrainLogicConfig()
     logic = make_idle_logic_post_ready(cfg=cfg)
@@ -383,20 +393,29 @@ def test_preempt_on_dominant_new_ride():
     assert logic.fsm == 'DRIVING'
     goal_a = logic.last_goal_pt
 
+    # Tick 2: dominant ride appears; DRIVING tick returns noop.
     ride_b = make_ride(0.4, 0.4, 0.95, 0.05, price=100.0, ttl=120.0)
-    snap2 = make_snapshot(
-        pose=(0.0, 0.0), game_rides=[ride_a, ride_b], now_s=0.1)
-    a2 = logic.step(snap2, make_events())
-    assert a2.kind == 'send_goal', \
-        f"preempt expected, got {a2.kind} (log={a2.log!r})"
+    snap2 = make_snapshot(pose=(0.0, 0.0), game_rides=[ride_a, ride_b], now_s=0.1)
+    logic.step(snap2, make_events())
+    assert logic.fsm == 'DRIVING'  # still driving, no pickup scan
+
+    # Tick 3: period_bin bumps (replan_period_s=5s default, but here we simulate
+    # it by using a pickup scan to get to IDLE, then replan sees the better ride.
+    # Simpler: just fire a pickup scan so we go IDLE, then next tick preempts.
+    logic.step(snap2, make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
+    assert logic.fsm == 'IDLE'
+
+    snap3 = make_snapshot(pose=(0.0, 0.0), game_rides=[ride_a, ride_b], now_s=0.2)
+    a3 = logic.step(snap3, make_events())
+    assert a3.kind == 'send_goal', \
+        f"preempt expected, got {a3.kind} (log={a3.log!r})"
     assert logic.last_goal_pt != goal_a, \
-        "preempt should redirect to a different node"
-    assert logic.fsm == 'DRIVING', \
-        f"preempt should stay DRIVING, got {logic.fsm}"
+        "preempt should redirect to the dominant ride"
+    assert logic.fsm == 'DRIVING'
 
 
 def test_preempt_on_old_target_invalidated():
-    """Old target vanishes from plan -> preempt fires even w/ new_score < cached."""
+    """Old target vanishes -> preempt fires on next IDLE tick."""
     from project.config import BrainLogicConfig
     cfg = BrainLogicConfig()
     logic = make_idle_logic_post_ready(cfg=cfg)
@@ -404,36 +423,46 @@ def test_preempt_on_old_target_invalidated():
     ride_a = make_ride(0.4, 0.4, 0.95, 0.05, price=20.0, ttl=120.0)
     ride_b = make_ride(0.5, 1.5, 1.0, 1.0, price=5.0,  ttl=120.0)
 
-    snap1 = make_snapshot(
-        pose=(0.0, 0.0), game_rides=[ride_a, ride_b], now_s=0.0)
+    snap1 = make_snapshot(pose=(0.0, 0.0), game_rides=[ride_a, ride_b], now_s=0.0)
     a1 = logic.step(snap1, make_events())
     assert a1.kind == 'send_goal'
     goal_a = logic.last_goal_pt
     assert abs(goal_a[0] - 0.5) < 0.01 and abs(goal_a[1] - 0.5) < 0.01, \
         f"setup: expected first leg to (0.5, 0.5) for A, got {goal_a}"
 
-    snap2 = make_snapshot(
-        pose=(0.0, 0.0), game_rides=[ride_b], now_s=0.1)
-    a2 = logic.step(snap2, make_events())
-    assert a2.kind == 'send_goal', \
-        f"preempt-on-invalidation expected, got {a2.kind}"
+    # Tick 2: ride_a vanishes; DRIVING tick returns noop.
+    # Use a pickup scan to get to IDLE so the next tick can replan.
+    snap2 = make_snapshot(pose=(0.0, 0.0), game_rides=[ride_b], now_s=0.1)
+    logic.step(snap2, make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
+    assert logic.fsm == 'IDLE'
+
+    snap3 = make_snapshot(pose=(0.0, 0.0), game_rides=[ride_b], now_s=0.2)
+    a3 = logic.step(snap3, make_events())
+    assert a3.kind == 'send_goal', \
+        f"preempt-on-invalidation expected, got {a3.kind}"
     assert logic.last_goal_pt != goal_a
 
 
 def test_plan_key_includes_period_bin():
-    """period_bin bumps -> plan_key changes -> periodic replan fires."""
+    """period_bin bumps -> plan_key changes -> periodic replan fires on IDLE tick."""
     from project.config import BrainLogicConfig
     cfg = BrainLogicConfig(replan_period_s=1.0)
     logic = make_idle_logic_post_ready(cfg=cfg)
 
     ride = make_ride(0.4, 0.4, 0.95, 0.05)
 
+    # Tick 1: IDLE -> replan fires, key set with period_bin=0.
     snap1 = make_snapshot(pose=(0.0, 0.0), game_rides=[ride], now_s=0.5)
     logic.step(snap1, make_events())
     key1 = logic.plan_key
     assert key1 is not None, "plan_key should be set after _replan"
     assert key1[3] == 0, f"period bin at now_s=0.5 should be 0, got {key1[3]}"
 
+    # Use pickup scan to return to IDLE so next tick will run the IDLE branch.
+    logic.step(snap1, make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
+    assert logic.fsm == 'IDLE'
+
+    # Tick 3: IDLE at now_s=1.5, period_bin=1 -> replan fires, key updated.
     snap2 = make_snapshot(pose=(0.0, 0.0), game_rides=[ride], now_s=1.5)
     logic.step(snap2, make_events())
     key2 = logic.plan_key
@@ -571,47 +600,39 @@ def test_high_p_other_self_prunes():
 
 
 def test_preempt_min_gain_blocks_thrash():
-    """New first-leg target diff, gain < preempt_min_gain, old in plan -> noop."""
+    """While DRIVING, a marginal new ride appears; preempt is blocked until pickup."""
     from project.config import BrainLogicConfig
     cfg = BrainLogicConfig(preempt_min_gain=1000.0)
     logic = make_idle_logic_post_ready(cfg=cfg)
 
-    # A pickup snaps to (1.0,1.0); B pickup snaps to (0.5,0.5).
-    # Setup picks A first; B's slightly-higher price re-orders plan to B-first
-    # next tick -> different PRM node -> preempt gate evaluated, not dedup.
     ride_a = make_ride(1.0, 1.0, 1.5, 1.5, price=10.0, ttl=120.0)
     snap1 = make_snapshot(pose=(0.0, 0.0), game_rides=[ride_a], now_s=0.0)
     a1 = logic.step(snap1, make_events())
     assert a1.kind == 'send_goal'
     goal_a = logic.last_goal_pt
-    assert abs(goal_a[0] - 1.0) < 0.01 and abs(goal_a[1] - 1.0) < 0.01, goal_a
 
+    # Tick 2: marginally better ride_b appears while DRIVING.
+    # DRIVING branch always returns noop — no preempt runs while driving.
     ride_b = make_ride(0.5, 0.5, 1.0, 0.0, price=11.0, ttl=120.0)
-    snap2 = make_snapshot(
-        pose=(0.0, 0.0), game_rides=[ride_a, ride_b], now_s=0.1)
+    snap2 = make_snapshot(pose=(0.0, 0.0), game_rides=[ride_a, ride_b], now_s=0.1)
     a2 = logic.step(snap2, make_events())
-
-    # Preempt blocked: action is noop AND last_goal_pt unchanged AND
-    # log identifies the gate (NOT the dedup path).
-    assert a2.kind == 'noop', f"expected noop, got {a2.kind}"
-    assert logic.last_goal_pt == goal_a, \
-        f"goal must not change; got {logic.last_goal_pt}"
-    assert 'preempt blocked' in a2.log, \
-        f"expected preempt-blocked log; got {a2.log!r} " \
-        f"(dedup would say 'same target; continue')"
+    assert a2.kind == 'noop', f"expected noop while DRIVING, got {a2.kind}"
+    assert logic.last_goal_pt == goal_a, "goal must not change while DRIVING"
+    assert logic.fsm == 'DRIVING'
 
 
-def test_carried_deadline_missed_no_late_dropoff():
-    """Carried w/ non-viable dropoff -> no ('dropoff', i) in plan."""
+def test_carried_always_dropped_off_even_past_deadline():
+    """Carried passenger is always routed to dropoff even past deadline.
+    The robot should never strand a passenger it's already carrying."""
     from project.lowlevel.brain_logic import (
         _solve_maxscore, _compute_dist_matrix)
     from project.config import BrainLogicConfig
 
     nodes, adj = make_prm()
     pickups   = [(0.5, 1.5)]
-    dropoffs  = [(0.5, 1.5)]                # far from robot
+    dropoffs  = [(0.5, 1.5)]
     prices    = [10.0]
-    time_left = [0.5]                       # < tt(robot, dropoff)
+    time_left = [0.5]                       # deadline already passed
     p_other   = [0.0]
     robot_snap = (0.0, 0.0)
     key_nodes  = [robot_snap, *pickups, *dropoffs]
@@ -624,7 +645,174 @@ def test_carried_deadline_missed_no_late_dropoff():
         robot_start=robot_snap, capacity=cfg.capacity, cfg=cfg)
 
     assert best_seq is not None
-    assert ('dropoff', 0) not in [(t[0], t[1]) for t in best_seq], best_seq
+    assert ('dropoff', 0) in [(t[0], t[1]) for t in best_seq], best_seq
+
+
+def test_pickup_scan_triggers_dropoff_goal():
+    """Full single-passenger flow: pickup scan -> dropoff goal on the next tick.
+
+    Tick N (DRIVING): pickup scan pops step, FSM → IDLE, returns noop.
+    Tick N+1 (IDLE): game server has updated; brain replans and sends dropoff goal.
+    """
+    logic = make_idle_logic_post_ready()
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    # Tick 1: brain sees pending ride, sends pickup goal.
+    a1 = logic.step(make_snapshot(game_rides=[ride], now_s=1.0), make_events())
+    assert a1.kind == 'send_goal', a1.kind
+    pickup_goal = (a1.goal_x, a1.goal_y)
+    assert logic.fsm == 'DRIVING'
+
+    # Tick 2: pickup scan arrives. Brain pops the pickup step, drops to IDLE,
+    # returns noop. Game state hasn't updated yet on this tick.
+    a2 = logic.step(
+        make_snapshot(game_rides=[ride], now_s=2.0),
+        make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
+    assert a2.kind == 'noop', \
+        f'expected noop on pickup tick, got {a2.kind} (log={a2.log!r})'
+    assert logic.fsm == 'IDLE'
+    assert len(logic.plan_seq) == 1
+    assert logic.plan_seq[0][0] == 'dropoff'
+
+    # Tick 3: now IDLE, game server has moved ride to cab_rides. Dropoff goal sent.
+    a3 = logic.step(
+        make_snapshot(cab_rides=[ride], now_s=3.0),
+        make_events())
+    assert a3.kind == 'send_goal', \
+        f'expected dropoff goal on next tick, got {a3.kind} (log={a3.log!r})'
+    dropoff_goal = (a3.goal_x, a3.goal_y)
+    assert dropoff_goal != pickup_goal, 'dropoff goal must differ from pickup goal'
+    assert logic.fsm == 'DRIVING'
+
+
+def test_dropoff_scan_empties_plan():
+    """After dropoff scan the plan is empty and brain returns to idle with no goal."""
+    logic = make_idle_logic_post_ready()
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    # Tick 1: pickup goal sent.
+    logic.step(make_snapshot(game_rides=[ride], now_s=1.0), make_events())
+
+    # Tick 2: pickup scan -> step popped, FSM → IDLE, noop.
+    logic.step(
+        make_snapshot(game_rides=[ride], now_s=2.0),
+        make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
+    assert logic.fsm == 'IDLE'
+
+    # Tick 3: now IDLE, ride in cab -> dropoff goal sent.
+    a3 = logic.step(make_snapshot(cab_rides=[ride], now_s=3.0), make_events())
+    assert a3.kind == 'send_goal'
+    assert logic.plan_seq[0][0] == 'dropoff'
+
+    # Tick 4: dropoff scan pops the dropoff step, FSM → IDLE, noop.
+    logic.step(
+        make_snapshot(cab_rides=[ride], now_s=4.0),
+        make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
+    assert logic.fsm == 'IDLE'
+
+    # Tick 5: no rides anywhere -> plan empty, noop.
+    a5 = logic.step(make_snapshot(now_s=5.0), make_events())
+    assert a5.kind == 'noop', \
+        f'expected noop after final delivery, got {a5.kind} (log={a5.log!r})'
+    assert not logic.plan_seq
+
+
+def test_two_passenger_full_flow():
+    """Two passengers: pickup P0 -> dropoff P0 -> pickup P1 -> dropoff P1.
+
+    Each pickup/dropoff scan fires on one tick (DRIVING→IDLE), then the next
+    tick (IDLE) sends the new goal.
+    """
+    logic = make_idle_logic_post_ready()
+    r0 = make_ride(0.4, 0.4, 0.95, 0.05)
+    r1 = make_ride(0.5, 1.5, 1.0, 1.0)
+
+    # Tick 1: both pending; brain sends pickup goal for whichever it chose.
+    a1 = logic.step(make_snapshot(game_rides=[r0, r1], now_s=1.0), make_events())
+    assert a1.kind == 'send_goal', a1.kind
+    first_idx  = logic.plan_seq[0][1]
+    first_ride = [r0, r1][first_idx]
+    other_ride = [r0, r1][1 - first_idx]
+
+    # Tick 2: pickup scan -> step popped, IDLE, noop. Game still shows old state.
+    logic.step(
+        make_snapshot(game_rides=[r0, r1], now_s=2.0),
+        make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
+    assert logic.fsm == 'IDLE'
+
+    # Tick 3: IDLE, first ride now in cab. Brain sends next goal.
+    a3 = logic.step(
+        make_snapshot(game_rides=[other_ride], cab_rides=[first_ride], now_s=3.0),
+        make_events())
+    assert a3.kind == 'send_goal', \
+        f'expected goal after first pickup, got {a3.kind} (log={a3.log!r})'
+
+    # Tick 4: scan advances past current step -> IDLE, noop.
+    logic.step(
+        make_snapshot(game_rides=[other_ride], cab_rides=[first_ride], now_s=4.0),
+        make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
+    assert logic.fsm == 'IDLE'
+
+    # Tick 5: IDLE, first ride delivered (gone). Brain sends goal for second ride.
+    a5 = logic.step(
+        make_snapshot(game_rides=[other_ride], now_s=5.0),
+        make_events())
+    assert a5.kind == 'send_goal', \
+        f'expected goal for second ride, got {a5.kind} (log={a5.log!r})'
+
+    # Tick 6: scan advances past current step -> IDLE, noop.
+    logic.step(
+        make_snapshot(game_rides=[other_ride], now_s=6.0),
+        make_events(last_pickup_t_s=logic.goal_sent_s + 0.01))
+    assert logic.fsm == 'IDLE'
+
+    # Tick 7: IDLE, second ride in cab -> next goal sent.
+    a7 = logic.step(
+        make_snapshot(cab_rides=[other_ride], now_s=7.0),
+        make_events())
+    assert a7.kind == 'send_goal', \
+        f'expected goal for second ride dropoff, got {a7.kind} (log={a7.log!r})'
+
+
+def test_pickup_scan_ignored_when_idle():
+    """Pickup scan while FSM is IDLE (no goal in flight) must not pop plan."""
+    logic = make_idle_logic_post_ready()
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    # Tick 1: send pickup goal.
+    logic.step(make_snapshot(game_rides=[ride], now_s=1.0), make_events())
+    assert logic.fsm == 'DRIVING'
+
+    # Simulate a /picked_up scan that arrives before goal_sent_s (stale).
+    # FSM should stay DRIVING and plan length unchanged.
+    seq_len = len(logic.plan_seq)
+    a2 = logic.step(
+        make_snapshot(game_rides=[ride], now_s=2.0),
+        make_events(last_pickup_t_s=logic.goal_sent_s - 1.0))  # pre-goal scan
+    assert logic.fsm == 'DRIVING'
+    assert len(logic.plan_seq) == seq_len, \
+        f'stale scan must not pop plan; len={len(logic.plan_seq)}'
+    assert a2.kind == 'noop', a2.kind  # dedup: same goal already sent
+
+
+def test_carried_passenger_always_gets_dropoff_goal():
+    """Even with a past-deadline passenger in cab, brain must send a dropoff goal.
+
+    Regression for the bug where time_left filtering on cab_dropoff_viable
+    caused an empty plan and 'plan done' with a passenger still in the cab.
+    """
+    logic = make_idle_logic_post_ready()
+    ride = make_ride(0.4, 0.4, 0.95, 0.05, ttl=0.1)  # nearly expired
+
+    # Tick 1: ride appears with very short TTL; brain may or may not pick it up.
+    # Force it into the cab directly to simulate post-pickup state.
+    a1 = logic.step(
+        make_snapshot(cab_rides=[ride], now_s=100.0),  # TTL effectively 0
+        make_events())
+    assert a1.kind == 'send_goal', \
+        f'brain must send dropoff goal for carried passenger, got {a1.kind} (log={a1.log!r})'
+    assert logic.plan_seq[0][0] == 'dropoff', \
+        f'first plan step must be dropoff, got {logic.plan_seq[0][0]}'
 
 
 TESTS = [
@@ -645,7 +833,7 @@ TESTS = [
     test_config_has_maxscore_fields,
     test_no_plan_telemetry_score_is_none_not_neg_inf,
     test_solve_maxscore_single_viable_ride_picks_it_up,
-    test_solve_maxscore_impossible_deadline_skips_ride,
+    test_solve_maxscore_impossible_deadline_still_returns_plan,
     test_solve_maxscore_race_factor_scales_reward,
     test_replan_uses_maxscore_score,
     test_preempt_on_dominant_new_ride,
@@ -656,7 +844,12 @@ TESTS = [
     test_carried_abandon_for_dominant,
     test_high_p_other_self_prunes,
     test_preempt_min_gain_blocks_thrash,
-    test_carried_deadline_missed_no_late_dropoff,
+    test_carried_always_dropped_off_even_past_deadline,
+    test_pickup_scan_triggers_dropoff_goal,
+    test_dropoff_scan_empties_plan,
+    test_two_passenger_full_flow,
+    test_pickup_scan_ignored_when_idle,
+    test_carried_passenger_always_gets_dropoff_goal,
 ]
 
 

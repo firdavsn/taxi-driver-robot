@@ -80,9 +80,6 @@ class PlannerNode(RclpyNode):
         self._robot_dets_frame: str = 'map'
         self._robot_dets_t: float = 0.0     # monotonic stamp of last cache write
 
-        # >= replan_max_attempts -> give up; reset on fresh goal or success.
-        self._replan_attempts: int = 0
-
         # Dedup key: last status_path_id we already responded to. Bumped on
         # EVERY _do_replan exit (success OR failure) so the scan-count gate
         # actually engages -- without this, BLOCKED at 50 Hz burns the budget
@@ -340,15 +337,11 @@ class PlannerNode(RclpyNode):
         self._status_path_id = new_path_id
 
         # Terminal: drop goal once autodrive ack's our latest pubbed path.
-        # Exception: if an initial-plan retry is pending, the GAVE_UP came from
-        # the empty Path we just published on init failure -- the 1Hz retry
-        # timer still needs last_goal_msg to keep trying.
         if (new_path_id == self._pub_path_id
                 and new_state in (S_DONE, S_GAVE_UP)):
             if self._pending_initial_plan:
                 return
             self.last_goal_msg = None
-            self._replan_attempts = 0
             return
 
         if not PLANNER_CONFIG.allow_replan:
@@ -363,12 +356,8 @@ class PlannerNode(RclpyNode):
         fresh_path = new_path_id != self._responded_blocked_path_id
         enough_new_info = (
             not fresh_path
-            and self._replan_attempts < PLANNER_CONFIG.replan_max_attempts
             and self._scans_since_last_replan >= PLANNER_CONFIG.obstacle.scan_count)
-        if fresh_path:
-            self._replan_attempts = 0       # fresh BLOCKED on fresh path -> fresh budget
-            self._do_replan()
-        elif enough_new_info:
+        if fresh_path or enough_new_info:
             self._do_replan()
 
     def cb_robot_detections(self, msg: PoseArray) -> None:
@@ -404,9 +393,8 @@ class PlannerNode(RclpyNode):
                 self._responded_blocked_path_id = self._status_path_id
                 return
 
-            # Counters advance ONLY after TF guard so TF flakes don't burn budget.
+            # Reset scan counter so the next enough_new_info gate waits for fresh data.
             self._scans_since_last_replan = 0
-            self._replan_attempts += 1
             obs = PLANNER_CONFIG.obstacle
 
             # Persistent: log-odds -> dyn_mask. Then tower-radius inflate so
@@ -420,22 +408,14 @@ class PlannerNode(RclpyNode):
                     DETECTOR_CONFIG.robot_tower_radius_m,
                     DETECTOR_CONFIG.robot_body_radius_m)
                 self.get_logger().info(
-                    f"[replan] attempt {self._replan_attempts}/"
-                    f"{PLANNER_CONFIG.replan_max_attempts}: {blocked} cells "
-                    f"committed, {aug} tower(s) inflated, "
-                    f"seed={self.cfg.seed + self._replan_attempts}")
+                    f"[replan] {blocked} cells committed, {aug} tower(s) inflated")
             else:
-                self.get_logger().info(
-                    f"[replan] attempt {self._replan_attempts}/"
-                    f"{PLANNER_CONFIG.replan_max_attempts}: "
-                    f"seed={self.cfg.seed + self._replan_attempts}")
+                self.get_logger().info("[replan] replanning")
 
-            # Re-seed PRM per attempt: log-odds saturates fast, so only PRM
-            # stochasticity gets a genuinely different sample set => different path.
-            # cfg.seed=None means "use entropy" -- just invalidate, let rebuild reseed.
-            base_seed = self.cfg.seed
-            if base_seed is not None:
-                planner.set_seed(int(base_seed) + self._replan_attempts)
+            # Invalidate PRM so each retry samples a fresh set of nodes.
+            # Use time-based entropy so repeated retries aren't identical.
+            if self.cfg.seed is not None:
+                planner.set_seed(int(time.monotonic() * 1000) & 0xFFFFFF)
             planner.invalidate_prm()
 
             # Transient detection disks for this plan only.
@@ -459,43 +439,22 @@ class PlannerNode(RclpyNode):
                         f"on clear-dyn retry")
 
             if path is not None:
-                # State writes BEFORE publish: if publish raises we don't leak
-                # attempts/dedup state into the next status tick.
-                self._replan_attempts = 0
                 self._responded_blocked_path_id = self._status_path_id
                 self._publish_and_finalize_path(path, goal_pt, stamp)
                 return
 
-            # Plan failed.
-            if self._replan_attempts >= PLANNER_CONFIG.replan_max_attempts:
-                self.get_logger().error(
-                    f"[give-up] {self._replan_attempts} failures; halting bot")
-                self._publish_empty_path(stamp)
-                self.last_goal_msg = None
-                self._replan_attempts = 0
-            else:
-                self.get_logger().warn(
-                    f"[replan] attempt {self._replan_attempts} failed; awaiting "
-                    f"{PLANNER_CONFIG.obstacle.scan_count} new scans before retry")
+            # Plan failed -- wait for more scans and retry.
+            self.get_logger().warn(
+                f"[replan] failed; awaiting "
+                f"{PLANNER_CONFIG.obstacle.scan_count} new scans before retry")
             # Bump dedup on every non-success exit: w/o this, fresh_path stays
-            # True and fires _do_replan at 50 Hz, burning the budget in 60 ms.
+            # True and fires _do_replan at 50 Hz.
             self._responded_blocked_path_id = self._status_path_id
         except Exception as ex:
             self.get_logger().error(f"[replan] unexpected exception: {ex}")
             traceback.print_exc()
             # Bump dedup so we don't 50 Hz loop on a repro'd exception.
             self._responded_blocked_path_id = self._status_path_id
-            # K-th exception = give-up (mirrors plan-failure give-up). Earlier
-            # exceptions leave attempts climbing; the next BLOCKED will be
-            # gated by enough_new_info (scan_count window) until either the
-            # transient clears or we hit K.
-            if self._replan_attempts >= PLANNER_CONFIG.replan_max_attempts:
-                self.get_logger().error(
-                    f"[give-up] {self._replan_attempts} failures "
-                    f"(last: exception); halting bot")
-                self._publish_empty_path(stamp)
-                self.last_goal_msg = None
-                self._replan_attempts = 0
 
     def _robot_dets_map(self) -> list[tuple[float, float]]:
         """Latest detection centers in map frame (TF-convert iff frame != map)."""

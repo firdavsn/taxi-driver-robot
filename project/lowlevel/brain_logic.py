@@ -229,8 +229,11 @@ def msg_to_ride(r, age_s: float = 0.0) -> Ride:
     # Clamp to 0 -- a ride that already expired has 0 time left, not negative.
     time_left_s = max(0.0,
                       float(tl.sec) + float(tl.nanosec) * 1e-9 - age_s)
+    # Round to 3 decimal places (1 mm) so the same physical ride published
+    # by game_state and taxi_state with minor float noise gets the same key.
+    key = (round(sx, 3), round(sy, 3), round(ex, 3), round(ey, 3))
     return Ride(
-        key=(sx, sy, ex, ey),
+        key=key,
         start_point=(sx, sy), end_point=(ex, ey),
         price=float(getattr(r, 'price', 0.0)),
         time_left_s=time_left_s)
@@ -481,6 +484,30 @@ def _solve_maxscore(
     OUTPUT:
       (best_score, best_seq) where best_seq is the full plan sequence
       including the synthetic ('start', -1, robot_snap) entry at index 0.
+
+    FALLBACKS (applied after the DFS, in priority order):
+      The DFS can produce a plan with only the synthetic 'start' entry when
+      every ride's deadline has expired and all branches are pruned by the
+      time-left filter. In that case the robot would have no actionable step,
+      so we force a greedy next move ignoring all deadlines:
+
+      1. Carried passengers first: if anyone is in the cab, head to the
+         dropoff of the highest-priced carried ride. The robot already has
+         the passenger; abandoning them scores nothing and wastes the pickup
+         bonus already earned. We pick by price (not distance) because the
+         game rewards completing rides regardless of lateness.
+
+      2. Pending pickup fallback: if the cab is empty and there are pending
+         rides, head to the pickup of the highest-priced pending ride (then
+         its dropoff). Even a late ride may still score if the game server
+         hasn't expired it yet -- doing something is always better than
+         sitting still.
+
+      These fallbacks guarantee best_seq always has at least one actionable
+      step as long as n > 0 (i.e. there is at least one ride known to the
+      solver). The only way best_seq remains just [('start',...)] after this
+      block is if n == 0, which cannot happen because _replan only calls this
+      function when carried + pending is non-empty.
     """
     n        = len(pickups)
     gamma    = cfg.gamma_per_s          # e.g. 0.98 per second
@@ -517,12 +544,10 @@ def _solve_maxscore(
             and elapsed + tt(loc, pickups[i]) + tt(pickups[i], dropoffs[i])
                 <= time_left[i]
         ]
-        # cab_dropoff_viable: rides in the cab whose dropoff we can still reach
-        # in time. (We already have the pickup reward; just need the dropoff.)
-        cab_dropoff_viable = [
-            i for i in in_cab
-            if elapsed + tt(loc, dropoffs[i]) <= time_left[i]
-        ]
+        # cab_dropoff_viable: all rides currently in the cab. We always attempt
+        # to deliver carried passengers -- dropping them off late still earns
+        # partial credit and is always better than never dropping them off.
+        cab_dropoff_viable = list(in_cab)
 
         # --- upper-bound pruning ---
         # Optimistic estimate: assume all viable pending rides yield both
@@ -576,9 +601,15 @@ def _solve_maxscore(
 
         # --- branch 2: dropoff ---
         # Drive to the dropoff of any in-cab ride. Earn the remaining reward.
+        # Cap ne for reward calculation only: gamma**ne underflows to 0.0 for
+        # large ne (unreachable nodes use 1e6 as cost), which makes rwd=0.0 and
+        # causes the carried-passenger dropoff to be silently dropped from the
+        # plan when the PRM graph is sparse. The cap keeps rwd strictly positive
+        # so the dropoff sequence always beats the start-only baseline.
+        _gamma_cap = 1000.0
         for i in cab_dropoff_viable:
             ne  = elapsed + tt(loc, dropoffs[i])
-            rwd = race_factor(i) * 1.0 * prices[i] * (gamma ** ne)
+            rwd = race_factor(i) * 1.0 * prices[i] * (gamma ** min(ne, _gamma_cap))
             seq.append(('dropoff', i, dropoffs[i]))
             dfs(dropoffs[i], in_cab - {i}, completed | {i}, abandoned,
                 ne, score + rwd, seq)
@@ -598,6 +629,26 @@ def _solve_maxscore(
     # in_cab_init = already-carried passengers; completed/abandoned start empty.
     dfs(robot_start, in_cab_init, frozenset(), frozenset(),
         0.0, 0.0, [('start', -1, robot_start)])
+
+    # Guarantee: the plan is never empty. If the DFS produced only the start
+    # entry (all rides expired or unreachable), force a greedy next step
+    # ignoring deadlines -- doing something is always better than nothing.
+    # Priority: if anyone is in the cab, drop them off first (we already have
+    # the passenger; completing the ride is highest EV). Only fall back to a
+    # pending pickup when the cab is empty.
+    if best_seq is not None and len(best_seq) == 1 and n > 0:
+        if in_cab_init:
+            best_i = max(in_cab_init, key=lambda i: prices[i])
+            best_seq = best_seq + [('dropoff', best_i, dropoffs[best_i])]
+        else:
+            not_carried = [i for i in range(n) if i not in in_cab_init]
+            if not_carried:
+                best_i = max(not_carried, key=lambda i: prices[i])
+                best_seq = best_seq + [
+                    ('pickup',  best_i, pickups[best_i]),
+                    ('dropoff', best_i, dropoffs[best_i]),
+                ]
+
     return best_score, best_seq
 
 
@@ -681,7 +732,7 @@ class BrainLogic:
         # The /picked_up scan gate checks ev.last_pickup_t_s > goal_sent_s to
         # ensure we only advance on scans received AFTER the goal was dispatched,
         # not on stale scans from the previous leg. PUBLIC: brain.py reads this.
-        self.goal_sent_s:   float = 0.0
+        self.goal_sent_s:   float = float('inf')
 
         # _ready_published: True after we've published once on /ready.
         # /ready is a one-shot latched signal telling the game server "this
@@ -807,13 +858,19 @@ class BrainLogic:
             self.plan_seq = None
             self.plan_key = None
             self.last_goal_pt = None
+            if logger:
+                logger.info('plan: cleared (new initialpose)')
 
         # Step 3 -- prerequisites gate.
         # Don't send any goals until the robot has a known position (initialpose)
         # and a map (PRM graph). Without these, any goal would be invalid.
         if not w.initialpose_received:
+            if logger:
+                logger.info('waiting for initialpose')
             return Action.noop()
         if not w.prm_adj:
+            if logger:
+                logger.info('waiting for PRM')
             return Action.noop(log='no PRM yet; cannot plan')
 
         # Step 4 -- /ready one-shot.
@@ -825,29 +882,33 @@ class BrainLogic:
             self._ready_published = True
             return Action.publish_ready(log='ready=True')
 
-        # Step 5 -- /picked_up advance.
-        # When the ArUco detector sees a passenger marker, it publishes on
-        # /picked_up. cb_pickup in brain.py stores the timestamp in Events.
-        # Here we consume that event to pop the completed step off the plan.
-        #
-        # Three conditions must ALL be true to advance:
-        #   a) FSM is DRIVING -- we're actively navigating to a goal.
-        #   b) ev.last_pickup_t_s is not None -- a scan arrived this tick.
-        #   c) ev.last_pickup_t_s > goal_sent_s -- scan arrived AFTER the
-        #      current leg's goal was dispatched (not a stale queued scan).
-        if (self.fsm == 'DRIVING'
-                and ev.last_pickup_t_s is not None
-                and ev.last_pickup_t_s > self.goal_sent_s):
-            if self.plan_seq:
-                completed = self.plan_seq.popleft()
-                if logger:
-                    logger.info(f'/picked_up advance: completed {completed[0]} {completed[1]}; '
-                                f'{len(self.plan_seq)} steps remaining')
-            # Clear last_goal_pt so the dedup check in step 9 doesn't
-            # suppress the next leg's goal.
-            self.last_goal_pt = None
-            # Drop to IDLE so the "send goal" block below fires this tick.
-            self._set_fsm('IDLE', w.now_s)
+        # Step 5 -- DRIVING branch.
+        # While DRIVING, the only thing we do is check for a /picked_up scan.
+        # If one arrives after the current goal was dispatched, pop the completed
+        # step and drop to IDLE. Either way, return immediately -- the IDLE
+        # branch below only runs on ticks where we are already IDLE, ensuring
+        # that _plan_inputs sees fresh game/taxi state (not the same-tick state
+        # before the game server has published the updated taxi_state).
+        if self.fsm == 'DRIVING':
+            if (ev.last_pickup_t_s is not None
+                    and ev.last_pickup_t_s > self.goal_sent_s):
+                if self.plan_seq:
+                    completed = self.plan_seq.popleft()
+                    if logger:
+                        logger.info(
+                            f'/picked_up advance: completed {completed[0]} {completed[1]}; '
+                            f'{len(self.plan_seq)} steps remaining')
+                # Advance goal_sent_s to now so repeated scans of the same
+                # marker (robot sitting in front of it) don't pop more steps.
+                self.goal_sent_s = w.now_s
+                self.last_goal_pt = None
+                self._set_fsm('IDLE', w.now_s)
+            else:
+                target = (f'{self.plan_seq[0][0]} @ '
+                          f'({self.plan_seq[0][2][0]:.2f},{self.plan_seq[0][2][1]:.2f})'
+                          if self.plan_seq else 'none')
+                return Action.noop(log=f'DRIVING -> {target}')
+            return Action.noop()
 
         # Step 6 -- plan inputs.
         # Snap the robot and all ride endpoints to PRM nodes and compute a
@@ -868,13 +929,14 @@ class BrainLogic:
             # Step 7 -- replan.
             # Inputs changed (new ride appeared, ride expired, PRM rebuilt,
             # or periodic replan period elapsed). Run the full solver.
-            # IMPORTANT: _replan() sets plan_cursor = 1 unconditionally.
-            self._replan(robot_snap, pending, carried, key, w.prm_adj)
+            self._replan(robot_snap, pending, carried, key, w.prm_adj, logger)
         new_score = self.plan_score
 
         # Guard: solver returned no sequence (shouldn't happen if inputs is
         # not None, but defend against edge cases like all rides unreachable).
         if not self.plan_seq:
+            if logger:
+                logger.warn('plan_seq empty after replan -- no viable steps')
             return Action.noop()
 
         # Step 8 -- skip 'abandon' entries.
@@ -882,8 +944,13 @@ class BrainLogic:
         # (give up the ride to free cab capacity). There's no physical
         # navigation needed -- just pop past them silently.
         while self.plan_seq and self.plan_seq[0][0] == 'abandon':
-            self.plan_seq.popleft()
+            abandoned = self.plan_seq.popleft()
+            if logger:
+                logger.info(f'plan: skipped abandon idx={abandoned[1]}; '
+                            f'{len(self.plan_seq)} steps remaining')
         if not self.plan_seq:
+            if logger:
+                logger.warn('plan_seq empty after skipping abandons')
             return Action.noop()
 
         kind, idx, node = self.plan_seq[0]
@@ -1022,7 +1089,7 @@ class BrainLogic:
         )
         return robot_snap, pending, carried, key
 
-    def _replan(self, robot_snap, pending, carried, key, adj) -> None:
+    def _replan(self, robot_snap, pending, carried, key, adj, logger=None) -> None:
         """Run the route solver and cache its output.
 
         Called whenever plan_key != the current key (inputs changed).
@@ -1081,6 +1148,10 @@ class BrainLogic:
         self.plan_key    = key
         self.plan_labels = labels
         self.plan_keys   = ride_keys
+        if logger:
+            steps = ', '.join(f'{k} {labels.get(i, i)}' for k, i, _ in self.plan_seq)
+            logger.info(f'plan: replanned score={best_score:.2f} '
+                        f'steps=[{steps}]')
 
     # -----------------------------------------------------------------------
     # Telemetry helpers (data for /brain/status → dashboard)
@@ -1201,8 +1272,8 @@ def build_wire_payload(logic_tel: dict, brain_state: dict, now_ns: int) -> dict:
       prm_edge_count       int   -- current PRM edge count (undirected)
     """
     # goal_sent_age_s: how long ago we sent the current goal. None if we
-    # haven't sent any goal yet (goal_sent_s == 0.0 initial value).
-    goal_sent_age_s = (None if brain_state['goal_sent_s'] == 0.0
+    # haven't sent any goal yet (goal_sent_s starts at inf).
+    goal_sent_age_s = (None if not math.isfinite(brain_state['goal_sent_s'])
                        else max(0.0, now_ns * 1e-9 - brain_state['goal_sent_s']))
     payload = dict(logic_tel)  # starts with leg_state, current_target, plan, graph
     payload['t_ns']                 = now_ns

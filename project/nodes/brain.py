@@ -340,7 +340,12 @@ class BrainNode(Node):
             # Missing robot_pose or game_state -- can't plan yet.
             return
         events = self._drain_events()
-        action = self.logic.step(snapshot, events, self.get_logger())
+        try:
+            action = self.logic.step(snapshot, events, self.get_logger())
+        except Exception as exc:
+            self.get_logger().error(f'step() raised {type(exc).__name__}: {exc}',
+                                    throttle_duration_sec=2.0)
+            return
         self._apply_action(action)
 
     def _build_snapshot(self) -> 'WorldSnapshot | None':
