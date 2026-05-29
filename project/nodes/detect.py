@@ -4,7 +4,7 @@ detect.py
 Scan -> other-bot lidar-tower centers w/ rolling-window debounce.
 
 Node:        /detect
-Subscribe:   /scan, /pose_estimate, /map (TRANSIENT_LOCAL)
+Subscribe:   /scan, /pose_estimate, /odom, /map (TRANSIENT_LOCAL)
 Publish:     /robot_detections          PoseArray
              /robot_detections_markers  MarkerArray
 """
@@ -21,7 +21,7 @@ from rclpy.callback_groups      import MutuallyExclusiveCallbackGroup
 from rclpy.qos                  import QoSProfile, DurabilityPolicy
 
 from geometry_msgs.msg          import Pose, PoseArray, PoseStamped
-from nav_msgs.msg               import OccupancyGrid
+from nav_msgs.msg               import OccupancyGrid, Odometry
 from sensor_msgs.msg            import LaserScan
 from visualization_msgs.msg     import MarkerArray
 
@@ -41,6 +41,7 @@ class DetectorNode(RclpyNode):
         self.cfg = DETECTOR_CONFIG
         self.pose: PlanarTransform | None = None
         self.world: OccupancyGridWorld | None = None
+        self._turn_until_ns: int = 0          # skip scans until this clock time
 
         # Tracker owns kasa fit + per-scan NMS + association + emission.
         self.tracker = DetectionTracker(
@@ -59,6 +60,7 @@ class DetectorNode(RclpyNode):
             MarkerArray, 'robot_detections_markers', 1)
         self.create_subscription(
             PoseStamped, 'pose_estimate', self.cb_pose, 10)
+        self.create_subscription(Odometry, 'odom', self.cb_odom, 10)
         self.create_subscription(
             LaserScan, 'scan', self.cb_scan, 1, callback_group=slowgroup)
         self.create_subscription(
@@ -80,6 +82,12 @@ class DetectorNode(RclpyNode):
     def cb_pose(self, msg: PoseStamped) -> None:
         self.pose = PlanarTransform.fromPose(msg.pose)
 
+    def cb_odom(self, msg: Odometry) -> None:
+        """Latch a skip-deadline while rotating (pose lags => FP dets)."""
+        if abs(msg.twist.twist.angular.z) >= self.cfg.turn_skip_wz_thresh:
+            now_ns = self.get_clock().now().nanoseconds
+            self._turn_until_ns = now_ns + int(self.cfg.turn_skip_cooldown_s * 1e9)
+
     def cb_map(self, msg: OccupancyGrid) -> None:
         """Build static-map EDT (used by _filter_near_walls)."""
         info = msg.info
@@ -99,6 +107,9 @@ class DetectorNode(RclpyNode):
     def cb_scan(self, msg: LaserScan) -> None:
         """/scan: project -> rasterize -> tracker.process -> wall filter -> pub."""
         if self.pose is None:
+            return
+        # Skip while turning (+cooldown): pose lags heading => phantom bot dets.
+        if self.get_clock().now().nanoseconds < self._turn_until_ns:
             return
         t0 = time.perf_counter()
 
