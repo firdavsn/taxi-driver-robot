@@ -329,7 +329,6 @@ class PlannerNode(RclpyNode):
         body_r = DETECTOR_CONFIG.robot_body_radius_m
         planner.set_seed(self.cfg.seed)
         planner.invalidate_prm()
-        self._standoff_map.clear()
         with world.transient_detections(centers, body_r):
             path = self._try_plan(msg, planner=planner)
         if path is None or len(path) < 2:
@@ -407,23 +406,45 @@ class PlannerNode(RclpyNode):
         self._robot_dets_t = time.monotonic()
 
     def cb_game_state(self, msg: GameState) -> None:
-        """Pin ride pickup/dropoff standoff nodes into the PRM on first sight."""
+        """Pin ride pickup/dropoff standoff nodes into the PRM.
+
+        _standoff_map is only cleared on cb_map (new Planner), NOT on
+        invalidate_prm(). invalidate_prm() schedules a topology rebuild on
+        the next plan() call; insert_node bypasses that rebuild and appends
+        to the stale graph, causing unbounded growth if called every replan
+        cycle. Instead, we keep the standoff map across replans and only
+        re-insert when a node was genuinely lost (graph rebuilt from scratch).
+        """
         if self.world is None or self.planner is None:
             return
+        # Snapshot the live PRM node set once per callback to check membership.
+        # prm_nodes() returns None before the first plan; treat as empty.
+        live_nodes = self.planner.prm_nodes()
+        live_set: set[tuple[float, float]] = (
+            {(n.x, n.y) for n in live_nodes} if live_nodes else set())
+
         new_entries = False
         for ride in msg.rides:
             for pt in ((ride.start_point.x, ride.start_point.y),
                        (ride.end_point.x,   ride.end_point.y)):
-                if pt in self._standoff_map:
-                    continue
-                sp = _standoff_point(pt, self.world,
-                                     self.cfg.ride_standoff_m)
-                if sp is None:
-                    self.get_logger().warn(
-                        f"[ride_pin] no free cell near "
-                        f"({pt[0]:.2f}, {pt[1]:.2f}); skipping")
-                    continue
-                self._standoff_map[pt] = sp
+                sp = self._standoff_map.get(pt)
+                if sp is not None:
+                    # Already computed. Only re-insert if the PRM was rebuilt
+                    # from scratch and the node is no longer present.
+                    if sp in live_set:
+                        continue
+                else:
+                    # New ride point: compute standoff or plain nearest_free.
+                    if self.cfg.use_ride_standoff:
+                        sp = _standoff_point(pt, self.world, self.cfg.ride_standoff_m)
+                    else:
+                        sp = self.world.nearest_free(pt[0], pt[1], max_radius_m=1.0)
+                    if sp is None:
+                        self.get_logger().warn(
+                            f"[ride_pin] no free cell near "
+                            f"({pt[0]:.2f}, {pt[1]:.2f}); skipping")
+                        continue
+                    self._standoff_map[pt] = sp
                 inserted = self.planner.insert_node(sp[0], sp[1])
                 self.get_logger().info(
                     f"[ride_pin] {'inserted' if inserted else 'skipped'} "
@@ -493,7 +514,6 @@ class PlannerNode(RclpyNode):
             if self.cfg.seed is not None:
                 planner.set_seed(int(time.monotonic() * 1000) & 0xFFFFFF)
             planner.invalidate_prm()
-            self._standoff_map.clear()
 
             # Transient detection disks for this plan only.
             centers = list(self._robot_dets_map())      # defensive copy

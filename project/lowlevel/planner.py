@@ -103,7 +103,11 @@ class PlannerConfig:
     # When inserting a ride pickup/dropoff as a PRM node, project this far
     # outward from the wall (along raw→nearest_free normal) so the camera
     # covers a wider swath of the wall face on arrival.
-    ride_standoff_m: float = 0.25
+    # Set use_ride_standoff=False to fall back to plain nearest_free snapping
+    # (the pre-standoff behavior), useful when the standoff point lands in a
+    # dynamically occupied region and the planner keeps aborting.
+    use_ride_standoff: bool  = False
+    ride_standoff_m:   float = 0.25
 
     # ---- Cache load -----
     prm_cache_path: str | None = None    # .npz from build_prm_cache; None=fresh

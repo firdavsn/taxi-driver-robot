@@ -165,6 +165,7 @@ class WorldSnapshot:
     game_rides:           list[Ride]
     cab_rides:            list[Ride]
     initialpose_received: bool
+    #other_robots:         list[tuple[float, float]]  # (x, y) positions of detected other bots
 
 
 @dataclass
@@ -934,6 +935,12 @@ class BrainLogic:
         # same broken marker repeatedly across many replan cycles.
         self._blacklisted_rides: set = set()
 
+        # _robot_proximity_m: exclusion radius for rides near other robots.
+        # Rides (pickup or dropoff) within this distance of a detected other
+        # robot are filtered out of planning. This is a soft filter that
+        # changes per-tick as robot positions update (unlike blacklisting).
+        self._robot_proximity_m: float = cfg.robot_exclusion_radius_m
+
     def _set_fsm(self, new_state: str, now_s: float) -> None:
         """Transition the FSM to new_state. No-op if already in that state.
 
@@ -1516,6 +1523,33 @@ class BrainLogic:
                 f'(key={ride_key}): blacklisted')
         self.plan_seq = deque(s for s in self.plan_seq if s[1] != idx)
         self.plan_key = None   # force replan next tick without this ride
+
+    def _is_ride_near_robots(self, pickup_pt: tuple[float, float],
+                             dropoff_pt: tuple[float, float],
+                             other_robots: list[tuple[float, float]]) -> bool:
+        """Check if ride endpoints are within exclusion radius of other robots.
+
+        Returns True if either pickup or dropoff is closer than
+        _robot_proximity_m to any detected other robot. Rides near other
+        robots are excluded from planning to avoid congestion.
+        """
+        if not other_robots:
+            return False
+
+        for robot_x, robot_y in other_robots:
+            # Check distance to pickup point
+            pu_dist = ((pickup_pt[0] - robot_x) ** 2 +
+                       (pickup_pt[1] - robot_y) ** 2) ** 0.5
+            if pu_dist < self._robot_proximity_m:
+                return True
+
+            # Check distance to dropoff point
+            do_dist = ((dropoff_pt[0] - robot_x) ** 2 +
+                       (dropoff_pt[1] - robot_y) ** 2) ** 0.5
+            if do_dist < self._robot_proximity_m:
+                return True
+
+        return False
 
     # -----------------------------------------------------------------------
     # Telemetry helpers (data for /brain/status → dashboard)
