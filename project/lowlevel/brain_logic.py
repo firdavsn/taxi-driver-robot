@@ -9,6 +9,87 @@ returned Action.
 
 Imports are stdlib only (plus project.config, itself ROS-free). No rclpy,
 no *_msgs. Enforced by misc/brain_smoke test 12.
+
+---------------------------------------------------------------------------
+ARCHITECTURE OVERVIEW
+---------------------------------------------------------------------------
+
+    ROS callbacks (brain.py)          BrainLogic (this file)
+    ─────────────────────────         ──────────────────────
+    cb_game   → cache game_state      step(WorldSnapshot, Events) → Action
+    cb_taxi   → cache taxi_state
+    cb_pose   → cache robot_pose      Internally:
+    cb_prm    → rebuild prm_adj         FSM: INIT → IDLE → DRIVING
+    cb_pickup → set pending event              ↑_____________|
+    cb_initialpose → set pending event           (via /picked_up scan)
+                                        Solver: _solve_maxscore (DFS B&B)
+    tick() every 0.5s:                  Cache: plan_seq, plan_key, cursor
+      build WorldSnapshot
+      drain Events (one-shot)
+      call logic.step()
+      execute returned Action
+
+---------------------------------------------------------------------------
+LEG FSM
+---------------------------------------------------------------------------
+
+    INIT  -- startup state before /initialpose is received.
+             No goals are sent. Brain is fully passive.
+
+    IDLE  -- ready to send the next leg. step() will call _plan_inputs,
+             possibly replan, and then emit Action.send_goal for the
+             current plan_cursor entry. Transitions to DRIVING immediately
+             when a goal is sent.
+
+    DRIVING -- a goal has been sent to the planner. The only exit is a
+               /picked_up ArUco scan that arrives AFTER goal_sent_s.
+               When that scan arrives, cursor advances by 1 and FSM
+               drops back to IDLE so the next leg fires on the same tick.
+
+               NOTE: there is NO timeout and NO coupling to autodrive_status.
+               If the planner never reaches the goal, the robot stays in
+               DRIVING forever (until an /initialpose resets it).
+
+---------------------------------------------------------------------------
+PLAN SEQUENCE FORMAT
+---------------------------------------------------------------------------
+
+    plan_seq is a list of (kind, ride_idx, prm_node) tuples:
+
+        [('start',   -1,  robot_snap_node),   ← always index 0; skipped
+         ('pickup',   0,  pu_node_for_ride_0),
+         ('dropoff',  0,  do_node_for_ride_0),
+         ('pickup',   1,  pu_node_for_ride_1),
+         ('dropoff',  1,  do_node_for_ride_1),
+         ('abandon',  2,  current_loc),        ← optional; silently skipped
+         ...]
+
+    plan_cursor starts at 1 (skipping 'start'). It advances by 1 each
+    time a /picked_up scan is received while DRIVING. The cursor is reset
+    to 1 on every replan.
+
+    IMPORTANT: the cursor advance and a potential replan can happen in the
+    SAME tick (see step() comments). If a replan fires after the advance,
+    it resets plan_cursor = 1, effectively undoing the advance. Whether
+    the new plan's cursor=1 is a pickup or a dropoff depends on what the
+    game server has reported by that tick.
+
+---------------------------------------------------------------------------
+RIDE INDEXING
+---------------------------------------------------------------------------
+
+    all_rides = carried + pending   (in _replan)
+
+    Indices [0 .. len(carried)-1] refer to passengers already in the cab.
+    Indices [len(carried) .. ] refer to passengers still to be picked up.
+
+    in_cab_init = frozenset(range(len(carried))) tells the solver which
+    rides to treat as already loaded at the start of planning.
+
+    true_pickups[i]  / true_dropoffs[i] are the RAW map coordinates for
+    ride index i (not snapped to PRM). Used only for goal orientation --
+    the robot faces the true passenger location so the camera can see the
+    ArUco marker.
 """
 from __future__ import annotations
 
@@ -23,12 +104,24 @@ if TYPE_CHECKING:
     from project.lowlevel.world import OccupancyGridWorld
 
 
+# Type aliases for readability throughout this file.
+# Node is always a (x, y) map-frame coordinate snapped to the PRM graph.
+# RideKey is the unique identity of a ride: (start_x, start_y, end_x, end_y).
+# Two rides with the same endpoints share a key and are treated as the same ride.
 Node    = tuple[float, float]
 RideKey = tuple[float, float, float, float]
 
 
 @dataclass(frozen=True)
 class Ride:
+    # Frozen so it can be hashed and used in sets/dicts as a value.
+    # key: (sx, sy, ex, ey) -- unique identity, stable across message republishes.
+    # start_point: raw pickup location in map frame (not snapped).
+    # end_point:   raw dropoff location in map frame (not snapped).
+    # price:       game score awarded on completion (pickup_bonus_frac * price
+    #              at pickup, remainder at dropoff).
+    # time_left_s: seconds until the ride expires; solver uses this to prune
+    #              branches that can't complete the ride in time.
     key:         RideKey
     start_point: tuple[float, float]
     end_point:   tuple[float, float]
@@ -40,9 +133,21 @@ class Ride:
 class WorldSnapshot:
     """Immutable per-tick view of the world handed to BrainLogic.step().
 
-    now_s: float seconds from BrainNode's get_clock(). NOT a message stamp.
-    pose:  (x, y); yaw not extracted in slice 1 (unused; slice 5 adds it).
-    world: always None in slice 1 (slice 5 wires /map).
+    Built by brain.py's _build_snapshot() from cached ROS messages. The
+    brain_logic layer never touches ROS types directly -- everything comes
+    in through this struct.
+
+    now_s: wall-clock seconds (get_clock().now()). Used to compute goal
+           age and periodic-replan period_bin. NOT a message stamp.
+    pose:  (x, y) robot position in map frame. Snapped to PRM in step().
+    world: occupancy grid; always None currently (wired in a future slice).
+    prm_nodes: flat list of all PRM node positions.
+    prm_adj:   adjacency dict {node: [(neighbour, euclidean_dist), ...]}.
+               Empty until the planner publishes /prm_samples_markers.
+    game_rides: rides still waiting for pickup (from /game_state).
+    cab_rides:  rides currently in the cab (from /taxi_state).
+    initialpose_received: True after the user has set the robot's pose in
+               RViz. Brain stays in INIT until this is True.
     """
     now_s:                float
     pose:                 tuple[float, float]
@@ -56,7 +161,23 @@ class WorldSnapshot:
 
 @dataclass
 class Events:
-    """Edge-triggered inputs drained once per tick by the ROS shell."""
+    """Edge-triggered inputs that fire at most once per tick.
+
+    brain.py accumulates these in pending fields between ticks, then
+    _drain_events() atomically moves them into an Events struct and clears
+    the pending fields. This means each event is consumed by exactly one
+    call to logic.step() -- if the step ignores it (e.g. because FSM is
+    in the wrong state), the event is LOST and will NOT re-fire next tick.
+
+    new_initialpose: True on the tick immediately after /initialpose arrives.
+                     Resets the FSM and plan cache.
+    last_pickup_t_s: Timestamp (seconds) of the most recent /picked_up scan,
+                     or None if no scan arrived since the last tick. The
+                     scan advances the plan cursor only if this timestamp
+                     is strictly greater than goal_sent_s (i.e. the scan
+                     arrived AFTER the current leg's goal was dispatched).
+    last_pickup_id:  ArUco marker ID from the scan (informational only).
+    """
     new_initialpose: bool          = False
     last_pickup_t_s: float | None  = None
     last_pickup_id:  int | None    = None
@@ -64,11 +185,19 @@ class Events:
 
 @dataclass
 class Action:
-    """What the shell should do this tick. kind in {noop, send_goal, publish_ready}."""
+    """What brain.py should do this tick. Returned by BrainLogic.step().
+
+    kind = 'noop':         do nothing (log the reason if log is set).
+    kind = 'send_goal':    publish goal_x/y/theta to planner_goal_pose.
+    kind = 'publish_ready': publish True on /ready (latched, one-shot).
+
+    The shell (brain.py) is responsible for the actual ROS publishing;
+    this class stays ROS-free so tests can run without a live node.
+    """
     kind:       str   = 'noop'
     goal_x:     float = 0.0
     goal_y:     float = 0.0
-    goal_theta: float = 0.0
+    goal_theta: float = 0.0   # radians, map frame
     log:        str   = ''
 
     @classmethod
@@ -84,13 +213,22 @@ class Action:
         return cls(kind='publish_ready', log=log)
 
 
-# --- msg lift (ROS-free, duck-typed) ----------------------------------------
+# ---------------------------------------------------------------------------
+# msg lift (ROS-free, duck-typed)
+# ---------------------------------------------------------------------------
 
 def msg_to_ride(r, age_s: float = 0.0) -> Ride:
-    """Duck-typed msg -> Ride. age_s subtracts rx staleness from time_left_s."""
+    """Convert a game_msgs/Ride ROS message into a plain Ride dataclass.
+
+    Duck-typed so this works in tests without importing ROS message types.
+    age_s is how many seconds old the message is (now - receive_time); it
+    is subtracted from ride_time_left so the solver always works with a
+    live estimate rather than the stale stamp in the message header.
+    """
     sx, sy = r.start_point.x, r.start_point.y
     ex, ey = r.end_point.x,   r.end_point.y
     tl     = r.ride_time_left
+    # Clamp to 0 -- a ride that already expired has 0 time left, not negative.
     time_left_s = max(0.0,
                       float(tl.sec) + float(tl.nanosec) * 1e-9 - age_s)
     return Ride(
@@ -100,26 +238,48 @@ def msg_to_ride(r, age_s: float = 0.0) -> Ride:
         time_left_s=time_left_s)
 
 
-# --- snapping ---------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Snapping: map coordinates → nearest PRM node
+# ---------------------------------------------------------------------------
 
 def _snap_to_prm(pt: tuple[float, float],
                  prm_nodes: list[Node]) -> Node | None:
-    """Nearest PRM node to pt, or None if the graph is empty."""
+    """Return the nearest PRM node to pt using squared-distance comparison.
+
+    Returns None if the graph is empty (PRM not yet received). The caller
+    must handle None -- a None snap means the robot or a ride endpoint is
+    not yet associated with any graph node and the plan cannot proceed.
+
+    This is a brute-force O(N) scan. For the typical PRM sizes (~200 nodes)
+    this is negligible; no k-d tree needed.
+    """
     if not prm_nodes:
         return None
     x, y = pt
     return min(prm_nodes, key=lambda n: (n[0] - x) ** 2 + (n[1] - y) ** 2)
 
 
-# --- A* over the PRM graph --------------------------------------------------
+# ---------------------------------------------------------------------------
+# A* shortest-path over the PRM graph
+# ---------------------------------------------------------------------------
 
 def _astar(src: Node, dst: Node,
            adj: dict[Node, list[tuple[Node, float]]],
            unreachable_cost: float) -> float:
-    """Shortest-path cost src->dst over adj. Euclidean heuristic.
+    """Return the shortest path cost from src to dst over the PRM graph.
 
-    Returns unreachable_cost when no path exists or an endpoint is not in
-    the graph.
+    Uses a standard A* with a Euclidean distance heuristic (admissible
+    because PRM edge weights ARE Euclidean distances).
+
+    Returns unreachable_cost (a large sentinel, default 1e6) when:
+      - src == dst (trivially 0.0 instead)
+      - either endpoint is not in the graph
+      - no path exists (disconnected graph regions / obstacles)
+
+    The heap stores (f_score, counter, node). The counter is a monotone
+    tie-breaker so Python never tries to compare two Node tuples when
+    f_scores are equal (nodes are plain tuples and compare fine, but
+    this avoids subtle ordering bugs if node coordinates happen to be equal).
     """
     if src == dst:
         return 0.0
@@ -127,9 +287,9 @@ def _astar(src: Node, dst: Node,
         return unreachable_cost
 
     def h(n: Node) -> float:
+        # Euclidean distance to goal -- admissible and consistent.
         return math.hypot(n[0] - dst[0], n[1] - dst[1])
 
-    # (f_score, counter, node); counter breaks ties so heap never compares nodes.
     counter = 0
     open_heap = [(h(src), counter, src)]
     g_score: dict[Node, float] = {src: 0.0}
@@ -150,7 +310,21 @@ def _astar(src: Node, dst: Node,
 def _compute_dist_matrix(key_nodes: list[Node],
                          adj: dict[Node, list[tuple[Node, float]]],
                          unreachable_cost: float) -> dict[Node, dict[Node, float]]:
-    """All-pairs shortest paths over key_nodes only. Fills dist[n][n]=0.0."""
+    """Build an all-pairs shortest-path matrix for a subset of PRM nodes.
+
+    Only computes distances between key_nodes (robot position + all pickup
+    and dropoff nodes), NOT the full PRM graph. This keeps the solver's
+    distance lookups O(1) without running A* for every (i, j) pair the
+    DFS explores.
+
+    Duplicate nodes in key_nodes are de-duped (dict.fromkeys preserves
+    order). Self-distances are pre-filled as 0.0. The matrix is symmetric
+    (dist[a][b] == dist[b][a]) because the PRM graph is undirected.
+
+    For N key nodes, this runs N*(N-1)/2 A* searches. With ~10 key nodes
+    (robot + 4 rides * 2 endpoints) that's 45 A* runs -- fast enough to
+    run synchronously inside tick().
+    """
     unique = list(dict.fromkeys(key_nodes))     # de-dupe, keep order
     dist: dict[Node, dict[Node, float]] = {n: {n: 0.0} for n in unique}
     for i in range(len(unique)):
@@ -162,17 +336,23 @@ def _compute_dist_matrix(key_nodes: list[Node],
     return dist
 
 
-# --- DFS route solver -------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Legacy DFS solver (distance-minimizing) -- superseded by _solve_maxscore
+# ---------------------------------------------------------------------------
 
 def _solve_sequence(dist_matrix, pickups: list[Node], dropoffs: list[Node],
                     robot_start: Node, capacity: int,
                     initial_visited_pickups: frozenset[int] = frozenset(),
                     initial_load: int = 0):
-    """Branch-and-bound DFS over (load, picked, dropped, location).
+    """Branch-and-bound DFS that minimizes total travel distance.
 
-    initial_visited_pickups + initial_load let passengers already in the cab
-    (carried over from a previous leg) skip re-pickup and count against
-    capacity from the start.
+    SUPERSEDED by _solve_maxscore (which maximizes discounted game score).
+    Kept for reference / testing. Not called by BrainLogic.step() anymore.
+
+    initial_visited_pickups: indices of passengers already in the cab at
+        the start of planning. They are treated as already picked up so
+        the solver goes straight to their dropoffs.
+    initial_load: number of passengers currently in cab (= len(initial_visited_pickups)).
     """
     n_passengers = len(pickups)
     best_dist = float('inf')
@@ -181,13 +361,18 @@ def _solve_sequence(dist_matrix, pickups: list[Node], dropoffs: list[Node],
 
     def dfs(node, load, picked, dropped, cost, seq):
         nonlocal best_dist, best_seq
+        # Branch-and-bound pruning: if we've already exceeded the best
+        # known cost, abandon this branch immediately.
         if cost >= best_dist:
             return
+        # Terminal: all passengers delivered.
         if len(dropped) == n_passengers:
             if cost < best_dist:
                 best_dist = cost
                 best_seq = list(seq)
             return
+        # Memo: if we've been to this (location, picked-set, dropped-set)
+        # state with lower or equal cost, skip -- we can't improve.
         state = (node, frozenset(picked), frozenset(dropped))
         if state in memo and memo[state] <= cost:
             return
@@ -206,7 +391,7 @@ def _solve_sequence(dist_matrix, pickups: list[Node], dropoffs: list[Node],
                 seq.pop()
                 picked.remove(i)
 
-        # Try dropping off someone in the cab.
+        # Try dropping off anyone currently in the cab.
         for i in range(n_passengers):
             if i in picked and i not in dropped:
                 nxt = dropoffs[i]
@@ -223,6 +408,10 @@ def _solve_sequence(dist_matrix, pickups: list[Node], dropoffs: list[Node],
     return best_dist, best_seq
 
 
+# ---------------------------------------------------------------------------
+# Active solver: score-maximizing DFS with B&B + Pareto memo
+# ---------------------------------------------------------------------------
+
 def _solve_maxscore(
     dist:        dict[Node, dict[Node, float]],
     pickups:     list[Node],
@@ -235,17 +424,79 @@ def _solve_maxscore(
     capacity:    int,
     cfg:         'BrainLogicConfig',
 ) -> tuple[float, list[tuple[str, int, Node]] | None]:
-    """Max-score DFS with B&B + Pareto memo. See spec rev 3."""
+    """Max-score branch-and-bound DFS over the ride assignment problem.
+
+    OBJECTIVE: maximise the sum of discounted ride rewards.
+
+    Each ride i has:
+      price[i]     -- base reward for completing the ride
+      time_left[i] -- seconds until the ride expires; impossible to score
+                      after this deadline
+      p_other[i]   -- probability another robot claims this ride first
+                      (stub: always 0.0 until the estimator is wired up)
+
+    REWARD MODEL (from config):
+      pickup_bonus = race_factor * pickup_bonus_frac * price * gamma^arrival_time
+      dropoff_reward = race_factor * (1 - pickup_bonus_frac) * price * gamma^arrival_time
+
+      gamma_per_s (default 0.98): time-discount. Score decays by 2% per second
+      of travel time, incentivising faster routes over pure distance.
+
+      race_factor(i): 1.0 if the passenger is already in the cab (certain
+      reward), else (1 - p_other[i]). This discounts the expected value of
+      pending rides by the probability a competitor steals them.
+
+      pickup_bonus_frac (default 0.5): fraction of price earned at pickup.
+      The remaining 50% is earned at dropoff. This means the robot gets
+      partial credit for picking up a passenger even if it can't deliver.
+
+    DFS STATE:
+      loc:       current PRM node (starts at robot_snap)
+      in_cab:    frozenset of ride indices currently in the cab
+      completed: frozenset of ride indices successfully dropped off
+      abandoned: frozenset of ride indices the solver chose to give up
+      elapsed:   travel time so far (seconds, computed via dist/speed)
+      score:     accumulated reward so far
+      seq:       plan sequence built so far (mutated in-place, restored on backtrack)
+
+    PRUNING -- upper bound on remaining score:
+      For each pending viable ride: assume we can get both pickup and dropoff
+      rewards (pu_w + 1.0) * price * gamma^elapsed (optimistic: ignores
+      travel time to pickup, assumes we're already there).
+      For each in-cab viable ride: assume we get 1.0 * price * gamma^elapsed.
+      If this upper bound is below the current best, prune.
+
+    MEMO -- Pareto frontier per (loc, in_cab, completed, abandoned):
+      We store a list of (elapsed, score) pairs seen for each state.
+      A new visit is dominated (and pruned) if there exists a prior visit
+      with elapsed2 <= elapsed AND score2 >= score (arrived sooner, scored
+      at least as much). Non-dominated priors are retained.
+
+    BRANCHES at each node:
+      1. Pickup any pending ride that fits in the cab AND can still be
+         completed (full round-trip) before expiry.
+      2. Dropoff any in-cab ride that can be reached before expiry.
+      3. Abandon any in-cab ride (eject without scoring) -- allows the
+         solver to cut losses and pursue a more profitable itinerary.
+         Abandons cost nothing (no travel, no time penalty).
+
+    OUTPUT:
+      (best_score, best_seq) where best_seq is the full plan sequence
+      including the synthetic ('start', -1, robot_snap) entry at index 0.
+    """
     n        = len(pickups)
-    gamma    = cfg.gamma_per_s
-    pu_w     = cfg.pickup_bonus_frac
-    speed    = cfg.effective_speed_mps
+    gamma    = cfg.gamma_per_s          # e.g. 0.98 per second
+    pu_w     = cfg.pickup_bonus_frac    # e.g. 0.5 (50% of price at pickup)
+    speed    = cfg.effective_speed_mps  # e.g. 0.3 m/s (used to convert dist→time)
 
     def tt(a: Node, b: Node) -> float:
+        # Travel time in seconds between two PRM nodes.
         return dist[a][b] / speed
 
     def race_factor(i: int) -> float:
-        # in_cab_init is solver-entry frozen set; NOT in_cab (which mutates).
+        # in_cab_init is frozen at solver-entry time. Passengers already in the
+        # cab have race_factor=1.0 (we definitely have them). Pending rides are
+        # discounted by the probability a competitor grabs them first.
         return 1.0 if i in in_cab_init else (1.0 - p_other[i])
 
     def seats_free(in_cab: frozenset[int]) -> int:
@@ -259,17 +510,26 @@ def _solve_maxscore(
     def dfs(loc, in_cab, completed, abandoned, elapsed, score, seq) -> None:
         nonlocal best_score, best_elapsed, best_seq
 
+        # --- compute viable sets ---
+        # pending_viable: rides not yet picked up, not abandoned, AND we can
+        # still do the full round-trip (pickup + dropoff) within their deadline.
         pending_viable = [
             i for i in range(n)
             if i not in in_cab and i not in completed and i not in abandoned
             and elapsed + tt(loc, pickups[i]) + tt(pickups[i], dropoffs[i])
                 <= time_left[i]
         ]
+        # cab_dropoff_viable: rides in the cab whose dropoff we can still reach
+        # in time. (We already have the pickup reward; just need the dropoff.)
         cab_dropoff_viable = [
             i for i in in_cab
             if elapsed + tt(loc, dropoffs[i]) <= time_left[i]
         ]
 
+        # --- upper-bound pruning ---
+        # Optimistic estimate: assume all viable pending rides yield both
+        # pickup and dropoff rewards instantly (no additional travel time).
+        # If even this over-estimate can't beat best_score, prune.
         disc = gamma ** elapsed
         ub = score \
            + sum(race_factor(i) * (pu_w + 1.0) * prices[i] * disc
@@ -280,15 +540,23 @@ def _solve_maxscore(
         if ub < best_score:
             return
 
+        # --- Pareto memo ---
+        # State = (location, who's in cab, who's done, who's abandoned).
+        # If we've visited this state before with (elapsed2 <= elapsed AND
+        # score2 >= score), then this visit is dominated -- the prior visit
+        # was at least as far along with at least as much score. Prune.
         state = (loc, in_cab, completed, abandoned)
         frontier = memo.get(state, [])
         if any(e2 <= elapsed and s2 >= score for (e2, s2) in frontier):
             return
+        # Update frontier: keep only non-dominated prior visits + this one.
         memo[state] = [
             (e2, s2) for (e2, s2) in frontier
             if not (elapsed <= e2 and score >= s2)
         ] + [(elapsed, score)]
 
+        # --- update global best ---
+        # Primary: higher score. Secondary: shorter elapsed time (faster route).
         if score > best_score or (score == best_score and elapsed < best_elapsed):
             best_score   = score
             best_elapsed = elapsed
@@ -296,6 +564,9 @@ def _solve_maxscore(
 
         sf = seats_free(in_cab)
 
+        # --- branch 1: pickup ---
+        # Only if there's room in the cab. For each viable pending ride,
+        # drive to its pickup node and add pickup_bonus to score.
         if sf > 0:
             for i in pending_viable:
                 ne  = elapsed + tt(loc, pickups[i])
@@ -305,6 +576,8 @@ def _solve_maxscore(
                     ne, score + rwd, seq)
                 seq.pop()
 
+        # --- branch 2: dropoff ---
+        # Drive to the dropoff of any in-cab ride. Earn the remaining reward.
         for i in cab_dropoff_viable:
             ne  = elapsed + tt(loc, dropoffs[i])
             rwd = race_factor(i) * 1.0 * prices[i] * (gamma ** ne)
@@ -313,45 +586,120 @@ def _solve_maxscore(
                 ne, score + rwd, seq)
             seq.pop()
 
+        # --- branch 3: abandon ---
+        # Eject a passenger from the cab without scoring. No travel cost.
+        # Useful when a low-value in-cab ride is blocking a high-value
+        # pending ride that would overflow capacity.
         for i in in_cab:
             seq.append(('abandon', i, loc))
             dfs(loc, in_cab - {i}, completed, abandoned | {i},
                 elapsed, score, seq)
             seq.pop()
 
+    # Kick off the DFS from the robot's current position.
+    # in_cab_init = already-carried passengers; completed/abandoned start empty.
     dfs(robot_start, in_cab_init, frozenset(), frozenset(),
         0.0, 0.0, [('start', -1, robot_start)])
     return best_score, best_seq
 
 
+# ---------------------------------------------------------------------------
+# BrainLogic -- the main class
+# ---------------------------------------------------------------------------
+
 class BrainLogic:
-    """Leg FSM + plan cache + route solver. Pure python; no ROS."""
+    """Leg FSM + plan cache + route solver. Pure python; no ROS.
+
+    Instantiated once by BrainNode.__init__. brain.py calls step() every
+    tick, passing the current world state and any edge-triggered events.
+    step() returns an Action which brain.py executes (publish goal, etc.).
+
+    State that persists across ticks:
+      fsm / fsm_since_s  -- current leg state and when it was entered
+      plan_seq / plan_cursor / plan_key / plan_score  -- cached route plan
+      goal_sent_s        -- timestamp when the last goal was dispatched
+      last_goal_pt       -- PRM node of the last goal (for dedup)
+      true_pickups/dropoffs  -- raw (unsnapped) ride endpoints for orientation
+      _ride_ids          -- stable P{i}/C{i} ID assignment per RideKey
+    """
 
     def __init__(self, cfg: BrainLogicConfig):
         self.cfg = cfg
+
+        # FSM state. Transitions:
+        #   INIT → IDLE  (on first /initialpose)
+        #   IDLE → DRIVING  (when a goal is sent)
+        #   DRIVING → IDLE  (when /picked_up scan arrives after goal_sent_s)
+        #   any → IDLE  (on new /initialpose, resets plan)
         self.fsm: str = 'INIT'
         self.fsm_since_s: float = 0.0
-        # plan cache
+
+        # --- plan cache ---
+        # plan_seq: the ordered sequence of legs the solver chose.
+        #   None means no plan has been computed yet (e.g. no rides visible).
+        # plan_score: the solver's predicted score for this plan.
+        # plan_key: hash of the inputs that produced plan_seq. When the
+        #   current inputs hash to a different key, _replan() runs.
+        # plan_cursor: index into plan_seq of the NEXT leg to execute.
+        #   Always starts at 1 (skipping the synthetic 'start' entry).
+        #   Advances by 1 on each /picked_up scan.
+        #   RESET TO 1 on every replan (see _replan()).
         self.plan_seq:    list[tuple[str, int, Node]] | None = None
         self.plan_score:  float = float('-inf')
         self.plan_key:    tuple | None = None
         self.plan_cursor: int = 1
-        # plan_labels: replan-time fallback; plan_keys maps idx -> RideKey for live relabel
+
+        # --- label lookups ---
+        # plan_labels: {solver_idx → label string} at the time of the last
+        #   replan. Used as fallback when a ride has since left game/cab state.
+        # plan_keys: {solver_idx → RideKey} for live relabeling. When we have
+        #   a live ride matching a key, we use its current prefix (P vs C).
+        # _live_labels: {RideKey → current label} rebuilt every tick in
+        #   _refresh_live_labels() from game_rides and cab_rides.
         self.plan_labels: dict[int, str] = {}
         self.plan_keys:   dict[int, RideKey] = {}
         self._live_labels: dict[RideKey, str] = {}
-        # stable passenger ids; survive initialpose; initial batch sorted by ttl ASC
+
+        # --- stable ride ID assignment ---
+        # _ride_ids maps RideKey → integer ID, assigned on first sight.
+        # IDs are permanent -- a ride that moves from game_state (P{i}) to
+        # taxi_state (C{i}) keeps the same i. They survive initialpose resets.
+        # The first batch of rides seen is sorted by time_left_s ascending
+        # so P0 = the soonest-to-expire ride.
         self._ride_ids: dict[RideKey, int] = {}
         self._next_ride_id: int = 0
         self._initial_batch_done: bool = False
+
+        # true_pickups[i] / true_dropoffs[i]: raw map-frame coordinates for
+        # ride index i in the current plan. NOT snapped to PRM. Used in step()
+        # to compute the goal orientation (theta) so the robot faces the actual
+        # passenger / ArUco marker location from the snapped PRM node.
         self.true_pickups:  list[tuple[float, float]] = []
         self.true_dropoffs: list[tuple[float, float]] = []
+
+        # last_goal_pt: PRM node of the most recently sent goal. Used to detect
+        # when the plan hasn't changed (dedup) and avoid spamming republishes.
+        # Cleared to None when the cursor advances (after a pickup scan).
         self.last_goal_pt:  Node | None = None
-        self.goal_sent_s:   float = 0.0    # PUBLIC; brain reads directly
+
+        # goal_sent_s: timestamp (seconds) when the current leg's goal was sent.
+        # The /picked_up scan gate checks ev.last_pickup_t_s > goal_sent_s to
+        # ensure we only advance on scans received AFTER the goal was dispatched,
+        # not on stale scans from the previous leg. PUBLIC: brain.py reads this.
+        self.goal_sent_s:   float = 0.0
+
+        # _ready_published: True after we've published once on /ready.
+        # /ready is a one-shot latched signal telling the game server "this
+        # robot has a pose and a map and is ready to accept rides."
         self._ready_published: bool = False
 
     def _set_fsm(self, new_state: str, now_s: float) -> None:
-        """Bump fsm_since_s only on a real transition (no-op idempotent)."""
+        """Transition the FSM to new_state. No-op if already in that state.
+
+        Idempotent: calling _set_fsm('DRIVING', t) while already DRIVING
+        does NOT update fsm_since_s, so the dashboard shows the true start
+        time of the current leg, not the time of the last redundant call.
+        """
         if new_state == self.fsm:
             return
         self.fsm = new_state
@@ -359,7 +707,18 @@ class BrainLogic:
 
     def ensure_ride_ids(self, game_rides: list[Ride],
                         cab_rides:  list[Ride]) -> None:
-        """Stable id assignment for newly-seen rides. Idempotent."""
+        """Assign stable integer IDs to any rides seen for the first time.
+
+        Idempotent -- safe to call every tick and from outside step()
+        (brain.py calls it in publish_rides_markers() so markers have IDs
+        even before the first step() runs).
+
+        First batch: sorted by time_left_s ascending so P0 is always the
+        ride about to expire soonest, giving it a memorable label for
+        debugging/dashboard visibility.
+
+        Subsequent rides: assigned IDs in arrival order (no sorting).
+        """
         new_keys:  list[RideKey] = []
         new_times: list[float]   = []
         seen_now:  set[RideKey]  = set()
@@ -372,7 +731,7 @@ class BrainLogic:
         if not new_keys:
             return
         if not self._initial_batch_done:
-            # initial batch sorted by ttl ASC so P0 = soonest-to-expire
+            # Sort initial batch by time-to-live ascending: P0 = most urgent.
             order = sorted(range(len(new_keys)), key=lambda i: new_times[i])
             new_keys = [new_keys[i] for i in order]
             self._initial_batch_done = True
@@ -381,7 +740,14 @@ class BrainLogic:
             self._next_ride_id += 1
 
     def _refresh_live_labels(self, w: WorldSnapshot) -> None:
-        """Build RideKey -> label using stable ride ids (P/C share i)."""
+        """Rebuild the RideKey → current-label map from live game/cab state.
+
+        game_rides get label 'P{i}' (Pending); cab_rides get 'C{i}' (Carried).
+        When a ride moves from game_state to taxi_state its label flips from
+        P{i} to C{i} automatically on the next tick, with the same i.
+        Called at the top of every step() so _label_for() always returns
+        the freshest prefix.
+        """
         live: dict[RideKey, str] = {}
         for r in w.game_rides:
             i = self._ride_ids.get(r.key)
@@ -394,8 +760,13 @@ class BrainLogic:
         self._live_labels = live
 
     def _label_for(self, idx: int) -> str:
-        """Live label for a plan_seq idx; falls back to the replan-time label
-        when the underlying ride has left game/cab state (completed)."""
+        """Return the current display label for plan_seq entry at solver index idx.
+
+        Tries the live label first (P/C prefix reflects current game state).
+        Falls back to the replan-time label (plan_labels[idx]) if the ride
+        has since left both game_state and taxi_state (e.g. it was completed
+        and the game server stopped publishing it).
+        """
         key = self.plan_keys.get(idx)
         if key is not None:
             live = self._live_labels.get(key)
@@ -403,52 +774,132 @@ class BrainLogic:
                 return live
         return self.plan_labels.get(idx, '')
 
-    # --- main step ----------------------------------------------------------
+    # -----------------------------------------------------------------------
+    # Main step -- called every tick by brain.py
+    # -----------------------------------------------------------------------
 
-    def step(self, w: WorldSnapshot, ev: Events) -> Action:
+    def step(self, w: WorldSnapshot, ev: Events, logger) -> Action:
+        """Decide what to do this tick. Returns one Action for brain.py to execute.
+
+        The function runs top-to-bottom with early returns at each gate.
+        Internally it's structured as:
+
+          1. Bookkeeping (ride IDs, live labels)
+          2. initialpose reset (if new pose received)
+          3. Prerequisites gate (have pose? have map?)
+          4. /ready one-shot (first IDLE tick with map)
+          5. /picked_up advance (if scan arrived after current goal)
+          6. Plan inputs (snap + hash; decide if replan needed)
+          7. Replan (if inputs changed)
+          8. Skip 'abandon' entries in plan
+          9. DRIVING dedup / preempt gate
+         10. Send goal (new leg)
+        """
         cfg = self.cfg
 
+        # Step 1 -- bookkeeping.
+        # Register any new rides seen this tick and rebuild the live label map.
+        # Done unconditionally so IDs are always assigned even if we return early.
         self.ensure_ride_ids(w.game_rides, w.cab_rides)
         self._refresh_live_labels(w)
 
+        # Step 2 -- initialpose reset.
+        # A new /initialpose means the user has re-calibrated the robot's
+        # position in RViz. Wipe the plan and restart from IDLE so the brain
+        # replans from the corrected position. Does NOT reset ride IDs.
         if ev.new_initialpose:
             self._set_fsm('IDLE', w.now_s)
             self.plan_seq = None
             self.plan_key = None
             self.last_goal_pt = None
 
+        # Step 3 -- prerequisites gate.
+        # Don't send any goals until the robot has a known position (initialpose)
+        # and a map (PRM graph). Without these, any goal would be invalid.
         if not w.initialpose_received:
             return Action.noop()
         if not w.prm_adj:
             return Action.noop(log='no PRM yet; cannot plan')
 
-        # /ready one-shot gated on PRM to mean "ready w/ map"
+        # Step 4 -- /ready one-shot.
+        # On the first IDLE tick after we have both pose and map, publish True
+        # on /ready to signal the game server that this robot is operational.
+        # The topic is TRANSIENT_LOCAL (latched) so late subscribers see it.
+        # We gate on IDLE (not INIT) because INIT → IDLE only fires after step 2.
         if self.fsm == 'IDLE' and not self._ready_published:
             self._ready_published = True
             return Action.publish_ready(log='ready=True')
 
-        # drain /picked_up: advance cursor, demote to IDLE for same-tick re-emit
+        # Step 5 -- /picked_up advance.
+        # When the ArUco detector sees a passenger marker, it publishes on
+        # /picked_up. cb_pickup in brain.py stores the timestamp in Events.
+        # Here we consume that event to advance the plan cursor by one step.
+        #
+        # Three conditions must ALL be true to advance:
+        #   a) FSM is DRIVING -- we're actively navigating to a goal.
+        #      If IDLE or INIT, the scan is not relevant (or we haven't
+        #      sent a goal yet) and we discard it silently.
+        #   b) ev.last_pickup_t_s is not None -- a scan actually arrived
+        #      since the last tick. This is a one-shot event; if it's None,
+        #      no scan arrived.
+        #   c) ev.last_pickup_t_s > goal_sent_s -- the scan arrived AFTER
+        #      the current leg's goal was dispatched. This prevents a scan
+        #      that happened during the PREVIOUS leg (but was delayed in the
+        #      ROS queue) from incorrectly advancing the new leg's cursor.
+        #
+        # WARNING: if a replan fires AFTER this advance (steps 6-7 below),
+        # _replan() resets plan_cursor = 1, potentially undoing the advance.
+        # Whether cursor=1 after the replan points to a pickup or a dropoff
+        # depends entirely on what game_rides / cab_rides contain at that
+        # exact moment. See BRAIN_LOGIC.md for the full analysis.
         if (self.fsm == 'DRIVING'
                 and ev.last_pickup_t_s is not None
                 and ev.last_pickup_t_s > self.goal_sent_s):
+            prev_cursor = self.plan_cursor
             self.plan_cursor = min(
                 self.plan_cursor + 1, len(self.plan_seq or []))
+            logger.info(f'/picked_up advance: cursor {prev_cursor} → {self.plan_cursor}')
+            # Clear last_goal_pt so the dedup check in step 9 doesn't
+            # suppress the new leg's goal (which may be at the same PRM
+            # node as the just-finished leg in theory, though unlikely).
             self.last_goal_pt = None
+            # Drop to IDLE so the "send goal" block below fires this tick
+            # (instead of hitting the DRIVING dedup path). This is what the
+            # comment "same-tick re-emit" refers to in the original code.
             self._set_fsm('IDLE', w.now_s)
 
+        # Step 6 -- plan inputs.
+        # Snap the robot and all ride endpoints to PRM nodes and compute a
+        # cache key. If the key matches plan_key (same rides, same graph,
+        # same replan period bin), no replan is needed -- use the cached plan.
         inputs = self._plan_inputs(w)
         if inputs is None:
+            # No rides visible at all (both game_rides and cab_rides empty,
+            # or snapping failed). Nothing to navigate to.
             return Action.noop(log='no rides')
         robot_snap, pending, carried, key = inputs
 
-        cached_score = self.plan_score       # snapshot BEFORE _replan
+        # Snapshot the cached score BEFORE potentially replanning.
+        # The preempt gate in step 9 compares new_score vs cached_score
+        # to decide if a plan change is worth interrupting the current leg.
+        cached_score = self.plan_score
         if key != self.plan_key:
+            # Step 7 -- replan.
+            # Inputs changed (new ride appeared, ride expired, PRM rebuilt,
+            # or periodic replan period elapsed). Run the full solver.
+            # IMPORTANT: _replan() sets plan_cursor = 1 unconditionally.
             self._replan(robot_snap, pending, carried, key, w.prm_adj)
         new_score = self.plan_score
 
+        # Guard: solver returned no sequence (shouldn't happen if inputs is
+        # not None, but defend against edge cases like all rides unreachable).
         if self.plan_seq is None or self.plan_cursor >= len(self.plan_seq):
             return Action.noop()
 
+        # Step 8 -- skip 'abandon' entries.
+        # 'abandon' steps are synthetic instructions to eject a passenger
+        # (give up the ride to free cab capacity). There's no physical
+        # navigation needed -- just advance past them silently.
         while (self.plan_cursor < len(self.plan_seq)
                and self.plan_seq[self.plan_cursor][0] == 'abandon'):
             self.plan_cursor += 1
@@ -457,14 +908,27 @@ class BrainLogic:
 
         kind, idx, node = self.plan_seq[self.plan_cursor]
 
-        # in-flight DRIVING: dedup same-target, else gate preempt
+        # Step 9 -- DRIVING dedup / preempt gate.
+        # Only applies when we're already navigating to a goal. If IDLE,
+        # skip straight to "send goal" below.
         if self.fsm == 'DRIVING':
             if self.last_goal_pt is not None:
                 lx, ly = self.last_goal_pt
                 tol = cfg.goal_dedup_tol_m
                 if abs(node[0] - lx) < tol and abs(node[1] - ly) < tol:
+                    # The plan's current step is the same node we already sent.
+                    # Don't republish -- the planner is already navigating there.
                     return Action.noop(log='same target; continue')
-            # preempt fires if old goal vanished from plan OR new beats cached
+
+            # Preempt check: should we abandon the current leg for a new goal?
+            # We preempt if EITHER:
+            #   - the old goal no longer exists in the new plan (ride expired
+            #     or was claimed by someone else), OR
+            #   - the new plan is significantly better (new_score - cached_score
+            #     >= preempt_min_gain, default 1.0 pts).
+            # Without this gate, a new ride appearing would cause the robot to
+            # immediately abandon its current leg for a marginally better one,
+            # causing thrashing.
             old_goal_in_new_plan = False
             if self.last_goal_pt is not None:
                 lx, ly = self.last_goal_pt
@@ -479,13 +943,20 @@ class BrainLogic:
                     and (new_score - cached_score) < cfg.preempt_min_gain:
                 return Action.noop(log='preempt blocked; under min_gain')
 
+        # Step 10 -- send goal.
+        # Compute the goal orientation so the robot faces the actual passenger
+        # location (not the PRM node, which is nearby but not exact). The
+        # robot's camera needs to point at the ArUco marker for detection.
+        # theta = angle from the PRM node toward the true passenger location.
         true_pt = (self.true_pickups[idx]  if kind == 'pickup'
                    else self.true_dropoffs[idx] if kind == 'dropoff'
                    else None)
         theta = (math.atan2(true_pt[1] - node[1], true_pt[0] - node[0])
                  if true_pt is not None else 0.0)
+
+        # Record state for the next tick's dedup + pickup-gate checks.
         self.last_goal_pt = node
-        self.goal_sent_s  = w.now_s
+        self.goal_sent_s  = w.now_s   # used by /picked_up gate in step 5
         self._set_fsm('DRIVING', w.now_s)
         label = self._label_for(idx) or f'#{idx}'
         return Action.send_goal(
@@ -494,22 +965,42 @@ class BrainLogic:
                 f'{kind} {label} @ ({node[0]:.2f}, {node[1]:.2f}) '
                 f'theta={math.degrees(theta):.0f}deg')
 
-    # --- replan orchestration -----------------------------------------------
+    # -----------------------------------------------------------------------
+    # Replan orchestration
+    # -----------------------------------------------------------------------
 
     def _plan_inputs(self, w: WorldSnapshot):
-        """Snap + dedupe solver inputs.
+        """Snap ride endpoints to PRM and compute the replan cache key.
 
-        Returns (robot_snap, pending, carried, plan_key) or None if there's
-        nothing to do or snapping failed. pending/carried entries are
-        (label, pickup_snap, dropoff_snap, pickup_true, dropoff_true).
+        Returns (robot_snap, pending, carried, key) or None if there are
+        no rides to navigate to (or snapping fails).
+
+        Each entry in pending / carried is an 8-tuple:
+          (label, pickup_snap, dropoff_snap, pickup_true, dropoff_true,
+           ride_key, price, time_left_s)
+
+        The cache key intentionally excludes the robot's current snap
+        position. Replanning on every robot movement would be very
+        expensive and unnecessary -- the solver's route is still optimal
+        from wherever the robot currently is (it will just drive there
+        from its current position rather than the snapped start).
+
+        Key components:
+          - (pickup_snap, dropoff_snap) for each carried ride
+          - (pickup_snap, dropoff_snap) for each pending ride
+          - len(prm_adj): forces replan when the PRM graph is rebuilt
+          - period_bin: int(now_s // replan_period_s) forces a periodic
+            replan every replan_period_s seconds (default 5s) to allow
+            the solver to account for the robot's actual current position
+            and any rides approaching expiry.
         """
         robot_snap = _snap_to_prm(w.pose, w.prm_nodes)
         if robot_snap is None:
             return None
 
-        # Carried: from cab rides. Labels use stable ride ids (C{i} same i
-        # as the passenger's prior P{i}). r.key carried at tuple[5] so
-        # _replan can record per-plan-idx RideKey for live relabeling.
+        # Carried: passengers already in the cab (from taxi_state).
+        # These will be passed to the solver as in_cab_init, meaning the
+        # solver starts with them already picked up and plans their dropoffs.
         carried_keys: set[RideKey] = set()
         carried = []
         for r in w.cab_rides:
@@ -523,7 +1014,8 @@ class BrainLogic:
                  float(r.price), float(r.time_left_s)))
             carried_keys.add(r.key)
 
-        # Pending: from game rides, minus anything already in the cab.
+        # Pending: rides available for pickup (from game_state).
+        # Skip any ride that's already in the cab (carried_keys dedup).
         pending = []
         for r in w.game_rides:
             if r.key in carried_keys:
@@ -540,8 +1032,7 @@ class BrainLogic:
         if not carried and not pending:
             return None
 
-        # excludes robot_snap; leg-by-leg execution stays optimal across snaps.
-        # len(adj) forces replan on PRM rebuild; period_bin forces periodic replan.
+        # Cache key: hash of the snapped ride endpoints + graph size + time bin.
         period_bin = int(w.now_s // self.cfg.replan_period_s)
         key = (
             tuple((p[1], p[2]) for p in carried),
@@ -552,22 +1043,47 @@ class BrainLogic:
         return robot_snap, pending, carried, key
 
     def _replan(self, robot_snap, pending, carried, key, adj) -> None:
-        """Recompute + cache the route plan via _solve_maxscore."""
-        # carried first so indices [0..len(carried)-1] match in_cab_init
+        """Run the route solver and cache its output.
+
+        Called whenever plan_key != the current key (inputs changed).
+
+        Layout of all_rides = carried + pending:
+          Indices [0 .. len(carried)-1] are carried passengers.
+          Indices [len(carried) .. N-1] are pending passengers.
+          in_cab_init = frozenset(range(len(carried))) tells the solver
+          which indices to treat as already loaded.
+
+        After this call:
+          plan_seq    -- new route sequence from the solver
+          plan_score  -- predicted score
+          plan_key    -- the key that produced this plan
+          plan_cursor -- ALWAYS reset to 1 (skip 'start' entry)
+          plan_labels / plan_keys -- label lookups for this plan
+          true_pickups / true_dropoffs -- raw map coords indexed by solver idx
+        """
+        # carried comes first so that index i in [0..len(carried)-1]
+        # maps to in_cab_init's set of integers.
         all_rides = carried + pending
-        pickups   = [r[1] for r in all_rides]
-        dropoffs  = [r[2] for r in all_rides]
+        pickups   = [r[1] for r in all_rides]   # snapped pickup nodes
+        dropoffs  = [r[2] for r in all_rides]   # snapped dropoff nodes
         prices    = [r[6] for r in all_rides]
         time_left = [r[7] for r in all_rides]
-        p_other   = [0.0] * len(all_rides)       # stub until estimator lands
+        # p_other: probability another robot claims ride i before us.
+        # Stub at 0.0 until a competitor-estimator is wired in.
+        p_other   = [0.0] * len(all_rides)
         labels    = {i: r[0] for i, r in enumerate(all_rides)}
         ride_keys = {i: r[5] for i, r in enumerate(all_rides)}
+
+        # Store raw (unsnapped) endpoints so step() can aim the camera correctly.
         self.true_pickups  = [r[3] for r in all_rides]
         self.true_dropoffs = [r[4] for r in all_rides]
 
+        # All-pairs distance matrix over key nodes only (robot + pickups + dropoffs).
         key_nodes = [robot_snap, *pickups, *dropoffs]
         dist = _compute_dist_matrix(key_nodes, adj, self.cfg.unreachable_cost)
 
+        # in_cab_init: frozenset of indices that are carried passengers.
+        # The solver starts these passengers as already in the cab.
         in_cab_init = frozenset(range(len(carried)))
 
         best_score, best_seq = _solve_maxscore(
@@ -581,25 +1097,39 @@ class BrainLogic:
         self.plan_seq    = best_seq
         self.plan_score  = best_score
         self.plan_key    = key
-        self.plan_cursor = 1    # skip the synthetic 'start' entry
+        # Always reset to 1: index 0 is the synthetic ('start', -1, robot_snap)
+        # entry which just records where the robot was when we planned. The
+        # first real action is always at index 1.
+        self.plan_cursor = 1
         self.plan_labels = labels
         self.plan_keys   = ride_keys
 
-    # --- telemetry ----------------------------------------------------------
+    # -----------------------------------------------------------------------
+    # Telemetry helpers (data for /brain/status → dashboard)
+    # -----------------------------------------------------------------------
 
     def label_for_key(self, key: RideKey, prefix: str) -> str:
-        """Build a stable {prefix}{i} label for a ride. Returns empty
-        string if the key was never registered (shouldn't happen if
-        ensure_ride_ids() ran first)."""
+        """Build a stable '{prefix}{i}' label for a ride by its RideKey.
+
+        Used by brain.py when building parallel label arrays for the
+        dashboard's ride tables. Returns '' if the key was never registered
+        (shouldn't happen if ensure_ride_ids ran first).
+        """
         i = self._ride_ids.get(key)
         return f'{prefix}{i}' if i is not None else ''
 
     def telemetry(self, game_rides: list[Ride] | None = None,
                   cab_rides:  list[Ride] | None = None) -> dict:
-        """Logic-owned subset of the /brain/status wire payload. Optional
-        game/cab lists let the brain shell embed per-ride stable labels
-        parallel to /game_state.rides and /taxi_state.rides for the
-        dashboard tables."""
+        """Build the logic-owned portion of the /brain/status JSON payload.
+
+        Called every tick by brain.py._publish_telemetry() regardless of
+        whether step() ran (gated by play_game / prerequisites). The
+        dashboard should always get fresh data.
+
+        Optional game/cab lists enable per-ride stable-label arrays that
+        the dashboard uses to annotate its ride tables with P{i}/C{i} labels
+        parallel to the raw ride lists in /game_state and /taxi_state.
+        """
         now_ns = int(self.fsm_since_s * 1e9)
         ride_labels = None
         if game_rides is not None or cab_rides is not None:
@@ -608,20 +1138,24 @@ class BrainLogic:
                 'cab':  [self.label_for_key(r.key, 'C') for r in (cab_rides  or [])],
             }
         return {
-            'leg_state':          self.fsm.lower(),       # init | idle | driving
+            'leg_state':          self.fsm.lower(),   # 'init' | 'idle' | 'driving'
             'leg_state_since_ns': now_ns,
             'current_target':     self._build_current_target(),
             'plan':               self._build_plan_dict(),
-            'graph':              {'prm_nodes': 0, 'prm_edges': 0},  # brain overwrites
+            'graph':              {'prm_nodes': 0, 'prm_edges': 0},  # brain.py overwrites
             'ride_labels':        ride_labels,
         }
 
     def _build_current_target(self) -> dict | None:
+        """Return a dict describing the current plan step for the dashboard.
+
+        Returns None if there is no active plan or the cursor is at a
+        synthetic 'abandon' step (no physical location to show).
+        """
         if not (self.plan_seq is not None
                 and 0 < self.plan_cursor < len(self.plan_seq)):
             return None
         kind, idx, node = self.plan_seq[self.plan_cursor]
-        # abandons are synthetic — never render as physical target
         if kind == 'abandon':
             return None
         true_pt = (self.true_pickups[idx]  if kind == 'pickup'
@@ -638,6 +1172,11 @@ class BrainLogic:
         }
 
     def _build_plan_dict(self) -> dict | None:
+        """Return the full plan sequence as a JSON-serialisable dict.
+
+        Includes the cursor position so the dashboard can highlight the
+        active step. score is None if not finite (avoids JSON allow_nan issues).
+        """
         if self.plan_seq is None:
             return None
         seq_out = []
@@ -649,27 +1188,44 @@ class BrainLogic:
                 'y':     float(node[1]),
                 'idx':   int(idx),
             })
-        # isfinite (not ==-inf) so allow_nan=False JSON guard never sees ±inf
+        # isfinite guard: plan_score starts as -inf; JSON encoder chokes on that
+        # when allow_nan=False (which we use for strict dashboard compatibility).
         score = float(self.plan_score) if math.isfinite(self.plan_score) else None
         return {'score': score, 'cursor': int(self.plan_cursor), 'seq': seq_out}
 
 
-def build_wire_payload(logic_tel: dict, brain_state: dict, now_ns: int) -> dict:
-    """Assemble the /brain/status JSON payload from logic.telemetry()
-    output + brain-side state + wall-clock nanoseconds. Pure; no ROS.
+# ---------------------------------------------------------------------------
+# Wire payload assembly (pure, no ROS)
+# ---------------------------------------------------------------------------
 
-    brain_state keys: play_game, initialpose_received, goal_sent_s,
-    game, recent_pickups, prm_node_count, prm_edge_count.
+def build_wire_payload(logic_tel: dict, brain_state: dict, now_ns: int) -> dict:
+    """Assemble the complete /brain/status JSON payload.
+
+    Merges logic.telemetry() output (plan, FSM state, labels) with
+    brain-side state (game telemetry, recent pickup history, PRM counts)
+    and a wall-clock timestamp. Pure function; no ROS.
+
+    brain_state keys expected:
+      play_game            bool  -- config flag; False = brain inactive
+      initialpose_received bool  -- True after first /initialpose
+      goal_sent_s          float -- when the last planner goal was dispatched
+      game                 dict  -- score, time_left, rides_remaining, cab labels
+      recent_pickups       list  -- last N /picked_up events with age and flag
+      prm_node_count       int   -- current PRM node count
+      prm_edge_count       int   -- current PRM edge count (undirected)
     """
+    # goal_sent_age_s: how long ago we sent the current goal. None if we
+    # haven't sent any goal yet (goal_sent_s == 0.0 initial value).
     goal_sent_age_s = (None if brain_state['goal_sent_s'] == 0.0
                        else max(0.0, now_ns * 1e-9 - brain_state['goal_sent_s']))
-    payload = dict(logic_tel)               # leg_state, leg_state_since_ns, current_target, plan, graph
+    payload = dict(logic_tel)  # starts with leg_state, current_target, plan, graph
     payload['t_ns']                 = now_ns
     payload['play_game']            = bool(brain_state['play_game'])
     payload['initialpose_received'] = bool(brain_state['initialpose_received'])
     payload['goal_sent_age_s']      = goal_sent_age_s
     payload['game']                 = brain_state['game']
     payload['recent_pickups']       = brain_state['recent_pickups']
+    # Overwrite the stub 'graph' dict from logic.telemetry() with real counts.
     payload['graph']                = {'prm_nodes': brain_state['prm_node_count'],
                                        'prm_edges': brain_state['prm_edge_count']}
     return payload
