@@ -401,7 +401,7 @@ class BrainLogicConfig:
     detect_arrival_m:  float = 0.30  # distance to goal that triggers DRIVING→DETECT
 
     # Ride filtering: other-robot collision avoidance (disabled for now)
-    robot_exclusion_radius_m: float = 0.0  # blacklist rides within this distance of other robots [m]
+    robot_exclusion_radius_m: float = 1.0  # blacklist rides within this distance of other robots [m]
 
 
 BRAIN_LOGIC_CONFIG = BrainLogicConfig()
