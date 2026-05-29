@@ -67,6 +67,8 @@ class ObstacleMapConfig:
     wall_margin_m:      float = 0.05    # min EDT dist from static wall (reject loc noise)
     scan_max_range_m:   float = 1.5     # max lidar range
     pub_hz:             float = 1.0     # /obstacle_map pub rate
+    # ---- Robot-detection layer (TTL-gated /robot_detections disks) ----------
+    robot_layer_hz:     float = 5.0     # _robot_mask recompute rate (populate + TTL clear)
 
 
 @dataclass

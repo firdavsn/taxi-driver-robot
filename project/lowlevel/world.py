@@ -19,13 +19,14 @@ class OccupancyGridWorld:
 
     Invariants:
     - free_mask[v, u] = (dist >= clearance_m); u=int((x-ox)/res), v=int((y-oy)/res).
-    - Dyn layer: _logodds (accum) + _dyn_mask (set on commit); _refresh
-      re-runs EDT over static | dyn.
-    - _version bumps on commit/clear -> PRM lazy-edge cache invalidates.
+    - Dyn layers: _logodds (accum) + _dyn_mask (set on commit, lidar-derived)
+      + _robot_mask (TTL-gated /robot_detections disks). _refresh re-runs EDT
+      over static | dyn | robot.
+    - _version bumps on commit/clear/robot-set -> PRM lazy-edge cache invalidates.
     """
     __slots__ = ("free_mask", "dist", "res", "inv_res",
                  "ox", "oy", "H", "W", "clearance_m", "_bounds",
-                 "_static_occ", "_dyn_mask", "_logodds", "_version")
+                 "_static_occ", "_dyn_mask", "_robot_mask", "_logodds", "_version")
 
     def __init__(self, free_mask: np.ndarray, dist: np.ndarray,
                  res: float, ox: float, oy: float, clearance_m: float,
@@ -43,6 +44,7 @@ class OccupancyGridWorld:
                         self.oy, self.oy + H * self.res)
         self._static_occ = static_occ
         self._dyn_mask = np.zeros_like(static_occ)
+        self._robot_mask = np.zeros_like(static_occ)
         self._logodds = np.zeros(static_occ.shape, dtype=np.float32)
         self._version = 0
 
@@ -225,36 +227,27 @@ class OccupancyGridWorld:
         self._refresh()
         self._version += 1
 
-    def augment_robot_detections(self, tower_radius_m: float,
-                                 body_radius_m: float) -> int:
-        """Find tower clusters in _dyn_mask -> inflate to body_radius."""
-        # Lidar sees only ~3.5cm tower; 30cm chassis below scan plane. Else
-        # PRM routes through chassis. _refresh + version++ on change.
-        # Three detectors available -- swap import below.
-        from project.lowlevel.detection_tracker import DetectionTracker
-        check_for_semicircles_simple = DetectionTracker.check_for_semicircles_simple
-        if not self._dyn_mask.any():
-            return 0
-        detections = check_for_semicircles_simple(
-            self._dyn_mask, self.res, (self.ox, self.oy), tower_radius_m)
-        if not detections:
-            return 0
+    def set_robot_detections(self, centers_xy: list[tuple[float, float]],
+                             body_radius_m: float) -> int:
+        """Replace _robot_mask w/ body-radius disks at centers; clear if empty.
 
-        # Batch all detections: (N,1,1) centers vs (1,H,W) grid -> union OR.
-        yy, xx = np.ogrid[:self.H, :self.W]
-        body_cells = body_radius_m / self.res
-        cells = np.asarray(detections, dtype=float)               # (N, 3)
-        cu = (cells[:, 0] - self.ox) / self.res - 0.5             # (N,)
-        cv = (cells[:, 1] - self.oy) / self.res - 0.5
-        dx = xx[None, :, :] - cu[:, None, None]
-        dy = yy[None, :, :] - cv[:, None, None]
-        union = (dx * dx + dy * dy <= body_cells ** 2).any(axis=0)
-        new_added = union & ~self._dyn_mask
-        if new_added.any():
-            self._dyn_mask = self._dyn_mask | union
-            self._refresh()
-            self._version += 1
-        return len(detections)
+        Caller (plan.py timer) feeds TTL-gated /robot_detections, so empty
+        centers => stale => mask cleared. _refresh + version++ iff changed.
+        """
+        new_robot = np.zeros_like(self._static_occ)
+        if centers_xy:
+            yy, xx = np.ogrid[:self.H, :self.W]
+            body_cells = body_radius_m / self.res
+            for cx, cy in centers_xy:
+                cu = (cx - self.ox) / self.res - 0.5
+                cv = (cy - self.oy) / self.res - 0.5
+                new_robot |= (xx - cu) ** 2 + (yy - cv) ** 2 <= body_cells ** 2
+        if np.array_equal(new_robot, self._robot_mask):
+            return int(new_robot.sum())
+        self._robot_mask = new_robot
+        self._refresh()
+        self._version += 1
+        return int(new_robot.sum())
 
     def set_dynamic_from_detections(self, centers_xy: list[tuple[float, float]],
                                     body_radius_m: float,
@@ -315,13 +308,13 @@ class OccupancyGridWorld:
                 self._version += 1
 
     def occupancy_grid(self) -> np.ndarray:
-        """(H, W) int8: 100 where (static | dyn), 0 else; RVIZ-ready."""
-        return np.where(self._static_occ | self._dyn_mask,
+        """(H, W) int8: 100 where (static | dyn | robot), 0 else; RVIZ-ready."""
+        return np.where(self._static_occ | self._dyn_mask | self._robot_mask,
                         np.int8(100), np.int8(0))
 
     def _refresh(self) -> None:
-        """Re-derive free_mask + dist via EDT over static | dyn occupancy."""
-        eff_occ = self._static_occ | self._dyn_mask
+        """Re-derive free_mask + dist via EDT over static | dyn | robot occupancy."""
+        eff_occ = self._static_occ | self._dyn_mask | self._robot_mask
         dist = ndi.distance_transform_edt(~eff_occ) * self.res
         # Race window: cg_mpc reads dist concurrently via dist_at_batch.
         # Write dist first so a free_mask=True cell never points at stale dist.

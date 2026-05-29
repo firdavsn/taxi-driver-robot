@@ -100,9 +100,9 @@ class PlannerNode(RclpyNode):
         self.map_origin: tuple[float, float] = (0.0, 0.0)
         self.map_resolution: float = 0.0
 
-        # /robot_detections, baked into world per plan (use_logodds=False mode).
-        # Stamp gates staleness: if detect drops out, _robot_dets_map() returns
-        # [] so planner stops routing around phantom robots.
+        # /robot_detections cache -> _robot_mask via cb_update_robot_layer
+        # (TTL-gated). Stamp gates staleness: if detect drops out,
+        # _robot_dets_map() returns [] so the robot layer clears next tick.
         self._robot_dets: list[tuple[float, float]] = []
         self._robot_dets_frame: str = 'map'
         self._robot_dets_t: float = 0.0     # monotonic stamp of last cache write
@@ -223,6 +223,9 @@ class PlannerNode(RclpyNode):
                           callback_group=self._cg_mpc)
         self.create_timer(1.0, self.cb_initial_plan_retry,
                           callback_group=self._cg_plan)
+        self.create_timer(1.0 / float(PLANNER_CONFIG.obstacle.robot_layer_hz),
+                          self.cb_update_robot_layer,
+                          callback_group=self._cg_plan)
 
         self.tfBuffer = tf2_ros.Buffer()
         self.tflisten = tf2_ros.TransformListener(
@@ -323,14 +326,13 @@ class PlannerNode(RclpyNode):
             self._pending_initial_plan = False     # line 258/264 re-sets on fail
         self.last_goal_msg = msg
 
-        # Initial plan: detections transient, no log-odds yet. Re-seed PRM
-        # to base on fresh goal.
-        centers = list(self._robot_dets_map())
-        body_r = DETECTOR_CONFIG.robot_body_radius_m
+        # Initial plan: refresh the TTL-gated robot layer, re-seed PRM on goal.
+        if world is not None and PLANNER_CONFIG.obstacle.use_robot_detections:
+            world.set_robot_detections(
+                self._robot_dets_map(), DETECTOR_CONFIG.robot_body_radius_m)
         planner.set_seed(self.cfg.seed)
         planner.invalidate_prm()
-        with world.transient_detections(centers, body_r):
-            path = self._try_plan(msg, planner=planner)
+        path = self._try_plan(msg, planner=planner)
         if path is None or len(path) < 2:
             self.get_logger().warn(
                 f"No path ({self.algorithm!r}); empty Path, will retry in 1s")
@@ -400,10 +402,22 @@ class PlannerNode(RclpyNode):
             self._do_replan()
 
     def cb_robot_detections(self, msg: PoseArray) -> None:
-        """Cache detections; injected transiently at plan time only."""
+        """Cache detections; baked into _robot_mask by cb_update_robot_layer."""
         self._robot_dets_frame = msg.header.frame_id or 'map'
         self._robot_dets = [(p.position.x, p.position.y) for p in msg.poses]
         self._robot_dets_t = time.monotonic()
+
+    def cb_update_robot_layer(self) -> None:
+        """robot_layer_hz timer: refresh _robot_mask from TTL-gated detections.
+
+        Populates on fresh detections and clears once _robot_dets_map() goes
+        stale (TTL). version() bump propagates to planner + /obstacle_map.
+        """
+        world = self.world
+        if world is None or not PLANNER_CONFIG.obstacle.use_robot_detections:
+            return
+        world.set_robot_detections(
+            self._robot_dets_map(), DETECTOR_CONFIG.robot_body_radius_m)
 
     def cb_game_state(self, msg: GameState) -> None:
         """Pin ride pickup/dropoff standoff nodes into the PRM.
@@ -494,20 +508,23 @@ class PlannerNode(RclpyNode):
             self._scans_since_last_replan = 0
             obs = PLANNER_CONFIG.obstacle
 
-            # Persistent: log-odds -> dyn_mask. Then tower-radius inflate so
-            # PRM doesn't route through robot bodies (lidar sees only tower).
-            # NOTE: commit_obstacles wholesale-replaces _dyn_mask, so augmented
-            # bubbles from prior cycles drop automatically -- no explicit
-            # reset_dyn_mask call needed here.
+            # Robot layer: refresh TTL-gated /robot_detections disks so this
+            # plan routes around the freshest detections (stale ones cleared).
+            if obs.use_robot_detections:
+                robots = world.set_robot_detections(
+                    self._robot_dets_map(), DETECTOR_CONFIG.robot_body_radius_m)
+            else:
+                robots = 0
+
+            # Persistent lidar layer: log-odds -> dyn_mask. commit_obstacles
+            # wholesale-replaces _dyn_mask, so stale evidence drops on its own.
             if obs.use_logodds:
                 blocked = world.commit_obstacles(obs.logodds_threshold)
-                aug = world.augment_robot_detections(
-                    DETECTOR_CONFIG.robot_tower_radius_m,
-                    DETECTOR_CONFIG.robot_body_radius_m)
                 self.get_logger().info(
-                    f"[replan] {blocked} cells committed, {aug} tower(s) inflated")
+                    f"[replan] {blocked} cells committed, {robots} robot cell(s)")
             else:
-                self.get_logger().info("[replan] replanning")
+                self.get_logger().info(
+                    f"[replan] replanning ({robots} robot cell(s))")
 
             # Invalidate PRM so each retry samples a fresh set of nodes.
             # Use time-based entropy so repeated retries aren't identical.
@@ -515,11 +532,7 @@ class PlannerNode(RclpyNode):
                 planner.set_seed(int(time.monotonic() * 1000) & 0xFFFFFF)
             planner.invalidate_prm()
 
-            # Transient detection disks for this plan only.
-            centers = list(self._robot_dets_map())      # defensive copy
-            body_r = DETECTOR_CONFIG.robot_body_radius_m
-            with world.transient_detections(centers, body_r):
-                path = self._try_plan(self.last_goal_msg, planner=planner)
+            path = self._try_plan(self.last_goal_msg, planner=planner)
 
             # Clear-and-retry: first try uses full dyn_mask; if blocked, retry
             # once w/ dyn_mask reset (log-odds preserved, so next attempt will
@@ -527,9 +540,8 @@ class PlannerNode(RclpyNode):
             # at different obstacle operating points before counting as failed.
             # Budget unchanged: this is the SAME attempt, just a second pass.
             if path is None:
-                world.reset_dyn_mask()
-                with world.transient_detections(centers, body_r):
-                    path = self._try_plan(self.last_goal_msg, planner=planner)
+                world.reset_dyn_mask()      # drops log-odds layer; _robot_mask kept
+                path = self._try_plan(self.last_goal_msg, planner=planner)
                 if path is not None:
                     self.get_logger().info(
                         f"[replan] attempt {self._replan_attempts} found path "
@@ -650,7 +662,7 @@ class PlannerNode(RclpyNode):
     # ---- Obstacle-map publish ------------------------------------------
 
     def cb_pub_obstacle_map(self) -> None:
-        """1 Hz timer: pub /obstacle_map (static | dyn) for RVIZ."""
+        """1 Hz timer: pub /obstacle_map (static | dyn | robot) for RVIZ."""
         if self.world is None:
             return
         v = self.world.version()
@@ -692,7 +704,7 @@ class PlannerNode(RclpyNode):
         mc.publish(self.pub_prm_samples)
 
     def cb_pub_dyn_obstacle_markers(self) -> None:
-        """1 Hz timer: pub dyn obstacle cells as MarkerArray for RVIZ."""
+        """1 Hz timer: pub dyn (log-odds | robot) cells as MarkerArray for RVIZ."""
         if self.world is None:
             return
         v = self.world.version()
@@ -700,7 +712,7 @@ class PlannerNode(RclpyNode):
             return
         self._last_pub_world_version_dyn = v
 
-        dyn_cells = np.where(self.world._dyn_mask)
+        dyn_cells = np.where(self.world._dyn_mask | self.world._robot_mask)
         if len(dyn_cells[0]) == 0:
             self.pub_dyn_markers.publish(MarkerArray())   # clears prev markers
             return

@@ -89,6 +89,18 @@ _install_msg_pkg("std_msgs",
                   "MultiArrayDimension", "ColorRGBA"))
 _install_msg_pkg("visualization_msgs", ("Marker", "MarkerArray"))
 _install_msg_pkg("builtin_interfaces", ("Time",))
+_install_msg_pkg("game_msgs", ("GameState", "Ride"))
+
+
+def _install_ament_stub() -> None:
+    if "ament_index_python" in sys.modules:
+        return
+    ament = types.ModuleType("ament_index_python")
+    pkgs  = types.ModuleType("ament_index_python.packages")
+    pkgs.get_package_share_directory = lambda name: f"/tmp/_stub_share/{name}"
+    ament.packages = pkgs                                     # type: ignore[attr-defined]
+    sys.modules["ament_index_python"] = ament
+    sys.modules["ament_index_python.packages"] = pkgs
 
 
 # ---- rclpy stub ---------------------------------------------------------
@@ -196,6 +208,7 @@ def _install_tf2_ros_stub() -> None:
 
 _install_rclpy_stub()
 _install_tf2_ros_stub()
+_install_ament_stub()
 
 
 # ---- shared fixtures ----------------------------------------------------

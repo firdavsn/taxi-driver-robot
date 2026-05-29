@@ -789,8 +789,8 @@ class DriveController:
 
     def _check_robot_corridor(self, now_s: float) -> tuple[bool, bool]:
         """Inflate /robot_detections to body radius + test vs corridor."""
-        # Mirrors world.augment_robot_detections so autodrive stops on same
-        # chassis envelope planner routes around (raw scan sees only ~3.5cm tower).
+        # Mirrors world.set_robot_detections (body-radius disks) so autodrive
+        # stops on the same chassis envelope the planner routes around.
         cfg = self.cfg.corridor
         if not cfg.use_robot_detections:
             return True, True
