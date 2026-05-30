@@ -320,7 +320,6 @@ class PlannerNode(RclpyNode):
                     world.clear_obstacle_map()
                 else:
                     world.reset_dyn_mask()
-            self._replan_attempts = 0
             self._responded_blocked_path_id = -1
             self._scans_since_last_replan = 0
             self._pending_initial_plan = False     # line 258/264 re-sets on fail
@@ -534,25 +533,15 @@ class PlannerNode(RclpyNode):
 
             path = self._try_plan(self.last_goal_msg, planner=planner)
 
-            # Clear-and-retry: first try uses full dyn_mask; if blocked, retry
-            # once w/ dyn_mask reset (log-odds preserved, so next attempt will
-            # re-commit). Matches old behavior where each attempt got two shots
-            # at different obstacle operating points before counting as failed.
-            # Budget unchanged: this is the SAME attempt, just a second pass.
-            if path is None:
-                world.reset_dyn_mask()      # drops log-odds layer; _robot_mask kept
-                path = self._try_plan(self.last_goal_msg, planner=planner)
-                if path is not None:
-                    self.get_logger().info(
-                        f"[replan] attempt {self._replan_attempts} found path "
-                        f"on clear-dyn retry")
-
             if path is not None:
                 self._responded_blocked_path_id = self._status_path_id
                 self._publish_and_finalize_path(path, goal_pt, stamp)
                 return
 
-            # Plan failed -- wait for more scans and retry.
+            # Plan failed -- hold last path; await fresh scans, then retry.
+            # No clear-dyn fallback: erasing the dyn layer to "rescue" a
+            # blocked goal just routes straight through the obstacle. Match
+            # cb_goal's clean-fail behavior instead.
             self.get_logger().warn(
                 f"[replan] failed; awaiting "
                 f"{PLANNER_CONFIG.obstacle.scan_count} new scans before retry")
