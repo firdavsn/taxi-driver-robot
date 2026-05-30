@@ -205,6 +205,21 @@ class OccupancyGridWorld:
             self._logodds[v, u] = np.clip(self._logodds[v, u], lo, hi)
         return int(in_b.sum())
 
+    def decay_logodds(self, step: float,
+                      lo: float | None = None,
+                      hi: float | None = None) -> None:
+        """Subtract `step` from ALL log-odds cells (ambient time-based forgetting).
+
+        Observed-free decay only touches cells a beam swept this scan; this fades
+        cells the beams no longer see (out of FOV / occluded / behind bot). Caller
+        ticks it once per scan. No-op if step==0; clamps to [lo, hi] if given.
+        """
+        if step == 0.0:
+            return
+        self._logodds -= np.float32(step)
+        if lo is not None or hi is not None:
+            np.clip(self._logodds, lo, hi, out=self._logodds)
+
     def commit_obstacles(self, threshold: float) -> int:
         """Threshold log-odds -> dyn_mask; _refresh + version++ iff changed."""
         new_dyn = self._logodds > float(threshold)

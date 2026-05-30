@@ -594,6 +594,13 @@ class PlannerNode(RclpyNode):
         wall_dist = self.world.dist_at_batch(xm, ym)
         keep = free & (wall_dist >= PLANNER_CONFIG.obstacle.wall_margin_m)
 
+        obs = PLANNER_CONFIG.obstacle
+        # Ambient time-decay: pull EVERY cell toward free each scan so phantom
+        # cells the beams no longer sweep (out of FOV / occluded / behind bot)
+        # still fade -- observed-free ray decay below only touches swept cells.
+        self.world.decay_logodds(obs.logodds_time_decay,
+                                 lo=obs.logodds_min, hi=obs.logodds_max)
+
         ou = int((self.start_pt.x() - self.world.ox) / self.world.res)
         ov = int((self.start_pt.y() - self.world.oy) / self.world.res)
         # Decay free cells along EVERY beam to its return (walls + dyn hits), not
