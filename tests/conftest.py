@@ -50,6 +50,16 @@ class _Msg:
         return val
 
 
+class _Vec3:
+    """Numeric Vector3 surrogate: .x/.y/.z default 0.0 (real floats)."""
+
+    def __init__(self, **kw: object) -> None:
+        self.x = 0.0
+        self.y = 0.0
+        self.z = 0.0
+        self.__dict__.update(kw)
+
+
 def _install_msg_pkg(pkg_name: str, msg_names: tuple[str, ...]) -> None:
     """Install <pkg_name>.msg with each name in msg_names = class(_Msg)."""
     if f"{pkg_name}.msg" in sys.modules:
@@ -64,13 +74,33 @@ def _install_msg_pkg(pkg_name: str, msg_names: tuple[str, ...]) -> None:
         "Float64MultiArray": ("data",),
         "Int32MultiArray": ("data",),
     }
+    # Names whose fields are numeric (need real 0.0, not lazy nested _Msg) so
+    # production arithmetic (e.g. msg.twist.twist.linear.x) works off-Pi.
+    VEC3_FIELDS = ("x", "y", "z")               # Vector3, Point
+    NUMERIC_FIELDS = {
+        "Vector3": VEC3_FIELDS,
+        "Point": VEC3_FIELDS,
+        "Pose2D": ("x", "y", "theta"),
+    }
+    # Names holding nested numeric Vector3 sub-msgs (Twist.linear/.angular).
+    VEC3_SUBMSG_FIELDS = {
+        "Twist": ("linear", "angular"),
+        "Accel": ("linear", "angular"),
+    }
     for n in msg_names:
         list_fields = LIST_FIELDS.get(n, ())
+        numeric_fields = NUMERIC_FIELDS.get(n, ())
+        vec3_submsgs = VEC3_SUBMSG_FIELDS.get(n, ())
 
-        def _make_init(_fields=list_fields):
+        def _make_init(_fields=list_fields, _nums=numeric_fields,
+                       _vec3s=vec3_submsgs):
             def __init__(self, **kw):
                 for f in _fields:
                     setattr(self, f, [])
+                for f in _nums:
+                    setattr(self, f, 0.0)
+                for f in _vec3s:
+                    setattr(self, f, _Vec3())
                 self.__dict__.update(kw)
             return __init__
         setattr(msg, n, type(n, (_Msg,), {"__init__": _make_init()}))
@@ -79,17 +109,26 @@ def _install_msg_pkg(pkg_name: str, msg_names: tuple[str, ...]) -> None:
     sys.modules[f"{pkg_name}.msg"] = msg
 
 
-_install_msg_pkg("geometry_msgs",
-                 ("Pose", "Point", "Quaternion", "Transform", "Vector3",
-                  "PoseArray", "PoseStamped", "PoseWithCovarianceStamped"))
-_install_msg_pkg("nav_msgs", ("OccupancyGrid", "Odometry", "Path"))
-_install_msg_pkg("sensor_msgs", ("LaserScan",))
-_install_msg_pkg("std_msgs",
-                 ("Bool", "Float64MultiArray", "Int32MultiArray",
-                  "MultiArrayDimension", "ColorRGBA"))
-_install_msg_pkg("visualization_msgs", ("Marker", "MarkerArray"))
-_install_msg_pkg("builtin_interfaces", ("Time",))
-_install_msg_pkg("game_msgs", ("GameState", "Ride"))
+def install_msg_stubs() -> None:
+    """Install all ROS msg-pkg stubs (idempotent). Re-callable after the
+    integration conftest purges sys.modules, so misc collection still resolves
+    geometry_msgs et al. regardless of conftest load order."""
+    _install_msg_pkg("geometry_msgs",
+                     ("Pose", "Point", "Quaternion", "Transform", "Vector3",
+                      "Twist", "Pose2D",
+                      "PoseArray", "PoseStamped", "PoseWithCovarianceStamped"))
+    _install_msg_pkg("nav_msgs", ("OccupancyGrid", "Odometry", "Path"))
+    _install_msg_pkg("sensor_msgs", ("LaserScan", "JointState"))
+    _install_msg_pkg("std_msgs",
+                     ("Bool", "Int64", "String",
+                      "Float64MultiArray", "Int32MultiArray",
+                      "MultiArrayDimension", "ColorRGBA"))
+    _install_msg_pkg("visualization_msgs", ("Marker", "MarkerArray"))
+    _install_msg_pkg("builtin_interfaces", ("Time",))
+    _install_msg_pkg("game_msgs", ("GameState", "Ride", "TaxiState"))
+
+
+install_msg_stubs()
 
 
 def _install_ament_stub() -> None:
