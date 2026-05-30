@@ -188,13 +188,21 @@ class OccupancyGridWorld:
     # ---- Obstacle map --------------------------------------------------
 
     def accumulate_scan_logodds(self, xs: np.ndarray, ys: np.ndarray,
-                                l_hit: float) -> int:
-        """+l_hit at each hit cell (world-frame, prefiltered). Returns in-bounds count."""
+                                l_hit: float,
+                                lo: float | None = None,
+                                hi: float | None = None) -> int:
+        """+l_hit at each hit cell (world-frame, prefiltered). Returns in-bounds count.
+
+        lo/hi clamp touched cells -> bounded clear time (else saturated cells
+        never decay below threshold). Omit both to leave log-odds unbounded.
+        """
         u = ((xs - self.ox) / self.res).astype(np.intp)
         v = ((ys - self.oy) / self.res).astype(np.intp)
         in_b = (u >= 0) & (u < self.W) & (v >= 0) & (v < self.H)
         u, v = u[in_b], v[in_b]
         np.add.at(self._logodds, (v, u), np.float32(l_hit))
+        if lo is not None or hi is not None:
+            self._logodds[v, u] = np.clip(self._logodds[v, u], lo, hi)
         return int(in_b.sum())
 
     def commit_obstacles(self, threshold: float) -> int:

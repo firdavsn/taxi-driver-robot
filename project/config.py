@@ -64,6 +64,8 @@ class ObstacleMapConfig:
     logodds_hit:        float = 0.85    # per-beam increment
     logodds_decay:      float = 0.10    # per-beam decay
     logodds_threshold:  float = 1.70    # mark-blocked thresh
+    logodds_min:        float = 0.0     # clamp floor: no "free credit" -> stays responsive
+    logodds_max:        float = 2.0     # clamp ceil: cell clears in ~(max-thresh)/decay free sweeps
     wall_margin_m:      float = 0.05    # min EDT dist from static wall (reject loc noise)
     scan_max_range_m:   float = 1.5     # max lidar range
     pub_hz:             float = 1.0     # /obstacle_map pub rate

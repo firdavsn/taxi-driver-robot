@@ -459,7 +459,7 @@ class PlannerNode(RclpyNode):
                         continue
                     self._standoff_map[pt] = sp
                 inserted = self.planner.insert_node(sp[0], sp[1])
-                self.get_logger().info(
+                self.get_logger().debug(
                     f"[ride_pin] {'inserted' if inserted else 'skipped'} "
                     f"standoff ({sp[0]:.2f}, {sp[1]:.2f}) "
                     f"for ride pt ({pt[0]:.2f}, {pt[1]:.2f})")
@@ -596,12 +596,13 @@ class PlannerNode(RclpyNode):
 
         ou = int((self.start_pt.x() - self.world.ox) / self.world.res)
         ov = int((self.start_pt.y() - self.world.oy) / self.world.res)
-        hu = ((xm[keep] - self.world.ox) / self.world.res).astype(np.intp)
-        hv = ((ym[keep] - self.world.oy) / self.world.res).astype(np.intp)
-        # Per-beam Bresenham -> ndarray; concat all beams (avoids per-cell appends).
-        # [:-1] excludes the hit cell (accumulated separately as +logodds_hit).
+        # Decay free cells along EVERY beam to its return (walls + dyn hits), not
+        # just dyn hits -- else a phantom cell w/ nothing dynamic beyond it never
+        # gets a decay ray and persists forever. [:-1] excludes the return cell.
+        hu_all = ((xm - self.world.ox) / self.world.res).astype(np.intp)
+        hv_all = ((ym - self.world.oy) / self.world.res).astype(np.intp)
         free_arrays: list[np.ndarray] = []
-        for hu_i, hv_i in zip(hu, hv):
+        for hu_i, hv_i in zip(hu_all, hv_all):
             cells = self.world._bresenham(ou, ov, int(hu_i), int(hv_i))[:-1]
             if cells:
                 free_arrays.append(np.asarray(cells, dtype=np.intp))
@@ -612,10 +613,16 @@ class PlannerNode(RclpyNode):
         else:
             free_xs = np.array([]) * self.world.res + self.world.ox
             free_ys = np.array([]) * self.world.res + self.world.oy
-        self.world.accumulate_scan_logodds(free_xs, free_ys, -PLANNER_CONFIG.obstacle.logodds_decay)
+        obs = PLANNER_CONFIG.obstacle
+        self.world.accumulate_scan_logodds(
+            free_xs, free_ys, -obs.logodds_decay,
+            lo=obs.logodds_min, hi=obs.logodds_max)
 
+        # +hit only at dyn hits (free, away from static walls) -- walls must not
+        # pollute _dyn_mask.
         return self.world.accumulate_scan_logodds(
-            xm[keep], ym[keep], PLANNER_CONFIG.obstacle.logodds_hit)
+            xm[keep], ym[keep], obs.logodds_hit,
+            lo=obs.logodds_min, hi=obs.logodds_max)
 
     def _try_plan(self, goal_msg: PoseStamped,
                   planner: Planner | None = None) -> list[PNode] | None:
