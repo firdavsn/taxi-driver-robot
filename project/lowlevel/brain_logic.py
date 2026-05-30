@@ -1483,6 +1483,27 @@ class BrainLogic:
             cfg=self.cfg,
         )
 
+        # --- fallback diagnostic ---
+        # Empty cab + score 0 == the solver found no scoreable plan and the
+        # fallback fired (no pending ride passed round_trip <= time_left).
+        # Per ride: UNREACH(p/d) = that leg hit unreachable_cost (PRM gap,
+        # cause 1); rt=Xs = finite round-trip > time_left (overestimate,
+        # cause 2). tl = time_left for reference.
+        if logger and not carried and best_score <= 0.0 and pending:
+            uc    = self.cfg.unreachable_cost
+            speed = self.cfg.effective_speed_mps
+            parts = []
+            for i in range(len(carried), n_rides):
+                d_pick = dist[robot_snap][pickups[i]]
+                d_trip = dist[pickups[i]][dropoffs[i]]
+                if d_pick >= uc or d_trip >= uc:
+                    tag = f"UNREACH({'p' if d_pick >= uc else ''}"\
+                          f"{'d' if d_trip >= uc else ''})"
+                else:
+                    tag = f'rt={(d_pick + d_trip) / speed:.1f}s'
+                parts.append(f'{labels.get(i, i)} {tag} tl={time_left[i]:.0f}s')
+            logger.warn('fallback DIAG: ' + ' | '.join(parts))
+
         # Drop the synthetic ('start', -1, robot_snap) entry; plan_seq[0] is
         # always the current step to execute.
         self.plan_seq    = deque(best_seq[1:])
