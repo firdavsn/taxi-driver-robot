@@ -5,8 +5,10 @@ Scan -> other-bot lidar-tower centers w/ rolling-window debounce.
 
 Node:        /detect
 Subscribe:   /scan, /pose_estimate, /odom, /map (TRANSIENT_LOCAL)
-Publish:     /robot_detections          PoseArray
-             /robot_detections_markers  MarkerArray
+Publish:     /robot_detections              PoseArray   (stability-gated)
+             /robot_detections_markers      MarkerArray
+             /raw_robot_detections          PoseArray   (pre-gate; FPs OK)
+             /raw_robot_detections_markers  MarkerArray
 """
 import time
 import traceback
@@ -30,7 +32,7 @@ from shared169.planartransform  import PlanarTransform
 from project.config import DETECTOR_CONFIG, MAP_CONFIG
 from project.lowlevel.detection_tracker import DetectionTracker
 from project.lowlevel.world    import OccupancyGridWorld
-from project.nodes.util         import MarkersCreator, ORANGE, TRANSLUCENT
+from project.nodes.util         import MarkersCreator, ORANGE, RED, TRANSLUCENT
 
 
 class DetectorNode(RclpyNode):
@@ -58,6 +60,11 @@ class DetectorNode(RclpyNode):
         self.pub = self.create_publisher(PoseArray, 'robot_detections', 10)
         self.pub_markers = self.create_publisher(
             MarkerArray, 'robot_detections_markers', 1)
+        # Pre-gate dets for the collision check: FPs are cheaper than a crash.
+        self.pub_raw = self.create_publisher(
+            PoseArray, 'raw_robot_detections', 10)
+        self.pub_raw_markers = self.create_publisher(
+            MarkerArray, 'raw_robot_detections_markers', 1)
         self.create_subscription(
             PoseStamped, 'pose_estimate', self.cb_pose, 10)
         self.create_subscription(Odometry, 'odom', self.cb_odom, 10)
@@ -120,8 +127,12 @@ class DetectorNode(RclpyNode):
         now_ns = self.get_clock().now().nanoseconds
         stable = self.tracker.update(now_ns, raw)
 
-        self._publish(msg.header.stamp, stable)
-        self._publish_markers(msg.header.stamp, stable)
+        self._publish(self.pub_raw, msg.header.stamp, raw)
+        self._publish_markers(self.pub_raw_markers, msg.header.stamp, raw,
+                              ns='raw_robot_detections', color=RED)
+        self._publish(self.pub, msg.header.stamp, stable)
+        self._publish_markers(self.pub_markers, msg.header.stamp, stable,
+                              ns='robot_detections', color=ORANGE)
 
         self._cb_times_ms.append((time.perf_counter() - t0) * 1000.0)
         self._maybe_log_perf()
@@ -176,28 +187,29 @@ class DetectorNode(RclpyNode):
         mask[vs[in_b], us[in_b]] = True
         return mask, (ox, oy)
 
-    def _publish(self, stamp, stable: list) -> None:
+    def _publish(self, pub, stamp, dets: list) -> None:
         msg = PoseArray()
         msg.header.stamp = stamp
         msg.header.frame_id = 'map'
-        for (cx, cy, _r) in stable:
+        for (cx, cy, _r) in dets:
             p = Pose()
             p.position.x = cx
             p.position.y = cy
             p.orientation.w = 1.0
             msg.poses.append(p)
-        self.pub.publish(msg)
+        pub.publish(msg)
 
-    def _publish_markers(self, stamp, stable: list) -> None:
+    def _publish_markers(self, pub, stamp, dets: list, *,
+                         ns: str, color: tuple) -> None:
         """SPHERE_LIST @ body_radius_m. Always re-pubbed (incl. empty) to clear."""
-        pts = [(cx, cy) for (cx, cy, _r) in stable]
+        pts = [(cx, cy) for (cx, cy, _r) in dets]
         mc = MarkersCreator(self)
         mc.add_sphere_list(
-            pts, ns='robot_detections', id=0,
+            pts, ns=ns, id=0,
             frame_id='map', stamp=stamp,
             radius=self.cfg.robot_body_radius_m,
-            color=(ORANGE[0], ORANGE[1], ORANGE[2], TRANSLUCENT))
-        mc.publish(self.pub_markers)
+            color=(color[0], color[1], color[2], TRANSLUCENT))
+        mc.publish(pub)
 
     def _maybe_log_perf(self) -> None:
         """Log P50/P95 cb_scan wall time every 5s. Drops if < 10 samples."""

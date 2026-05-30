@@ -6,7 +6,7 @@ ROS2 adapter for DriveController (project.lowlevel.controls). Owns subs/pubs
 + TF + marker/status publishing; all control logic lives in DriveController.
 
 Node:         /autodrive
-Subscribe:    /odom, /scan, /path, /robot_detections,
+Subscribe:    /odom, /scan, /path, /raw_robot_detections,
               /goal_pose (disabled by default),
               /trajopt/{traj_states, traj_controls, qp_infeasible}
 Publish:      /cmd_vel, /autodrive/{corridor_marker, goal_marker},
@@ -82,7 +82,7 @@ class AutoDriveNode(Node):
             LaserScan, 'scan', self.cb_scan, 1,
             callback_group=slowgroup)
         self.subdet  = self.create_subscription(
-            PoseArray, 'robot_detections', self.cb_robot_detections, 10,
+            PoseArray, 'raw_robot_detections', self.cb_robot_detections, 10,
             callback_group=slowgroup)
 
         if AUTODRIVE_CONFIG.driving_strategy == 'trajopt':
@@ -195,7 +195,7 @@ class AutoDriveNode(Node):
         self._publish_corridor_marker(msg.header)
 
     def cb_robot_detections(self, msg: PoseArray) -> None:
-        """/robot_detections: cache dets + frame in ctrl."""
+        """/raw_robot_detections: cache dets + frame in ctrl."""
         self._dets_frame = msg.header.frame_id or 'map'
         dets = [(p.position.x, p.position.y) for p in msg.poses]
         self.ctrl.set_robot_detections(dets, self._now_s())
