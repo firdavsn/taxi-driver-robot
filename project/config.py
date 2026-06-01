@@ -338,7 +338,7 @@ class PlannerNodeConfig:
         # Pre-built roadmap; None = build fresh on 1st plan().
         # Filename rel to pkgdir('project')/cache, or absolute path.
         # Regen: build_prm_cache + colcon build. cb_map raises on drift.
-        prm_cache_path = 'churchsidemaze1.prm.npz',
+        prm_cache_path = 'churchsidemaze2.prm.npz',   # must match map_file maze
         use_surgical_dyn_diff   = True,    # see PlannerConfig docstring
         dyn_diff_fallback_frac  = 0.05,
     ))

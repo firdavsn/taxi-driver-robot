@@ -20,12 +20,30 @@ from project.lowlevel.world import OccupancyGridWorld
 
 
 def _default_out(map_yaml: str) -> str:
-    """src/project/cache/<stem>.prm.npz rel to this script's pkg root."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    pkg_root = os.path.abspath(os.path.join(here, '..', '..'))
-    cache_dir = os.path.join(pkg_root, 'cache')
+    """src/project/cache/<stem>.prm.npz, located via the workspace source tree.
+
+    Resolved by walking up from CWD for src/project/ -- NOT rel to __file__,
+    which under `ros2 run` is the installed copy => would land in
+    install/.../site-packages/cache (a file no node ever reads). Errors if no
+    source tree is found; pass --out explicitly in that case.
+    """
     stem = os.path.splitext(os.path.basename(map_yaml))[0]
-    return os.path.join(cache_dir, f"{stem}.prm.npz")
+    d = os.getcwd()
+    while True:
+        src_pkg = os.path.join(d, 'src', 'project')
+        if os.path.isdir(src_pkg):
+            out = os.path.join(src_pkg, 'cache', f"{stem}.prm.npz")
+            break
+        parent = os.path.dirname(d)
+        if parent == d:
+            raise SystemExit(
+                "error: cannot locate src/project/ from CWD; run from the "
+                "workspace root or pass --out explicitly.")
+        d = parent
+    # Belt-and-suspenders: never write a default into an install tree.
+    if 'site-packages' in out.split(os.sep):
+        raise SystemExit(f"error: refusing default output into install: {out}")
+    return out
 
 
 def _resolve_pgm(map_yaml: str) -> str:
