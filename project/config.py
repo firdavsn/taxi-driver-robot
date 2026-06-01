@@ -26,7 +26,7 @@ class RobotConfig:
 @dataclass
 class MapConfig:
     """Static occupancy map. map_file rel to shared169 share/.../maps/."""
-    map_file:           str = 'maps/churchsidemaze1.yaml'
+    map_file:           str = 'maps/churchsidemaze2.yaml'
     wall_threshold_pct: int = 50    # cell > this -> wall
 
 
