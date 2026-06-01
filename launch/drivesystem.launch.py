@@ -71,13 +71,6 @@ def generate_launch_description():
         output     = 'screen',
         on_exit    = Shutdown())
 
-    node_plan = Node(
-        name       = 'plan',
-        package    = 'project',
-        executable = 'plan',
-        output     = 'screen',
-        on_exit    = Shutdown())
-
     node_detect = Node(
         name       = 'detect',
         package    = 'project',
@@ -109,7 +102,20 @@ def generate_launch_description():
             output     = 'screen',
             arguments  = ['-d', rvizcfg],
             on_exit    = Shutdown())
+        
+        node_plan = Node(
+            name       = 'plan',
+            package    = 'project',
+            executable = 'plan',
+            output     = 'screen',
+            on_exit    = Shutdown())
 
+        node_brain = Node(
+            name       = 'brain',
+            package    = 'project',
+            executable = 'brain',
+            output     = 'screen',
+            on_exit    = Shutdown())
         
         ####### Map Server and Lifecycle Manager #############################
 
