@@ -156,7 +156,7 @@ class PlannerNode(RclpyNode):
         # Publish-on-change gates (TRANSIENT_LOCAL latches handle late subs).
         self._last_pub_world_version_obstacle: int = -1
         self._last_pub_world_version_dyn:      int = -1
-        self._last_pub_prm_nodes_id:           int = -1
+        self._last_pub_graph_epoch:            int = -1
 
         latched_qos = QoSProfile(
             durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
@@ -325,18 +325,20 @@ class PlannerNode(RclpyNode):
             self._responded_blocked_path_id = -1
             self._scans_since_last_replan = 0
             self._pending_initial_plan = False     # line 258/264 re-sets on fail
+        if new_goal:
+            self._prm_augments_this_goal = 0       # reset failure-augment budget
         self.last_goal_msg = msg
 
-        # Initial plan: refresh the TTL-gated robot layer, re-seed PRM on goal.
+        # Refresh TTL-gated robot layer. No invalidate: roadmap persists, version
+        # bump routes the next plan through the surgical diff.
         if world is not None and PLANNER_CONFIG.obstacle.use_robot_detections:
             world.set_robot_detections(
                 self._robot_dets_map(), DETECTOR_CONFIG.robot_body_radius_m)
-        planner.set_seed(self.cfg.seed)
-        planner.invalidate_prm()
         path = self._try_plan(msg, planner=planner)
         if path is None or len(path) < 2:
             self.logger.warn(
                 f"No path ({self.algorithm!r}); empty Path, will retry in 1s")
+            self._augment_prm_on_failure(planner)
             self._publish_empty_path(msg.header.stamp)
             self._pending_initial_plan = True
             return
@@ -527,12 +529,7 @@ class PlannerNode(RclpyNode):
                 self.logger.debug(
                     f"[replan] replanning ({robots} robot cell(s))")
 
-            # Invalidate PRM so each retry samples a fresh set of nodes.
-            # Use time-based entropy so repeated retries aren't identical.
-            if self.cfg.seed is not None:
-                planner.set_seed(int(time.monotonic() * 1000) & 0xFFFFFF)
-            planner.invalidate_prm()
-
+            # No invalidate: roadmap persists; committed version bump -> surgical diff.
             path = self._try_plan(self.last_goal_msg, planner=planner)
 
             if path is not None:
@@ -540,10 +537,11 @@ class PlannerNode(RclpyNode):
                 self._publish_and_finalize_path(path, goal_pt, stamp)
                 return
 
-            # Plan failed -- hold last path; await fresh scans, then retry.
-            # No clear-dyn fallback: erasing the dyn layer to "rescue" a
-            # blocked goal just routes straight through the obstacle. Match
-            # cb_goal's clean-fail behavior instead.
+            self._augment_prm_on_failure(planner)   # fresh samples (escape hatch)
+            # Plan failed -- hold last path; await fresh scans, then retry. No
+            # clear-dyn fallback: erasing the dyn layer to "rescue" a blocked
+            # goal just routes straight through the obstacle. Match cb_goal's
+            # clean-fail behavior instead.
             self.logger.warn(
                 f"[replan] failed; awaiting "
                 f"{PLANNER_CONFIG.obstacle.scan_count} new scans before retry")
@@ -555,6 +553,22 @@ class PlannerNode(RclpyNode):
             traceback.print_exc()
             # Bump dedup so we don't 50 Hz loop on a repro'd exception.
             self._responded_blocked_path_id = self._status_path_id
+
+    def _augment_prm_on_failure(self, planner) -> None:
+        """Append fresh PRM samples after a failed plan (extend_prm, append-only).
+
+        Bounded per goal (_prm_augments_this_goal); reseeds w/ entropy.
+        """
+        extra = int(getattr(self.cfg, 'retry_extra_samples', 0))
+        if extra <= 0:
+            return
+        done = getattr(self, '_prm_augments_this_goal', 0)
+        if done >= 5:                     # cap: <= 5*extra new nodes per goal
+            return
+        self._prm_augments_this_goal = done + 1
+        if self.cfg.seed is not None:
+            planner.set_seed(int(time.monotonic() * 1000) & 0xFFFFFF)
+        planner.extend_prm(extra)
 
     def _robot_dets_map(self) -> list[tuple[float, float]]:
         """Latest detection centers in map frame (TF-convert iff frame != map)."""
@@ -687,14 +701,18 @@ class PlannerNode(RclpyNode):
         self.pubobsmap.publish(msg)
 
     def cb_pub_prm_samples(self) -> None:
-        """Pub PRM nodes (magenta) + edges (blue); gated on rebuild (id())."""
-        nodes = self.planner.prm_nodes() if self.planner is not None else None
+        """Pub PRM nodes (magenta) + edges (blue); gated on graph_epoch()
+        (id(_prm_nodes) goes stale once rebuilds stop -- in-place extend/insert).
+        """
+        if self.planner is None:
+            return
+        nodes = self.planner.prm_nodes()
         if nodes is None:
             return
-        node_id = id(nodes)
-        if node_id == self._last_pub_prm_nodes_id:
+        epoch = self.planner.graph_epoch()
+        if epoch == self._last_pub_graph_epoch:
             return
-        self._last_pub_prm_nodes_id = node_id
+        self._last_pub_graph_epoch = epoch
         mc = MarkersCreator(self)
         mc.add_points([(n.x, n.y) for n in nodes],
                       ns='prm_samples', frame_id='map',
