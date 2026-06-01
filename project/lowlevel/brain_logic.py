@@ -1245,7 +1245,7 @@ class BrainLogic:
             # Step 7 -- replan.
             # Inputs changed (new ride appeared, ride expired, PRM rebuilt,
             # or periodic replan period elapsed). Run the full solver.
-            self._replan(robot_snap, pending, carried, key, w.prm_adj, logger)
+            self._replan(robot_snap, pending, carried, key, w.prm_adj, w.other_robots, logger)
         new_score = self.plan_score
 
         # Guard: solver returned no sequence (shouldn't happen if inputs is
@@ -1376,8 +1376,6 @@ class BrainLogic:
         for r in w.cab_rides:
             if r.key in self._blacklisted_rides:
                 continue
-            if self._is_ride_near_robots(r.start_point, r.end_point, w.other_robots):
-                continue
             # Use standoff map first, then nearest-neighbor snap as fallback.
             pu = _snap_ride_pt(r.start_point, w.standoff_map, w.prm_nodes)
             do = _snap_ride_pt(r.end_point,   w.standoff_map, w.prm_nodes)
@@ -1395,8 +1393,6 @@ class BrainLogic:
         pending = []
         for r in w.game_rides:
             if r.key in carried_keys or r.key in self._blacklisted_rides:
-                continue
-            if self._is_ride_near_robots(r.start_point, r.end_point, w.other_robots):
                 continue
             pu = _snap_ride_pt(r.start_point, w.standoff_map, w.prm_nodes)
             do = _snap_ride_pt(r.end_point,   w.standoff_map, w.prm_nodes)
@@ -1420,7 +1416,7 @@ class BrainLogic:
         )
         return robot_snap, pending, carried, key
 
-    def _replan(self, robot_snap, pending, carried, key, adj, logger=None) -> None:
+    def _replan(self, robot_snap, pending, carried, key, adj, other_robots, logger=None) -> None:
         """Run the route solver and cache its output.
 
         Called whenever plan_key != the current key (inputs changed).
@@ -1446,9 +1442,12 @@ class BrainLogic:
         dropoffs  = [r[2] for r in all_rides]   # snapped dropoff nodes
         prices    = [r[6] for r in all_rides]
         time_left = [r[7] for r in all_rides]
+        # true_pickups: raw (unsnapped) pickup locations for computing enemy proximity
+        true_pu_pts = [r[3] for r in all_rides]
         # p_other: probability another robot claims ride i before us.
-        # Stub at 0.0 until a competitor-estimator is wired in.
-        p_other   = [0.0] * len(all_rides)
+        # Computed from proximity of pickup point to detected enemy robots.
+        p_other   = [self._compute_enemy_probability(pt, other_robots)
+                     for pt in true_pu_pts]
         labels    = {i: r[0] for i, r in enumerate(all_rides)}
         ride_keys = {i: r[5] for i, r in enumerate(all_rides)}
 
@@ -1549,32 +1548,35 @@ class BrainLogic:
         self.plan_seq = deque(s for s in self.plan_seq if s[1] != idx)
         self.plan_key = None   # force replan next tick without this ride
 
-    def _is_ride_near_robots(self, pickup_pt: tuple[float, float],
-                             dropoff_pt: tuple[float, float],
-                             other_robots: list[tuple[float, float]]) -> bool:
-        """Check if ride endpoints are within exclusion radius of other robots.
+    def _compute_enemy_probability(self, pickup_pt: tuple[float, float],
+                                     other_robots: list[tuple[float, float]]) -> float:
+        """Compute probability that an enemy robot claims this ride.
 
-        Returns True if either pickup or dropoff is closer than
-        _robot_proximity_m to any detected other robot. Rides near other
-        robots are excluded from planning to avoid congestion.
+        Based on proximity of the pickup point to detected enemy robots.
+        Uses a distance-normalized model: p = min_dist / (min_dist + threshold).
+        This gives:
+          - At distance 0: p = 0.0 (enemy at pickup, we can't win)
+          - At threshold distance: p = 0.5 (even odds)
+          - At large distance: p → 0.0 (low competition)
+
+        Returns a value in [0.0, 1.0] representing the probability that
+        an enemy robot will claim this ride before us.
         """
         if not other_robots:
-            return False
+            return 0.0
 
+        # Find minimum distance from pickup to any enemy robot
+        min_dist = float('inf')
         for robot_x, robot_y in other_robots:
-            # Check distance to pickup point
-            pu_dist = ((pickup_pt[0] - robot_x) ** 2 +
-                       (pickup_pt[1] - robot_y) ** 2) ** 0.5
-            if pu_dist < self._robot_proximity_m:
-                return True
+            dist = ((pickup_pt[0] - robot_x) ** 2 +
+                    (pickup_pt[1] - robot_y) ** 2) ** 0.5
+            if dist < min_dist:
+                min_dist = dist
 
-            # Check distance to dropoff point
-            do_dist = ((dropoff_pt[0] - robot_x) ** 2 +
-                       (dropoff_pt[1] - robot_y) ** 2) ** 0.5
-            if do_dist < self._robot_proximity_m:
-                return True
-
-        return False
+        # Use threshold from config; default to 5.0 m
+        threshold = self.cfg.robot_enemy_proximity_threshold_m
+        # p = min_dist / (min_dist + threshold)
+        return min_dist / (min_dist + threshold)
 
     # -----------------------------------------------------------------------
     # Telemetry helpers (data for /brain/status → dashboard)

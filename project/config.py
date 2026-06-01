@@ -407,6 +407,9 @@ class BrainLogicConfig:
 
     # Ride filtering: other-robot collision avoidance (disabled for now)
     robot_exclusion_radius_m: float = 1.0  # blacklist rides within this distance of other robots [m]
+    
+    # Enemy proximity probability: distance at which enemy probability = 0.5
+    robot_enemy_proximity_threshold_m: float = 5.0  # threshold distance for enemy probability calculation [m]
 
 
 BRAIN_LOGIC_CONFIG = BrainLogicConfig()
