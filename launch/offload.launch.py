@@ -34,7 +34,7 @@ def generate_launch_description():
         package    = 'rviz2',
         executable = 'rviz2',
         output     = 'screen',
-        arguments  = ['-d', rvizcfg],
+        arguments  = ['-d', rvizcfg, '--ros-args', '--log-level', 'rviz:=WARN'],
         on_exit    = Shutdown())
 
 

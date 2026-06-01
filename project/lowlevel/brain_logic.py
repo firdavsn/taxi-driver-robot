@@ -1224,7 +1224,8 @@ class BrainLogic:
                     return Action.noop(log='DETECT: detection failed; gave up ride')
 
             # Still waiting (dwell or rotation pause not yet elapsed).
-            return Action.noop(log=f'DETECT dwell={dwell:.1f}s')
+            # return Action.noop(log=f'DETECT dwell={dwell:.1f}s')
+            return
 
         # Step 6 -- plan inputs.
         # Snap the robot and all ride endpoints to PRM nodes and compute a
