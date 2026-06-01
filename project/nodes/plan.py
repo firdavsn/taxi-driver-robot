@@ -99,6 +99,8 @@ class PlannerNode(RclpyNode):
         self.last_goal_msg: PoseStamped | None = None
         self.map_origin: tuple[float, float] = (0.0, 0.0)
         self.map_resolution: float = 0.0
+        
+        self.logger = self.get_logger()
 
         # /robot_detections cache -> _robot_mask via cb_update_robot_layer
         # (TTL-gated). Stamp gates staleness: if detect drops out,
@@ -133,7 +135,7 @@ class PlannerNode(RclpyNode):
         self.mpc = MpcController(
             TRAJOPT_CONFIG.trajopt, AUTODRIVE_CONFIG.v_max_auto,
             AUTODRIVE_CONFIG.wz_max_auto, AUTODRIVE_CONFIG.t_drive_s,
-            self.get_logger())
+            self.logger)
 
         # MPC jitter telemetry.
         self._mpc_last_tick:    float | None = None
@@ -231,7 +233,7 @@ class PlannerNode(RclpyNode):
         self.tflisten = tf2_ros.TransformListener(
             self.tfBuffer, self, spin_thread=True)
 
-        self.get_logger().info(
+        self.logger.info(
             f"Planner running (algorithm={self.algorithm!r}, "
             f"clearance={self.cfg.clearance_m:.2f}m, "
             f"obstacle scans={PLANNER_CONFIG.obstacle.scan_count})")
@@ -253,9 +255,9 @@ class PlannerNode(RclpyNode):
         self.world = OccupancyGridWorld.build(
             occupied=occupied, resolution=info.resolution,
             origin_xy=self.map_origin, clearance_m=self.cfg.clearance_m)
-        self.planner = Planner(self.world, self.get_logger(), self.cfg)
+        self.planner = Planner(self.world, self.logger, self.cfg)
         self._standoff_map.clear()
-        self.get_logger().info(
+        self.logger.info(
             f"Map loaded: {W}x{H} @ {info.resolution:.4f} m/cell, "
             f"origin=({self.map_origin[0]:.2f}, {self.map_origin[1]:.2f})")
         # Opt-in cache load; rel paths resolve to pkgdir('project')/cache.
@@ -269,7 +271,7 @@ class PlannerNode(RclpyNode):
             try:
                 self.planner.load_prm_cache(cpath, map_yaml=map_yaml)
             except prm_cache.PRMCacheMismatchError as e:
-                self.get_logger().error(
+                self.logger.error(
                     f"PRM cache mismatch -- rebuild required:\n{e}")
                 raise
 
@@ -286,14 +288,14 @@ class PlannerNode(RclpyNode):
     def cb_initialpose(self, msg: PoseWithCovarianceStamped) -> None:
         """Debug: log if clicked pose is free in world."""
         if self.world is None:
-            self.get_logger().warn("initialpose before /map; ignoring")
+            self.logger.warn("initialpose before /map; ignoring")
             return
         base_in_map = self._to_map(msg.pose, frame=msg.header.frame_id)
         if base_in_map is None:
             return
         x, y = base_in_map.x(), base_in_map.y()
         is_free = self.world.is_free(x, y)
-        self.get_logger().info(
+        self.logger.debug(
             f"Initial pose at ({x:.2f}, {y:.2f}) is "
             f"{'FREE' if is_free else 'OCCUPIED'} in the world"
         )
@@ -305,7 +307,7 @@ class PlannerNode(RclpyNode):
         # Snapshot world/planner: cb_map (cg_io) can rebind these mid-call.
         world, planner = self.world, self.planner
         if planner is None or self.start_pt is None:
-            self.get_logger().warn("Goal before /map or /pose; ignoring")
+            self.logger.warn("Goal before /map or /pose; ignoring")
             return
 
         # Pose-content equality (NOT msg-identity): ROS msg objects are fresh
@@ -333,7 +335,7 @@ class PlannerNode(RclpyNode):
         planner.invalidate_prm()
         path = self._try_plan(msg, planner=planner)
         if path is None or len(path) < 2:
-            self.get_logger().warn(
+            self.logger.warn(
                 f"No path ({self.algorithm!r}); empty Path, will retry in 1s")
             self._publish_empty_path(msg.header.stamp)
             self._pending_initial_plan = True
@@ -363,7 +365,7 @@ class PlannerNode(RclpyNode):
             return
         if self.last_goal_msg is None or self.world is None or self.start_pt is None:
             return
-        self.get_logger().info("[replan] retrying initial plan")
+        self.logger.info("[replan] retrying initial plan")
         self.cb_goal(self.last_goal_msg)
 
     # ---- Replan flow --------------------------------------------------
@@ -453,13 +455,13 @@ class PlannerNode(RclpyNode):
                     else:
                         sp = self.world.nearest_free(pt[0], pt[1], max_radius_m=1.0)
                     if sp is None:
-                        self.get_logger().warn(
+                        self.logger.warn(
                             f"[ride_pin] no free cell near "
                             f"({pt[0]:.2f}, {pt[1]:.2f}); skipping")
                         continue
                     self._standoff_map[pt] = sp
                 inserted = self.planner.insert_node(sp[0], sp[1])
-                self.get_logger().debug(
+                self.logger.debug(
                     f"[ride_pin] {'inserted' if inserted else 'skipped'} "
                     f"standoff ({sp[0]:.2f}, {sp[1]:.2f}) "
                     f"for ride pt ({pt[0]:.2f}, {pt[1]:.2f})")
@@ -498,7 +500,7 @@ class PlannerNode(RclpyNode):
             goal_pt = self._to_map(
                 self.last_goal_msg, self.last_goal_msg.header.frame_id)
             if goal_pt is None:
-                self.get_logger().warn("[replan] goal TF unavailable; aborting")
+                self.logger.warn("[replan] goal TF unavailable; aborting")
                 # Bump dedup so we don't 50 Hz loop on TF outage.
                 self._responded_blocked_path_id = self._status_path_id
                 return
@@ -519,10 +521,10 @@ class PlannerNode(RclpyNode):
             # wholesale-replaces _dyn_mask, so stale evidence drops on its own.
             if obs.use_logodds:
                 blocked = world.commit_obstacles(obs.logodds_threshold)
-                self.get_logger().info(
+                self.logger.debug(
                     f"[replan] {blocked} cells committed, {robots} robot cell(s)")
             else:
-                self.get_logger().info(
+                self.logger.debug(
                     f"[replan] replanning ({robots} robot cell(s))")
 
             # Invalidate PRM so each retry samples a fresh set of nodes.
@@ -542,14 +544,14 @@ class PlannerNode(RclpyNode):
             # No clear-dyn fallback: erasing the dyn layer to "rescue" a
             # blocked goal just routes straight through the obstacle. Match
             # cb_goal's clean-fail behavior instead.
-            self.get_logger().warn(
+            self.logger.warn(
                 f"[replan] failed; awaiting "
                 f"{PLANNER_CONFIG.obstacle.scan_count} new scans before retry")
             # Bump dedup on every non-success exit: w/o this, fresh_path stays
             # True and fires _do_replan at 50 Hz.
             self._responded_blocked_path_id = self._status_path_id
         except Exception as ex:
-            self.get_logger().error(f"[replan] unexpected exception: {ex}")
+            self.logger.error(f"[replan] unexpected exception: {ex}")
             traceback.print_exc()
             # Bump dedup so we don't 50 Hz loop on a repro'd exception.
             self._responded_blocked_path_id = self._status_path_id
@@ -568,7 +570,7 @@ class PlannerNode(RclpyNode):
             tf = self.tfBuffer.lookup_transform(
                 'map', self._robot_dets_frame, Time())
         except TransformException as ex:
-            self.get_logger().warn(
+            self.logger.warn(
                 f"robot_detections frame {self._robot_dets_frame!r} -> map "
                 f"TF unavailable ({ex}); using raw coords")
             return self._robot_dets
@@ -645,14 +647,14 @@ class PlannerNode(RclpyNode):
             return None
         goal_pt = self._to_map(goal_msg, goal_msg.header.frame_id)
         if goal_pt is None:
-            self.get_logger().warn("Goal TF failed in _try_plan; cannot plan")
+            self.logger.warn("Goal TF failed in _try_plan; cannot plan")
             return None
         s = PNode(start_pt.x(), start_pt.y(), start_pt.theta())
         g = PNode(goal_pt.x(), goal_pt.y(), goal_pt.theta())
         try:
             return planner.plan(s, g, algorithm=self.algorithm)
         except Exception as ex:
-            self.get_logger().error(f"Planner crashed in _try_plan: {ex}")
+            self.logger.error(f"Planner crashed in _try_plan: {ex}")
             traceback.print_exc()
             return None
 
@@ -660,7 +662,7 @@ class PlannerNode(RclpyNode):
         """Align orientations + pub /path."""
         self._fix_orientations(path, goal_pt.theta())
         self._publish_path(path, stamp)
-        self.get_logger().info(f"Path published: {len(path)} waypoints")
+        self.logger.debug(f"Path published: {len(path)} waypoints")
 
     # ---- Obstacle-map publish ------------------------------------------
 
@@ -843,7 +845,7 @@ class PlannerNode(RclpyNode):
         dt_max    = 1000 * max(dts)
         slv_mean  = 1000 * statistics.mean(slv) if slv else 0.0
         slv_max   = 1000 * max(slv) if slv else 0.0
-        self.get_logger().info(
+        self.logger.info(
             f"[mpc-jitter] N={len(dts)} "
             f"dt(ms): mean={dt_mean:.1f} std={dt_stdev:.1f} "
             f"min={dt_min:.1f} max={dt_max:.1f} (nominal={nominal_ms:.0f}); "
@@ -942,7 +944,7 @@ class PlannerNode(RclpyNode):
             tf = self.tfBuffer.lookup_transform(
                 'map', frame, Time())
         except TransformException as ex:
-            self.get_logger().warn(
+            self.logger.warn(
                 f"Pose frame {frame!r} -> 'map' TF unavailable: {ex}")
             return None
         map_from_frame = PlanarTransform.fromTransform(tf.transform)

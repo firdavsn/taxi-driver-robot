@@ -1252,7 +1252,7 @@ class BrainLogic:
         # not None, but defend against edge cases like all rides unreachable).
         if not self.plan_seq:
             if logger:
-                logger.warn('plan_seq empty after replan -- no viable steps')
+                logger.info('plan_seq empty after replan -- no viable steps')
             return Action.noop()
 
         # Step 8 -- skip 'abandon' entries.
@@ -1266,7 +1266,7 @@ class BrainLogic:
                             f'{len(self.plan_seq)} steps remaining')
         if not self.plan_seq:
             if logger:
-                logger.warn('plan_seq empty after skipping abandons')
+                logger.info('plan_seq empty after skipping abandons')
             return Action.noop()
 
         kind, idx, node = self.plan_seq[0]
@@ -1501,7 +1501,7 @@ class BrainLogic:
                 else:
                     tag = f'rt={(d_pick + d_trip) / speed:.1f}s'
                 parts.append(f'{labels.get(i, i)} {tag} tl={time_left[i]:.0f}s')
-            logger.warn('fallback DIAG: ' + ' | '.join(parts))
+            logger.info('fallback DIAG: ' + ' | '.join(parts))
 
         # Drop the synthetic ('start', -1, robot_snap) entry; plan_seq[0] is
         # always the current step to execute.
@@ -1542,7 +1542,7 @@ class BrainLogic:
         if ride_key is not None:
             self._blacklisted_rides.add(ride_key)
         if logger:
-            logger.warn(
+            logger.info(
                 f'gave up on ride {self._label_for(idx)} '
                 f'(key={ride_key}): blacklisted')
         self.plan_seq = deque(s for s in self.plan_seq if s[1] != idx)

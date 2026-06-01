@@ -308,10 +308,10 @@ class Planner:
             return None
 
         if self._check_segment(start, goal)[0]:
-            self.logger.info("Start + goal directly connect; straight path")
+            self.logger.debug("Start + goal directly connect; straight path")
             path: list[Node] | None = [start, goal]
         else:
-            self.logger.info(
+            self.logger.debug(
                 f"Start & Goal do not connect; planning 'prm' "
                 f"({start.x:.2f},{start.y:.2f},{start.theta:+.2f}) "
                 f"-> ({goal.x:.2f},{goal.y:.2f},{goal.theta:+.2f})"
@@ -590,7 +590,7 @@ class Planner:
             return
         total = changed.size
         if n_changed > self.cfg.dyn_diff_fallback_frac * total:
-            self.logger.info(
+            self.logger.debug(
                 f"_apply_dyn_diff: catastrophic ({n_changed}/{total} cells); "
                 f"falling back to legacy wipe + lazy")
             self._edge_factor.clear()
@@ -625,7 +625,7 @@ class Planner:
                 self._edge_blocked_dyn.add(key)
                 if was_free:
                     n_flip_blocked += 1
-        self.logger.info(
+        self.logger.debug(
             f"_apply_dyn_diff: {n_changed} cells changed -> "
             f"{len(affected)} edges checked: "
             f"+{n_flip_blocked} newly-blocked, "
@@ -640,7 +640,7 @@ class Planner:
         if cfg.alley_dense_sampling and cfg.alley_extra_samples > 0:
             extra = self._sample_alley_nodes(cfg.alley_extra_samples)
             if extra:
-                self.logger.info(
+                self.logger.debug(
                     f"Alley-dense sampling: +{len(extra)} nodes "
                     f"(thresh={cfg.alley_density_thresh:.2f}, "
                     f"r={cfg.alley_density_radius_m:.2f}m)")
@@ -721,7 +721,7 @@ class Planner:
                 self._edge_blocked_static.add((i, j))
                 blocked_ij.append((i, j))
             if (n_done + 1) % step == 0:
-                self.logger.info(
+                self.logger.debug(
                     f"validate_all_edges: {n_done + 1}/{total} "
                     f"({100.0 * (n_done + 1) / total:.0f}%)")
         return (
@@ -802,7 +802,7 @@ class Planner:
         self._prm_world = self.world
         self._prm_world_version = _world_version(self.world)
         fp = self._footprint.stats()
-        self.logger.info(
+        self.logger.debug(
             f"PRM cache loaded: {n} samples, "
             f"{len(self._edge_factor)} free edges, "
             f"{len(self._edge_blocked_static)} static-blocked edges; "
@@ -859,7 +859,7 @@ class Planner:
                 if self._footprint is not None:
                     eid = self._alloc_edge_id(key)
                     self._footprint.add_edge(eid, a.x, a.y, b.x, b.y)
-        self.logger.info(
+        self.logger.debug(
             f"extend_prm: +{len(new_nodes)} samples "
             f"(N={n_total}), +{n_free_added} free edges")
         return n_free_added
@@ -906,7 +906,7 @@ class Planner:
             if self._footprint is not None:
                 eid = self._alloc_edge_id(key)
                 self._footprint.add_edge(eid, new_node.x, new_node.y, b.x, b.y)
-        self.logger.info(
+        self.logger.debug(
             f"insert_node: pinned ({x:.2f}, {y:.2f}), N={n_total}")
         return True
 
