@@ -1,0 +1,71 @@
+[brain-4] [INFO] [1780359256.016856058] [brain]: plan: replanned score=1.69 steps=[pickup P8, dropoff P8]
+[brain-4] [INFO] [1780359256.017343029] [brain]: pickup P8 @ (0.95, -0.24) theta=-87deg (2 steps remaining)
+[brain-4] [INFO] [1780359256.493573979] [brain]: DRIVING -> pickup @ (0.95,-0.24)
+[brain-4] [INFO] [1780359259.993541291] [brain]: DRIVING -> pickup @ (0.95,-0.24)
+[brain-4] [INFO] [1780359262.804481236] [brain]: PRM graph: 863 nodes, 7839 edges
+[brain-4] [INFO] [1780359262.997219704] [brain]: DRIVING -> pickup @ (0.95,-0.24)
+[plan-5] 2026-06-01 17:14:23.533 [RTPS_READER_HISTORY Error] The Writer GUID_t must be defined -> Function add_change
+[brain-4] [INFO] [1780359264.493674832] [brain]: arrived; entering DETECT
+[ERROR] [plan-5]: process has died [pid 13442, exit code -11, cmd '/home/zach/robotws/install/project/lib/project/plan --ros-args -r __node:=plan'].
+[INFO] [launch]: process[plan-5] was required: shutting down launched system
+[INFO] [dashboard-6]: sending signal 'SIGINT' to process[dashboard-6]
+[INFO] [brain-4]: sending signal 'SIGINT' to process[brain-4]
+[INFO] [lifecycle_manager-3]: sending signal 'SIGINT' to process[lifecycle_manager-3]
+[INFO] [map_server-2]: sending signal 'SIGINT' to process[map_server-2]
+[INFO] [rviz2-1]: sending signal 'SIGINT' to process[rviz2-1]
+[lifecycle_manager-3] [INFO] [1780359264.626851631] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[lifecycle_manager-3] [INFO] [1780359264.626947015] [lifecycle_manager_localization]: Running Nav2 LifecycleManager rcl preshutdown (lifecycle_manager_localization)
+[lifecycle_manager-3] [INFO] [1780359264.626968801] [lifecycle_manager_localization]: Terminating bond timer...
+[map_server-2] [INFO] [1780359264.627133427] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[map_server-2] [INFO] [1780359264.627194552] [map_server]: Running Nav2 LifecycleNode rcl preshutdown (map_server)
+[map_server-2] [INFO] [1780359264.627258305] [map_server]: Deactivating
+[map_server-2] [INFO] [1780359264.627292055] [map_server]: Destroying bond (map_server) to lifecycle manager.
+[rviz2-1] [INFO] [1780359264.627521637] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[map_server-2] [INFO] [1780359264.637545553] [map_server]: Cleaning up
+[map_server-2] [INFO] [1780359264.637563487] [map_server]: Destroying bond (map_server) to lifecycle manager.
+[lifecycle_manager-3] [INFO] [1780359264.639404589] [lifecycle_manager_localization]: Destroying lifecycle_manager_localization
+[map_server-2] [INFO] [1780359264.657062914] [map_server]: Destroying
+[brain-4] Traceback (most recent call last):
+[brain-4]   File "/home/zach/robotws/build/project/project/nodes/brain.py", line 699, in main
+[brain-4]     rclpy.spin(node)
+[brain-4]   File "/opt/ros/jazzy/lib/python3.12/site-packages/rclpy/__init__.py", line 247, in spin
+[brain-4]     executor.spin_once()
+[brain-4]   File "/opt/ros/jazzy/lib/python3.12/site-packages/rclpy/executors.py", line 923, in spin_once
+[brain-4]     self._spin_once_impl(timeout_sec)
+[brain-4]   File "/opt/ros/jazzy/lib/python3.12/site-packages/rclpy/executors.py", line 904, in _spin_once_impl
+[brain-4]     handler, entity, node = self.wait_for_ready_callbacks(
+[brain-4]                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[brain-4]   File "/opt/ros/jazzy/lib/python3.12/site-packages/rclpy/executors.py", line 874, in wait_for_ready_callbacks
+[brain-4]     return next(self._cb_iter)
+[brain-4]            ^^^^^^^^^^^^^^^^^^^
+[brain-4]   File "/opt/ros/jazzy/lib/python3.12/site-packages/rclpy/executors.py", line 778, in _wait_for_ready_callbacks
+[brain-4]     wait_set.wait(timeout_nsec)
+[brain-4] KeyboardInterrupt
+[brain-4] 
+[brain-4] During handling of the above exception, another exception occurred:
+[brain-4] 
+[brain-4] Traceback (most recent call last):
+[brain-4]   File "/home/zach/robotws/install/project/lib/project/brain", line 33, in <module>
+[brain-4]     sys.exit(load_entry_point('project', 'console_scripts', 'brain')())
+[brain-4]              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[brain-4]   File "/home/zach/robotws/build/project/project/nodes/brain.py", line 702, in main
+[brain-4]     rclpy.shutdown()
+[brain-4]   File "/opt/ros/jazzy/lib/python3.12/site-packages/rclpy/__init__.py", line 134, in shutdown
+[brain-4]     _shutdown(context=context)
+[brain-4]   File "/opt/ros/jazzy/lib/python3.12/site-packages/rclpy/utilities.py", line 82, in shutdown
+[brain-4]     context.shutdown()
+[brain-4]   File "/opt/ros/jazzy/lib/python3.12/site-packages/rclpy/context.py", line 129, in shutdown
+[brain-4]     self.__context.shutdown()
+[brain-4] rclpy._rclpy_pybind11.RCLError: failed to shutdown: rcl_shutdown already called on the given context, at ./src/rcl/init.c:333
+[INFO] [lifecycle_manager-3]: process has finished cleanly [pid 13440]
+[INFO] [map_server-2]: process has finished cleanly [pid 13439]
+[INFO] [rviz2-1]: process has finished cleanly [pid 13438]
+[INFO] [launch]: process[rviz2-1] was required: shutting down launched system
+[ERROR] [brain-4]: process has died [pid 13441, exit code 1, cmd '/home/zach/robotws/install/project/lib/project/brain --ros-args -r __node:=brain'].
+[INFO] [launch]: process[brain-4] was required: shutting down launched system
+[ERROR] [dashboard-6]: process[dashboard-6] failed to terminate '5' seconds after receiving 'SIGINT', escalating to 'SIGTERM'
+[INFO] [dashboard-6]: sending signal 'SIGTERM' to process[dashboard-6]
+[ERROR] [dashboard-6]: process[dashboard-6] failed to terminate '10.0' seconds after receiving 'SIGTERM', escalating to 'SIGKILL'
+[INFO] [dashboard-6]: sending signal 'SIGKILL' to process[dashboard-6]
+[ERROR] [dashboard-6]: process has died [pid 13443, exit code -9, cmd '/home/zach/robotws/install/project/lib/project/dashboard --ros-args -r __node:=dashboard'].
+[INFO] [launch]: process[dashboard-6] was required: shutting down 

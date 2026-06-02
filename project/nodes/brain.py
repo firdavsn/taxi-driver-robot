@@ -59,14 +59,15 @@ can operate on without any ROS imports.
 import collections
 import json
 import math
+import time
 
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy
 
-from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, PoseArray
-from std_msgs.msg import Bool, Float64MultiArray, Int64, String
-from visualization_msgs.msg import MarkerArray
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, PoseArray, Vector3
+from std_msgs.msg import Bool, ColorRGBA, Float64MultiArray, Int64, String
+from visualization_msgs.msg import Marker, MarkerArray
 
 from game_msgs.msg import GameState, TaxiState
 
@@ -74,7 +75,7 @@ from project.config import BRAIN_CONFIG, BRAIN_LOGIC_CONFIG
 from project.lowlevel.brain_logic import (
     BrainLogic, Ride, WorldSnapshot, Events, build_wire_payload, msg_to_ride,
     _snap_to_prm)
-from project.nodes.util import GREEN, MarkersCreator, ORANGE, RED
+from project.nodes.util import GREEN, MarkersCreator, ORANGE, RED, WHITE
 
 # RViz marker sizing for ride visualizations.
 # Dots are small spheres; labels are text markers offset sideways so the
@@ -168,6 +169,12 @@ class BrainNode(Node):
         # Updated on every game_state / taxi_state message.
         self.pub_rides = self.create_publisher(
             MarkerArray, '/brain_rides_marker', 10)
+        # /brain_plan_markers: arrows tracing the current planned route.
+        self.pub_plan = self.create_publisher(
+            MarkerArray, '/brain_plan_markers', 10)
+        # /brain_free_factor_markers: spheres at ride points, red→green by occupancy.
+        self.pub_free_factors = self.create_publisher(
+            MarkerArray, '/brain_free_factor_markers', 10)
         # brain/status: JSON telemetry string consumed by the dashboard.
         # Published every tick regardless of logic gating.
         self.pub_status = self.create_publisher(String, 'brain/status', 10)
@@ -300,6 +307,7 @@ class BrainNode(Node):
         self.other_robot_poses = [
             (p.position.x, p.position.y) for p in msg.poses
         ]
+        self.logic.update_blocked_points(self.other_robot_poses, time.monotonic())
 
     def cb_loc_ready(self, msg: Bool) -> None:
         if msg.data:
@@ -371,6 +379,8 @@ class BrainNode(Node):
         """
         # Always publish telemetry so the dashboard doesn't go stale.
         self._publish_telemetry()
+        self._publish_plan_markers()
+        self._publish_free_factor_markers()
         if not self.cfg_brain.play_game:
             return
         snapshot = self._build_snapshot()
@@ -495,6 +505,74 @@ class BrainNode(Node):
         mc.add_sphere_list(
             [(x, y, 0.1)], ns='brain_target', color=RED, radius=0.04)
         mc.publish(self.pub_marker)
+
+    def _publish_plan_markers(self) -> None:
+        """Publish arrow markers in RViz tracing the current planned route.
+
+        One arrow per consecutive (A→B) pair in the plan sequence, starting
+        from the robot's current position. Color encodes the action type of
+        the destination: green=pickup, orange=dropoff, white=abandon.
+        """
+        mc = MarkersCreator(self)
+        mc.add(MarkersCreator.delete_all().markers[0])
+
+        plan = self.logic.plan_seq
+        if not plan or self.robot_pose is None:
+            self.pub_plan.publish(mc.build())
+            return
+
+        rp = self.robot_pose.pose.position
+        nodes = [(rp.x, rp.y)] + [prm_node for _, _, prm_node in plan]
+        actions = [kind for kind, _, _ in plan]  # action at nodes[1], nodes[2], ...
+        color_map = {'pickup': GREEN, 'dropoff': ORANGE, 'abandon': WHITE}
+
+        for idx, (a, b) in enumerate(zip(nodes, nodes[1:])):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            length = math.hypot(dx, dy)
+            if length < 1e-6:
+                continue
+            theta = math.atan2(dy, dx)
+            color = color_map.get(actions[idx], WHITE)
+            mc.add_arrow(a[0], a[1], theta,
+                         ns='plan_arrows', id=idx,
+                         shaft_len=length, shaft_dia=0.04, head_dia=0.06,
+                         color=color)
+
+        self.pub_plan.publish(mc.build())
+
+    def _publish_free_factor_markers(self) -> None:
+        """Publish colored spheres at each known ride point showing occupancy.
+
+        Color interpolates RED (free_factor=0, just blocked) → GREEN
+        (free_factor=1, fully clear). Alpha is fixed at 0.7.
+        """
+        mc = MarkersCreator(self)
+        mc.add(MarkersCreator.delete_all().markers[0])
+
+        for uid, pt in enumerate(self.logic._point_blocked_at):
+            ff = self.logic.free_factor_for(pt)
+            m = Marker()
+            m.header.stamp = self.get_clock().now().to_msg()
+            m.header.frame_id = 'map'
+            m.ns = 'free_factors'
+            m.id = uid
+            m.type = Marker.SPHERE
+            m.action = Marker.ADD
+            m.pose.position.x = float(pt[0])
+            m.pose.position.y = float(pt[1])
+            m.pose.position.z = 0.05
+            m.pose.orientation.w = 1.0
+            d = 0.24  # sphere diameter 24 cm
+            m.scale = Vector3(x=d, y=d, z=d)
+            c = ColorRGBA()
+            c.r = float(1.0 - ff)
+            c.g = float(ff)
+            c.b = 0.0
+            c.a = 0.7
+            m.color = c
+            mc.add(m)
+
+        self.pub_free_factors.publish(mc.build())
 
     def publish_rides_markers(self) -> None:
         """Publish RViz markers for all known rides (pickups and dropoffs).

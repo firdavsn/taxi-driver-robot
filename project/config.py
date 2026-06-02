@@ -404,15 +404,20 @@ class BrainLogicConfig:
 
     # ArUco detection timeout + recovery (DETECT FSM state)
     detect_window_s:   float = 5.0   # dwell time in DETECT before recovery [s]
-    detect_rot_deg:    float = 30.0  # rotation sweep half-angle [degrees]
+    detect_rot_deg:    float = 15.0  # rotation sweep half-angle [degrees]
     detect_rot_wait_s: float = 3.0   # pause at each rotated heading [s]
     detect_arrival_m:  float = 0.30  # distance to goal that triggers DRIVING→DETECT
 
     # Ride filtering: other-robot collision avoidance (disabled for now)
     robot_exclusion_radius_m: float = 1.0  # blacklist rides within this distance of other robots [m]
-    
+
     # Enemy proximity probability: distance at which enemy probability = 0.5
     robot_enemy_proximity_threshold_m: float = 5.0  # threshold distance for enemy probability calculation [m]
+
+    # Point-blocking (free factor): tracks whether a pickup/dropoff node is occupied by an enemy.
+    # free_factor = 1 - exp(-point_recovery_rate_per_s * dt) after last nearby detection.
+    point_blocked_radius_m:    float = 0.5   # bot within this range marks the point as blocked [m]
+    point_recovery_rate_per_s: float = 0.2   # recovery rate c [1/s]; as this increases, the solver is more willing to risk recently-blocked points.
 
 
 BRAIN_LOGIC_CONFIG = BrainLogicConfig()

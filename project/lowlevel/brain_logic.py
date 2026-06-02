@@ -92,6 +92,7 @@ from __future__ import annotations
 
 import heapq
 import math
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -457,6 +458,8 @@ def _solve_maxscore(
     prices:      list[float],
     time_left:   list[float],
     p_other:     list[float],
+    ff_pickup:   list[float],
+    ff_dropoff:  list[float],
     in_cab_init: frozenset[int],
     robot_start: Node,
     capacity:    int,
@@ -592,9 +595,9 @@ def _solve_maxscore(
         # If even this over-estimate can't beat best_score, prune.
         disc = gamma ** elapsed
         ub = score \
-           + sum(race_factor(i) * (pu_w + 1.0) * prices[i] * disc
+           + sum((race_factor(i) * ff_pickup[i] * pu_w + ff_dropoff[i]) * prices[i] * disc
                  for i in pending_viable) \
-           + sum(race_factor(i) * 1.0 * prices[i] * disc
+           + sum(ff_dropoff[i] * prices[i] * disc
                  for i in cab_dropoff_viable)
         # strict < so equal-bound branches can still refine via elapsed tiebreak
         if ub < best_score:
@@ -630,7 +633,7 @@ def _solve_maxscore(
         if sf > 0:
             for i in pending_viable:
                 ne  = elapsed + tt(loc, pickups[i])
-                rwd = race_factor(i) * pu_w * prices[i] * (gamma ** ne)
+                rwd = race_factor(i) * ff_pickup[i] * pu_w * prices[i] * (gamma ** ne)
                 seq.append(('pickup', i, pickups[i]))
                 dfs(pickups[i], in_cab | {i}, completed, abandoned,
                     ne, score + rwd, seq)
@@ -646,7 +649,7 @@ def _solve_maxscore(
         _gamma_cap = 1000.0
         for i in cab_dropoff_viable:
             ne  = elapsed + tt(loc, dropoffs[i])
-            rwd = race_factor(i) * 1.0 * prices[i] * (gamma ** min(ne, _gamma_cap))
+            rwd = ff_dropoff[i] * prices[i] * (gamma ** min(ne, _gamma_cap))
             seq.append(('dropoff', i, dropoffs[i]))
             dfs(dropoffs[i], in_cab - {i}, completed | {i}, abandoned,
                 ne, score + rwd, seq)
@@ -708,6 +711,8 @@ def _solve_beam(
     prices:      list,
     time_left:   list,
     p_other:     list,
+    ff_pickup:   list,
+    ff_dropoff:  list,
     in_cab_init: frozenset,
     robot_start: tuple,
     capacity:    int,
@@ -748,9 +753,9 @@ def _solve_beam(
                 <= time_left[i]
         ]
         return (score
-                + sum(race_factor(i) * (pu_w + 1.0) * prices[i] * disc
+                + sum((race_factor(i) * ff_pickup[i] * pu_w + ff_dropoff[i]) * prices[i] * disc
                       for i in pending_viable)
-                + sum(race_factor(i) * prices[i] * disc
+                + sum(ff_dropoff[i] * prices[i] * disc
                       for i in in_cab))
 
     # Each frontier entry: (loc, in_cab, completed, abandoned, elapsed, score, seq)
@@ -781,7 +786,7 @@ def _solve_beam(
                             > time_left[i]):
                         continue
                     ne  = elapsed + tt(loc, pickups[i])
-                    rwd = race_factor(i) * pu_w * prices[i] * (gamma ** ne)
+                    rwd = race_factor(i) * ff_pickup[i] * pu_w * prices[i] * (gamma ** ne)
                     new_seq = seq + [('pickup', i, pickups[i])]
                     children.append((pickups[i], in_cab | {i}, completed, abandoned,
                                      ne, score + rwd, new_seq))
@@ -790,7 +795,7 @@ def _solve_beam(
             # Branch 2: dropoff
             for i in in_cab:
                 ne  = elapsed + tt(loc, dropoffs[i])
-                rwd = race_factor(i) * prices[i] * (gamma ** min(ne, _gamma_cap))
+                rwd = ff_dropoff[i] * prices[i] * (gamma ** min(ne, _gamma_cap))
                 new_seq = seq + [('dropoff', i, dropoffs[i])]
                 children.append((dropoffs[i], in_cab - {i}, completed | {i}, abandoned,
                                  ne, score + rwd, new_seq))
@@ -890,6 +895,13 @@ class BrainLogic:
         # passenger / ArUco marker location from the snapped PRM node.
         self.true_pickups:  list[tuple[float, float]] = []
         self.true_dropoffs: list[tuple[float, float]] = []
+
+        # Point-blocking state: maps known pickup/dropoff (x,y) → monotonic
+        # timestamp of the most recent enemy-bot detection within
+        # cfg.point_blocked_radius_m.  Points are added on first sight with
+        # -inf (blocked infinitely long ago → free_factor = 1.0) and never
+        # removed, so completed-ride locations remain tracked.
+        self._point_blocked_at: dict[tuple[float, float], float] = {}
 
         # last_goal_pt: PRM node of the most recently sent goal. Used to detect
         # when the plan hasn't changed (dedup) and avoid spamming republishes.
@@ -1439,6 +1451,30 @@ class BrainLogic:
         )
         return robot_snap, pending, carried, key
 
+    def update_blocked_points(self, other_robots: list[tuple[float, float]], now: float) -> None:
+        """Mark pickup/dropoff points as blocked when an enemy is within radius.
+
+        Called from brain.py cb_detections on every scan so blocking is tracked
+        continuously, not just at replan boundaries.
+        """
+        radius = self.cfg.point_blocked_radius_m
+        for pt in self._point_blocked_at:
+            for rx, ry in other_robots:
+                if math.hypot(pt[0] - rx, pt[1] - ry) < radius:
+                    self._point_blocked_at[pt] = now
+                    break
+
+    def free_factor_for(self, pt: tuple[float, float]) -> float:
+        """Return occupancy probability [0,1] for a known pickup/dropoff point.
+
+        0 = just blocked, exponentially recovers toward 1 over time.
+        """
+        t_last = self._point_blocked_at.get(pt)
+        if t_last is None:
+            return 1.0
+        dt = time.monotonic() - t_last
+        return 1.0 - math.exp(-self.cfg.point_recovery_rate_per_s * dt)
+
     def _replan(self, robot_snap, pending, carried, key, adj, other_robots, logger=None) -> None:
         """Run the route solver and cache its output.
 
@@ -1467,6 +1503,7 @@ class BrainLogic:
         time_left = [r[7] for r in all_rides]
         # true_pickups: raw (unsnapped) pickup locations for computing enemy proximity
         true_pu_pts = [r[3] for r in all_rides]
+        true_do_pts = [r[4] for r in all_rides]
         # p_other: probability another robot claims ride i before us.
         # Computed from proximity of pickup point to detected enemy robots.
         p_other   = [self._compute_enemy_probability(pt, other_robots)
@@ -1475,8 +1512,13 @@ class BrainLogic:
         ride_keys = {i: r[5] for i, r in enumerate(all_rides)}
 
         # Store raw (unsnapped) endpoints so step() can aim the camera correctly.
-        self.true_pickups  = [r[3] for r in all_rides]
-        self.true_dropoffs = [r[4] for r in all_rides]
+        self.true_pickups  = true_pu_pts
+        self.true_dropoffs = true_do_pts
+        for pt in true_pu_pts + true_do_pts:
+            self._point_blocked_at.setdefault(pt, -math.inf)
+
+        ff_pickup  = [self.free_factor_for(pt) for pt in true_pu_pts]
+        ff_dropoff = [self.free_factor_for(pt) for pt in true_do_pts]
 
         # All-pairs distance matrix over key nodes only (robot + pickups + dropoffs).
         key_nodes = [robot_snap, *pickups, *dropoffs]
@@ -1499,6 +1541,7 @@ class BrainLogic:
         solver = _solve_beam if use_beam else _solve_maxscore
         best_score, best_seq = solver(
             dist, pickups, dropoffs, prices, time_left, p_other,
+            ff_pickup, ff_dropoff,
             in_cab_init=in_cab_init,
             robot_start=robot_snap,
             capacity=self.cfg.capacity,
