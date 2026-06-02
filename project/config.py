@@ -301,6 +301,7 @@ class LocalizeNodeConfig:
     scan_stride:           int   = 5         # process every Nth scan pt
     weighted_scan:         bool  = True      # weight pts by range in LSQ
     dampen_when_spinning:  bool  = True      # scale t_localize *= (1+|w|)
+    loc_err_ready_m:       float = 0.04      # mean scan-wall residual [m] to publish /loc_ready
 
 
 @dataclass

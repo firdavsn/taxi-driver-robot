@@ -69,6 +69,7 @@ def make_idle_logic_post_ready(prm=None, cfg=None) -> BrainLogic:
     if cfg is None:
         cfg = BrainLogicConfig()
     logic = BrainLogic(cfg)
+    logic.set_loc_ready()   # simulate /loc_ready from localizer
     action = logic.step(make_snapshot(prm=prm), make_events(new_initialpose=True))
     assert action.kind == 'publish_ready', \
         f'helper setup expected publish_ready, got {action.kind}'
@@ -86,6 +87,7 @@ def test_init_blocked_no_initialpose():
 
 def test_initialpose_with_prm_publishes_ready_same_tick():
     logic = BrainLogic(BrainLogicConfig())
+    logic.set_loc_ready()   # simulate /loc_ready from localizer
     action = logic.step(make_snapshot(), make_events(new_initialpose=True))
     assert action.kind == 'publish_ready', action.kind
     assert logic.fsm == 'IDLE', logic.fsm
@@ -93,6 +95,7 @@ def test_initialpose_with_prm_publishes_ready_same_tick():
 
 def test_re_initialpose_does_not_re_publish_ready():
     logic = BrainLogic(BrainLogicConfig())
+    logic.set_loc_ready()   # simulate /loc_ready from localizer
     logic.step(make_snapshot(), make_events(new_initialpose=True))
     action = logic.step(make_snapshot(), make_events(new_initialpose=True))
     assert action.kind == 'noop', action.kind

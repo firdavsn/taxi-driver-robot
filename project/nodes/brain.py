@@ -151,6 +151,8 @@ class BrainNode(Node):
         _latched = QoSProfile(durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
         self.create_subscription(
             Float64MultiArray, '/ride_standoff_map', self.cb_standoff_map, _latched)
+        self.create_subscription(
+            Bool, '/loc_ready', self.cb_loc_ready, _latched)
         self.create_subscription(PoseArray, 'robot_detections', self.cb_detections, 10)
 
         # --- publishers ---
@@ -298,6 +300,10 @@ class BrainNode(Node):
         self.other_robot_poses = [
             (p.position.x, p.position.y) for p in msg.poses
         ]
+
+    def cb_loc_ready(self, msg: Bool) -> None:
+        if msg.data:
+            self.logic.set_loc_ready()
 
     # -----------------------------------------------------------------------
     # PRM graph construction
