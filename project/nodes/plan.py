@@ -718,6 +718,8 @@ class PlannerNode(RclpyNode):
                       ns='prm_samples', frame_id='map',
                       color=MAGENTA, size=0.05)
         edges = self.planner.prm_edges()
+        n_edges = len(edges) if edges else 0
+        self.logger.info(f"PRM graph: {len(nodes)} nodes, {n_edges} edges")
         if edges:
             mc.add_line_list(
                 [(a.x, a.y) for a, _ in edges],
