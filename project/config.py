@@ -423,7 +423,7 @@ class DetectorNodeConfig:
     """Detector node. Scan -> /robot_detections."""
     mask_half_extent_m:       float = 2.5     # +/- m around bot
     mask_res_m:               float = 0.05    # cell size [m]
-    robot_tower_radius_m:     float = 0.035
+    robot_tower_radius_m:     float = 0.15
     robot_body_radius_m:      float = 0.15    # inflate-to-this for consumers
     wall_filter_dist_m:       float = 0.12    # min EDT from static wall [m]
 

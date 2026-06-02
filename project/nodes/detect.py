@@ -4,7 +4,7 @@ detect.py
 Scan -> other-bot lidar-tower centers w/ rolling-window debounce.
 
 Node:        /detect
-Subscribe:   /scan, /pose_estimate, /odom, /map (TRANSIENT_LOCAL)
+Subscribe:   /scanplus, /pose_estimate, /odom, /map (TRANSIENT_LOCAL)
 Publish:     /robot_detections              PoseArray   (stability-gated)
              /robot_detections_markers      MarkerArray
              /raw_robot_detections          PoseArray   (pre-gate; FPs OK)
@@ -69,7 +69,7 @@ class DetectorNode(RclpyNode):
             PoseStamped, 'pose_estimate', self.cb_pose, 10)
         self.create_subscription(Odometry, 'odom', self.cb_odom, 10)
         self.create_subscription(
-            LaserScan, 'scan', self.cb_scan, 1, callback_group=slowgroup)
+            LaserScan, 'scanplus', self.cb_scan, 1, callback_group=slowgroup)
         self.create_subscription(
             OccupancyGrid, 'map', self.cb_map, latched_qos)
 
@@ -112,7 +112,7 @@ class DetectorNode(RclpyNode):
             f"filtering dets w/in {self.cfg.wall_filter_dist_m:.2f}m of walls")
 
     def cb_scan(self, msg: LaserScan) -> None:
-        """/scan: project -> rasterize -> tracker.process -> wall filter -> pub."""
+        """/scanplus: project -> rasterize -> tracker.process -> wall filter -> pub."""
         if self.pose is None:
             return
         # Skip while turning (+cooldown): pose lags heading => phantom bot dets.

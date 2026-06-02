@@ -90,7 +90,7 @@ class AutoDriveNode(Node):
             Path, 'path', self.cb_path, latched_qos,
             callback_group=fastgroup)
         self.subscan = self.create_subscription(
-            LaserScan, 'scan', self.cb_scan, 1,
+            LaserScan, 'scanplus', self.cb_scan, 1,
             callback_group=slowgroup)
         self.subdet  = self.create_subscription(
             PoseArray, 'raw_robot_detections', self.cb_robot_detections, 10,
