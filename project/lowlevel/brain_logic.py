@@ -843,12 +843,13 @@ class BrainLogic:
         self.cfg = cfg
 
         # FSM state. Transitions:
-        #   INIT → IDLE  (on first /initialpose)
+        #   INIT → IDLE  (after /initialpose AND /loc_ready, i.e. localization settled)
         #   IDLE → DRIVING  (when a goal is sent)
         #   DRIVING → IDLE  (when /picked_up scan arrives after goal_sent_s)
         #   any → IDLE  (on new /initialpose, resets plan)
         self.fsm: str = 'INIT'
         self.fsm_since_s: float = 0.0
+        self._loc_ready: bool = False  # set by set_loc_ready() when /loc_ready arrives
 
         # --- plan cache ---
         # plan_seq: remaining steps the solver chose, as a deque.
@@ -940,6 +941,10 @@ class BrainLogic:
         # robot are filtered out of planning. This is a soft filter that
         # changes per-tick as robot positions update (unlike blacklisting).
         self._robot_proximity_m: float = cfg.robot_exclusion_radius_m
+
+    def set_loc_ready(self) -> None:
+        """Called by brain.py when /loc_ready arrives from the localizer."""
+        self._loc_ready = True
 
     def _set_fsm(self, new_state: str, now_s: float) -> None:
         """Transition the FSM to new_state. No-op if already in that state.
@@ -1055,13 +1060,30 @@ class BrainLogic:
         # A new /initialpose means the user has re-calibrated the robot's
         # position in RViz. Wipe the plan and restart from IDLE so the brain
         # replans from the corrected position. Does NOT reset ride IDs.
+        # Exception: when still in INIT the brain must wait for /loc_ready
+        # before leaving INIT (handled in Step 2b below).
         if ev.new_initialpose:
-            self._set_fsm('IDLE', w.now_s)
+            if self.fsm != 'INIT':
+                self._set_fsm('IDLE', w.now_s)   # re-calibration mid-game
             self.plan_seq = None
             self.plan_key = None
             self.last_goal_pt = None
             if logger:
                 logger.info('plan: cleared (new initialpose)')
+
+        # Step 2b -- wait for localization to settle before leaving INIT.
+        # /loc_ready is a one-shot latched Bool published by localize.py the
+        # first time the mean scan-wall residual drops below loc_err_ready_m.
+        if self.fsm == 'INIT':
+            if not w.initialpose_received:
+                return Action.noop()
+            if not self._loc_ready:
+                if logger:
+                    logger.info('INIT: waiting for /loc_ready (localization settling)')
+                return Action.noop()
+            self._set_fsm('IDLE', w.now_s)
+            if logger:
+                logger.info('INIT→IDLE: localization settled')
 
         # Step 3 -- prerequisites gate.
         # Don't send any goals until the robot has a known position (initialpose)
