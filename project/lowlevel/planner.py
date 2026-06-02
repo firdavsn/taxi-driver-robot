@@ -969,15 +969,30 @@ class Planner:
         return True
 
     def prm_nodes(self) -> list[Node] | None:
-        """Live PRM sample list (None until 1st plan builds roadmap)."""
-        return self._prm_nodes
+        """Snapshot of PRM samples (None until 1st plan builds roadmap).
+
+        Returns a copy: the viz thread (cg_viz) reads this while the plan
+        thread (cg_plan) appends via extend_prm/insert_node. list() is a
+        single GIL-atomic copy, so callers iterate private state.
+        """
+        nodes = self._prm_nodes
+        return None if nodes is None else list(nodes)
 
     def prm_edges(self) -> list[tuple[Node, Node]] | None:
-        """Confirmed-free PRM edges (lazy-validated subset; grows w/ queries)."""
-        if self._prm_nodes is None:
-            return None
+        """Snapshot of confirmed-free PRM edges (lazy-validated, grows w/ queries).
+
+        Race-safe for cross-thread viz reads: list() snapshots keys + nodes in
+        one GIL-atomic step each (the live dict is mutated concurrently by lazy
+        edge validation). Stale indices from a snapshot straddling a rebuild are
+        skipped, not dereferenced.
+        """
         nodes = self._prm_nodes
-        return [(nodes[i], nodes[j]) for i, j in self._edge_factor]
+        if nodes is None:
+            return None
+        nodes = list(nodes)
+        n = len(nodes)
+        return [(nodes[i], nodes[j]) for i, j in list(self._edge_factor)
+                if i < n and j < n]
 
     def _prm_edge_free(self, i: int, j: int) -> tuple[bool, float]:
         """Lazy edge validity (sticky). Returns (free, factor); factor=1 if blocked."""
