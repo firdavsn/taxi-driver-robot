@@ -327,6 +327,11 @@ class DriveController:
         self._update_no_progress_watchdog(now_s)
         return (vx, wz)
 
+    def repulsion_force(self) -> tuple[float, float]:
+        """Cached bot-frame repulsion (Fx, Fy); lock-guarded for cross-cb reads."""
+        with self._F_rep_lock:
+            return self._F_rep
+
     def _apply_repulsion(self, vx: float, wz: float) -> tuple[float, float]:
         """Bias wz only via bot-frame Fy: Delta-w = sign(vx) * alpha_w * Fy.
 

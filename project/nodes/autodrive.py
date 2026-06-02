@@ -14,7 +14,7 @@ Publish:      /cmd_vel, /autodrive/{corridor_marker, goal_marker},
 TF Listen:    <any> -> odom (path/goal/detection frame conv)
 """
 import traceback
-from math import atan2
+from math import atan2, cos, sin, pi
 
 import numpy as np
 
@@ -38,6 +38,15 @@ from shared169.planartransform  import PlanarTransform
 from project.config             import AUTODRIVE_CONFIG, CorridorShape, DETECTOR_CONFIG
 from project.lowlevel.controls  import DriveController, wrap
 from project.nodes.util         import MarkersCreator, TRANSLUCENT
+
+
+# ---- Repulsion arc-arrow viz (RVIZ); display-only, not control ----
+_REP_ARC_GAIN     = 8.0     # wz [rad/s] -> arc sweep [rad]
+_REP_ARC_MAX_RAD  = 2.8     # sweep cap [rad]
+_REP_ARC_RADIUS_M = 0.20    # arc radius [m] (just outside body)
+_REP_ARC_Z        = 0.05    # lift off ground plane [m]
+_REP_ARC_MIN_WZ   = 1e-3    # |wz| below -> clear marker
+_REP_ARC_COLOR    = (1.0, 0.3, 0.3, 0.9)
 
 
 class AutoDriveNode(Node):
@@ -67,6 +76,8 @@ class AutoDriveNode(Node):
         self.pubcmd    = self.create_publisher(Twist,       'cmd_vel', 10)
         self.pubmarker = self.create_publisher(MarkerArray, 'autodrive/corridor_marker', 1)
         self.pub_goal_marker = self.create_publisher(Marker, 'autodrive/goal_marker', 1)
+        self.pub_repulsion_marker = self.create_publisher(
+            MarkerArray, 'autodrive/repulsion_marker', 1)
         self.pub_status  = self.create_publisher(
             Int32MultiArray, 'autodrive_status', 10)
         self.pub_strategy = self.create_publisher(
@@ -148,6 +159,7 @@ class AutoDriveNode(Node):
 
         self._publish_status()
         self._publish_goal_marker()
+        self._publish_repulsion_marker()
 
     def cb_path(self, msg: Path) -> None:
         """/path: empty => give-up (GAVE_UP); else load waypts into ctrl.
@@ -270,6 +282,33 @@ class AutoDriveNode(Node):
             shaft_len=0.3, shaft_dia=0.05, head_dia=0.05,
             color=(0.0, 1.0, 0.0, 0.8), frame_locked=True)
         self.pub_goal_marker.publish(m)
+
+    def _publish_repulsion_marker(self) -> None:
+        """Repulsion yaw bias (alpha_w*Fy) as a curved arc-arrow in base frame.
+
+        Potential bias (vx-independent) so it shows at standstill; CCW=left turn.
+        """
+        _, Fy = self.ctrl.repulsion_force()
+        wz = AUTODRIVE_CONFIG.repulsion.alpha_w * Fy
+        if abs(wz) < _REP_ARC_MIN_WZ:
+            self.pub_repulsion_marker.publish(
+                MarkersCreator.delete_all(frame_id='base', ns='autodrive_repulsion'))
+            return
+
+        d = 1.0 if wz > 0.0 else -1.0           # CCW (left) / CW (right)
+        s = min(abs(wz) * _REP_ARC_GAIN, _REP_ARC_MAX_RAD)
+        r, z, N = _REP_ARC_RADIUS_M, _REP_ARC_Z, 24
+        pts = [(r * cos(d * s * i / N), r * sin(d * s * i / N), z)
+               for i in range(N + 1)]
+        mc = MarkersCreator(self)
+        mc.add_line_strip(pts, ns='autodrive_repulsion', id=0, frame_id='base',
+                          width=0.015, color=_REP_ARC_COLOR)
+        ae = d * s                              # head at swept end, tangent dir
+        mc.add_arrow(r * cos(ae), r * sin(ae), ae + d * pi / 2,
+                     ns='autodrive_repulsion', id=1, frame_id='base', z=z,
+                     shaft_len=0.05, shaft_dia=0.012, head_dia=0.03,
+                     color=_REP_ARC_COLOR)
+        mc.publish(self.pub_repulsion_marker)
 
     def _publish_corridor_marker(self, hdr) -> None:
         """Fwd+rev corridor rects as MarkerArray; green=clear, red=blocked."""
