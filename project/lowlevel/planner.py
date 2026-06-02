@@ -717,7 +717,7 @@ class Planner:
         if cfg.alley_dense_sampling and cfg.alley_extra_samples > 0:
             extra = self._sample_alley_nodes(cfg.alley_extra_samples)
             if extra:
-                self.logger.debug(
+                self.logger.info(
                     f"Alley-dense sampling: +{len(extra)} nodes "
                     f"(thresh={cfg.alley_density_thresh:.2f}, "
                     f"r={cfg.alley_density_radius_m:.2f}m)")
@@ -799,7 +799,7 @@ class Planner:
                 self._edge_blocked_static.add((i, j))
                 blocked_ij.append((i, j))
             if (n_done + 1) % step == 0:
-                self.logger.debug(
+                self.logger.info(
                     f"validate_all_edges: {n_done + 1}/{total} "
                     f"({100.0 * (n_done + 1) / total:.0f}%)")
         return (
@@ -858,7 +858,7 @@ class Planner:
         self._build_edge_footprint()    # footprint + dyn snapshot; sets _prm_world
         self._bump_graph_epoch()
         fp = self._footprint.stats()
-        self.logger.debug(
+        self.logger.info(
             f"PRM cache loaded: {n} samples, "
             f"{len(self._edge_factor)} free edges, "
             f"{len(self._edge_blocked_static)} static-blocked edges; "

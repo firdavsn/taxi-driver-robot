@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+import math
 
 from project.lowlevel.planner import PlannerConfig
 
@@ -322,7 +323,7 @@ class PlannerNodeConfig:
         escape_when_stuck    = True,
         escape_safety_dist_m = 0.2,
         postprocess          = True,
-        resample_spacing_m   = 0.40,
+        resample_spacing_m   = 0,
         sampler_kind         = 'uniform',   # 'uniform' | 'medial_axis'
         sampler_noise_m      = 0.10,
         seed                 = 42,
@@ -331,14 +332,14 @@ class PlannerNodeConfig:
         corridor_stop_dist_m   = 0.4,
         corridor_shape         = 'ellipse',
         alley_dense_sampling   = True,
-        alley_extra_samples    = 200,
+        alley_extra_samples    = 50,
         alley_density_radius_m = 0.4,   # ~half alley width in this arena
         alley_density_thresh   = 0.25,
-        alley_jitter_m         = 0.04,
+        alley_jitter_m         = 0.1,
         # Pre-built roadmap; None = build fresh on 1st plan().
         # Filename rel to pkgdir('project')/cache, or absolute path.
         # Regen: build_prm_cache + colcon build. cb_map raises on drift.
-        prm_cache_path = 'churchsidemaze2.prm.npz',   # must match map_file maze
+        prm_cache_path = 'churchsidemaze2v3.prm.npz',   # must match map_file maze
         use_surgical_dyn_diff   = True,    # see PlannerConfig docstring
         dyn_diff_fallback_frac  = 0.05,
     ))
@@ -396,7 +397,7 @@ class BrainLogicConfig:
     preempt_min_gain:     float = 1.0
 
     # Solver mode: use exact DFS when n <= threshold, beam search above it.
-    exact_solver_max_rides: int = 5   # DFS is tractable up to ~5 rides
+    exact_solver_max_rides: int = math.inf   # DFS is tractable up to ~10 rides
     heuristic_beam_width:   int = 8   # parallel partial sequences in beam search
 
     # ArUco detection timeout + recovery (DETECT FSM state)
@@ -440,8 +441,8 @@ class DetectorNodeConfig:
     per_scan_nms_dist_m:      float = 0.10    # merge dets within one scan
 
     # ---- Turn gate (pose lags heading while rotating => FP bot dets) ----
-    turn_skip_wz_thresh:      float = 0.5    # |wz| above this [rad/s] => skip scan
-    turn_skip_cooldown_s:     float = 0.2     # keep skipping this long after wz settles
+    turn_skip_wz_thresh:      float = math.inf    # |wz| above this [rad/s] => skip scan
+    turn_skip_cooldown_s:     float = 0     # keep skipping this long after wz settles
 
     # ---- Consumer-side (read by plan.py:487 only; decoupled from internal
     # track timeouts) ----
