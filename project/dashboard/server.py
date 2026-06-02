@@ -11,6 +11,7 @@ HTTP:        :9876 (configurable via DASHBOARD_PORT env)
 import asyncio
 import os
 import signal
+import socket
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -47,6 +48,18 @@ ALWAYS_ON_TOPICS = [
 shutdown_event: asyncio.Event = None  # set in lifespan
 
 
+def _lan_ip() -> str:
+    """Primary LAN IP via dummy UDP connect (no packets sent)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(('10.255.255.255', 1))    # non-routable; just picks the egress iface
+        return s.getsockname()[0]
+    except OSError:
+        return '127.0.0.1'
+    finally:
+        s.close()
+
+
 class DashboardNode(Node):
     def __init__(self) -> None:
         super().__init__('dashboard')
@@ -67,7 +80,8 @@ class DashboardNode(Node):
         for t in ALWAYS_ON_TOPICS:
             self.sub_mgr.sub('__alwayson__', t)
 
-        self.get_logger().info(f'Dashboard node ready on :{PORT}')
+        self.get_logger().info(
+            f'Dashboard at http://127.0.0.1:{PORT}  +  http://{_lan_ip()}:{PORT}')
 
     def _on_topic_msg(self, topic: str, msg) -> None:
         msg_type = self.sub_mgr.msg_type_for(topic) or 'unknown'    # cached, O(1)
