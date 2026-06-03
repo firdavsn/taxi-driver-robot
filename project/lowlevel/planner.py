@@ -108,7 +108,7 @@ class PlannerConfig:
     # (the pre-standoff behavior), useful when the standoff point lands in a
     # dynamically occupied region and the planner keeps aborting.
     use_ride_standoff: bool  = True
-    ride_standoff_m:   float = 0.2
+    ride_standoff_m:   float = 0.05
 
     # ---- Cache load -----
     prm_cache_path: str | None = None    # .npz from build_map_cache; None=fresh
