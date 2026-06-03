@@ -78,6 +78,7 @@ class PlannerConfig:
     sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
     sampler_bias_exponent: float = 2.0       # medial_axis: weight exponent on EDT
     seed: int | None = None
+    prm_max_nodes:       int   = 10_000        # hard cap on total PRM nodes
 
     # ---- Arrival-corridor edge filter ----
     # Extra _check_segment validity: samples robot's fwd corridor at dst node
@@ -107,7 +108,7 @@ class PlannerConfig:
     # (the pre-standoff behavior), useful when the standoff point lands in a
     # dynamically occupied region and the planner keeps aborting.
     use_ride_standoff: bool  = True
-    ride_standoff_m:   float = 0.25
+    ride_standoff_m:   float = 0.2
 
     # ---- Cache load -----
     prm_cache_path: str | None = None    # .npz from build_prm_cache; None=fresh
@@ -882,6 +883,10 @@ class Planner:
         In-memory only; bootstraps via build_prm_topology if PRM empty.
         """
         if n_extra <= 0:
+            return 0
+        if self._prm_nodes is not None and len(self._prm_nodes) >= self.cfg.prm_max_nodes:
+            self.logger.info(
+                f"extend_prm: skipped — node cap reached ({len(self._prm_nodes)}/{self.cfg.prm_max_nodes})")
             return 0
         if self._prm_nodes is None:
             self.build_prm_topology()

@@ -143,17 +143,17 @@ class BrainNode(Node):
         self._recent_pickups: collections.deque = collections.deque(maxlen=5)
 
         # --- subscriptions ---
+        _latched = QoSProfile(durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
         self.create_subscription(GameState, 'game_state', self.cb_game, 10)
         self.create_subscription(TaxiState, 'taxi_state', self.cb_taxi, 10)
         self.create_subscription(PoseStamped, 'pose_estimate', self.cb_pose, 10)
         self.create_subscription(
-            MarkerArray, '/prm_samples_markers', self.cb_prm, 10)
+            MarkerArray, '/prm_samples_markers', self.cb_prm, _latched)
         self.create_subscription(
             PoseWithCovarianceStamped, 'initialpose', self.cb_initialpose, 10)
         # /picked_up is published by the ArUco detector node when it sees a
         # passenger marker. The Int64 payload is the ArUco marker ID.
         self.create_subscription(Int64, '/picked_up', self.cb_pickup, 10)
-        _latched = QoSProfile(durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
         self.create_subscription(
             Float64MultiArray, '/ride_standoff_map', self.cb_standoff_map, _latched)
         self.create_subscription(

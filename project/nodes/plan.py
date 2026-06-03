@@ -183,7 +183,7 @@ class PlannerNode(RclpyNode):
         self.pub_dyn_markers = self.create_publisher(
             MarkerArray, '/dynamic_obstacles_markers', 1)
         self.pub_prm_samples = self.create_publisher(
-            MarkerArray, '/prm_samples_markers', 1)
+            MarkerArray, '/prm_samples_markers', latched_qos)
         self.pub_traj_states   = self.create_publisher(Path,              'trajopt/traj_states',   1)
         self.pub_traj_controls = self.create_publisher(Float64MultiArray, 'trajopt/traj_controls', 1)
         self.pub_qp_infeasible = self.create_publisher(Bool,              'trajopt/qp_infeasible',  1)
