@@ -1,0 +1,4 @@
+- unsticking (repulsion vector should fix this, but it doesn't, -- easy way to test is to make the collision corridor very large)
+- logodds as map (unify the obstacle map and logodds map for tracking misses in missing obstacles)
+- ram other bots if really stuck
+- trajopt

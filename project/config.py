@@ -135,7 +135,7 @@ class CorridorShape(Enum):
 class AutoDriveCorridorConfig:
     """Lidar corridor (lidar frame) for autodrive collision detect."""
     corridor_shape:   CorridorShape = CorridorShape.ELLIPSE
-    halfwidth_m:      float = 0.18      # bot halfwidth + margin
+    halfwidth_m:      float = 0.15      # bot halfwidth + margin
     stop_dist_m:      float = 0.45       # stop margin ahead of bot
     stuck_debounce_s: float = 1.5       # corridor-suppress dwell -> S_BLOCKED
     # Inflate tower detections to body radius (raw scan only sees ~3.5cm tower).
