@@ -495,13 +495,14 @@ class BrainNode(Node):
             if action.log:
                 self.get_logger().info(action.log)
         elif action.kind == 'publish_ready':
-            if self.cfg_brain.play_game:
-                self.pub_ready.publish(Bool(data=True))
             if action.log:
                 self.get_logger().info(action.log)
         else:   # 'noop'
             if action.log:
                 self._log_throttled(action.log)
+        
+        if self.cfg_brain.play_game and self.logic.ready_published:
+            self.pub_ready.publish(Bool(data=True))
 
     # -----------------------------------------------------------------------
     # Publishing helpers

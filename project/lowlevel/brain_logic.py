@@ -915,10 +915,10 @@ class BrainLogic:
         # not on stale scans from the previous leg. PUBLIC: brain.py reads this.
         self.goal_sent_s:   float = float('inf')
 
-        # _ready_published: True after we've published once on /ready.
+        # ready_published: True after we've published once on /ready.
         # /ready is a one-shot latched signal telling the game server "this
         # robot has a pose and a map and is ready to accept rides."
-        self._ready_published: bool = False
+        self.ready_published: bool = False
 
         # _last_goal_theta: the heading angle (radians) sent in the most
         # recent Action.send_goal.  Cached so the DETECT recovery logic can
@@ -1155,8 +1155,8 @@ class BrainLogic:
         # on /ready to signal the game server that this robot is operational.
         # The topic is TRANSIENT_LOCAL (latched) so late subscribers see it.
         # We gate on IDLE (not INIT) because INIT → IDLE only fires after step 2.
-        if self.fsm == 'IDLE' and not self._ready_published:
-            self._ready_published = True
+        if self.fsm == 'IDLE' and not self.ready_published:
+            self.ready_published = True
             return Action.publish_ready(log='ready=True')
 
         # Step 5 -- DRIVING branch.
