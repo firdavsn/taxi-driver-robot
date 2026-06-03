@@ -469,8 +469,9 @@ class DriveController:
         """/autodrive_status code from phase + block latches + goal."""
         if self.phase == DONE:
             return S_DONE
-        if self.phase == GAVE_UP or self.gave_up_no_progress:
-            return S_GAVE_UP
+        if self.phase == GAVE_UP or self.gave_up_no_progress: # NOTE: replace S_GAVE_UP  with S_BLOCKED
+            # return S_GAVE_UP
+            return S_BLOCKED
         if self.path_blocked:
             return S_BLOCKED
         if self.goal is None:
