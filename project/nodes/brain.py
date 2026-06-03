@@ -178,6 +178,10 @@ class BrainNode(Node):
         # brain/status: JSON telemetry string consumed by the dashboard.
         # Published every tick regardless of logic gating.
         self.pub_status = self.create_publisher(String, 'brain/status', 10)
+        # brain/fsm_state: FSM state string published on every transition.
+        # Autodrive subscribes to suppress wall repulsion during DETECT.
+        self.pub_fsm_state = self.create_publisher(String, 'brain/fsm_state', 10)
+        self._last_published_fsm: str = ''
         # /ready: latched (TRANSIENT_LOCAL) Bool, published once when the
         # brain has a pose and a map. Late subscribers (e.g. game server
         # restarting) still receive it. Only published if play_game=True.
@@ -379,6 +383,10 @@ class BrainNode(Node):
         """
         # Always publish telemetry so the dashboard doesn't go stale.
         self._publish_telemetry()
+        current_fsm = self.logic.fsm
+        if current_fsm != self._last_published_fsm:
+            self.pub_fsm_state.publish(String(data=current_fsm))
+            self._last_published_fsm = current_fsm
         self._publish_plan_markers()
         self._publish_free_factor_markers()
         if not self.cfg_brain.play_game:

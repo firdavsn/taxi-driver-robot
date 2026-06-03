@@ -101,6 +101,7 @@ class DriveController:
         self.traj_states:   list[tuple[float, float, float, float]] | None = None
         self.traj_controls: list[tuple[float, float]] | None = None
         self.qp_infeasible: bool = False
+        self._brain_in_detect: bool = False
         # Min-dwell deadline -- prevents churn when trajopt oscillates.
         self._fallback_until: float | None = None
         # Terminal-approach latch: sticky once within terminal_approach_dist_m
@@ -332,6 +333,9 @@ class DriveController:
         with self._F_rep_lock:
             return self._F_rep
 
+    def set_brain_in_detect(self, v: bool) -> None:
+        self._brain_in_detect = v
+
     def _apply_repulsion(self, vx: float, wz: float) -> tuple[float, float]:
         """Bias wz only via bot-frame Fy: Delta-w = sign(vx) * alpha_w * Fy.
 
@@ -342,6 +346,8 @@ class DriveController:
         """
         rep = self.cfg.repulsion
         if not rep.enabled:
+            return (vx, wz)
+        if self._brain_in_detect:
             return (vx, wz)
         if (rep.skip_in_trajopt
                 and self.cfg.driving_strategy == 'trajopt'

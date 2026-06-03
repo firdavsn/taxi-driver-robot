@@ -95,6 +95,9 @@ class AutoDriveNode(Node):
         self.subdet  = self.create_subscription(
             PoseArray, 'raw_robot_detections', self.cb_robot_detections, 10,
             callback_group=slowgroup)
+        self.create_subscription(
+            String, 'brain/fsm_state', self.cb_brain_state, 10,
+            callback_group=slowgroup)
 
         if AUTODRIVE_CONFIG.driving_strategy == 'trajopt':
             self.sub_traj_states = self.create_subscription(
@@ -211,6 +214,10 @@ class AutoDriveNode(Node):
         self._dets_frame = msg.header.frame_id or 'map'
         dets = [(p.position.x, p.position.y) for p in msg.poses]
         self.ctrl.set_robot_detections(dets, self._now_s())
+
+    def cb_brain_state(self, msg: String) -> None:
+        """brain/fsm_state: suppress wall repulsion while brain is in DETECT."""
+        self.ctrl.set_brain_in_detect(msg.data == 'DETECT')
 
     def cb_goal(self, msg: PoseStamped) -> None:
         """/goal_pose (disabled): stash goal (conv to odom via TF)."""
