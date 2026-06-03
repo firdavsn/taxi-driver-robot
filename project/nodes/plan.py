@@ -252,10 +252,12 @@ class PlannerNode(RclpyNode):
         occupied = (data < 0) | (data >= PLANNER_CONFIG.map.wall_threshold_pct)
         self.map_origin = (info.origin.position.x, info.origin.position.y)
         self.map_resolution = info.resolution
-        self.world = OccupancyGridWorld.build(
+        world = OccupancyGridWorld.build(
             occupied=occupied, resolution=info.resolution,
             origin_xy=self.map_origin, clearance_m=self.cfg.clearance_m)
-        self.planner = Planner(self.world, self.logger, self.cfg)
+        # Do not publish a half-loaded cache-backed planner to cg_plan.
+        self.planner = None
+        planner = Planner(world, self.logger, self.cfg)
         self._standoff_map.clear()
         self.logger.info(
             f"Map loaded: {W}x{H} @ {info.resolution:.4f} m/cell, "
@@ -269,11 +271,13 @@ class PlannerNode(RclpyNode):
             map_yaml = os.path.join(get_package_share_directory('shared169'),
                                     PLANNER_CONFIG.map.map_file)
             try:
-                self.planner.load_prm_cache(cpath, map_yaml=map_yaml)
+                planner.load_prm_cache(cpath, map_yaml=map_yaml)
             except prm_cache.PRMCacheMismatchError as e:
                 self.logger.error(
                     f"PRM cache mismatch -- rebuild required:\n{e}")
                 raise
+        self.world = world
+        self.planner = planner
 
     # ---- Pose stash ----------------------------------------------------
 

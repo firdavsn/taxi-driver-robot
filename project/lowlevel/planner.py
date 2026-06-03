@@ -622,6 +622,17 @@ class Planner:
         n_flip_free    = 0
         n_factor_only  = 0
         for eid in affected:
+            if eid >= len(self._id_to_edge):
+                self.logger.warn(
+                    f"_apply_dyn_diff: stale footprint edge id {eid} "
+                    f"(known={len(self._id_to_edge)}); rebuilding footprint")
+                self._edge_ids.clear()
+                self._id_to_edge.clear()
+                self._next_edge_id = 0
+                self._revalidate_dyn_all()
+                self._build_edge_footprint()
+                self._bump_graph_epoch()
+                return
             i, j = self._id_to_edge[eid]
             key = (i, j) if i < j else (j, i)
             if key in self._edge_blocked_static:
@@ -1135,6 +1146,7 @@ def _world_version(world: World) -> int:
 # ---- Smoke test ----------------------------------------------------------
 
 class _PrintLogger:
+    def debug(self, m: str) -> None: print(f"[dbg]  {m}")
     def info(self, m: str) -> None: print(f"[info] {m}")
     def warn(self, m: str) -> None: print(f"[warn] {m}")
     def error(self, m: str) -> None: print(f"[err]  {m}")
