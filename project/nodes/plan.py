@@ -286,6 +286,7 @@ class PlannerNode(RclpyNode):
                 raise
         self.world = world
         self.planner = planner
+        self.cb_pub_prm_samples()
 
     # ---- Pose stash ----------------------------------------------------
 

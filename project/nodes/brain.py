@@ -317,7 +317,7 @@ class BrainNode(Node):
         self.other_robot_poses = [
             (p.position.x, p.position.y) for p in msg.poses
         ]
-        self.logic.update_blocked_points(self.other_robot_poses, time.monotonic())
+        self.logic.update_blocked_points(self.other_robot_poses, time.monotonic(), adj=self.prm_adj)
 
     def cb_loc_ready(self, msg: Bool) -> None:
         if msg.data:

@@ -1497,18 +1497,32 @@ class BrainLogic:
         )
         return robot_snap, pending, carried, key
 
-    def update_blocked_points(self, other_robots: list[tuple[float, float]], now: float) -> None:
+    def update_blocked_points(
+        self,
+        other_robots: list[tuple[float, float]],
+        now: float,
+        adj: dict[Node, list[tuple[Node, float]]] | None = None,
+    ) -> None:
         """Mark pickup/dropoff points as blocked when an enemy is within radius.
 
         Called from brain.py cb_detections on every scan so blocking is tracked
         continuously, not just at replan boundaries.
+
+        If adj is provided, a robot must also satisfy the A* path distance
+        threshold (same radius) in addition to the euclidean pre-filter.
         """
         radius = self.cfg.point_blocked_radius_m
         for pt in self._point_blocked_at:
             for rx, ry in other_robots:
-                if math.hypot(pt[0] - rx, pt[1] - ry) < radius:
-                    self._point_blocked_at[pt] = now
-                    break
+                if math.hypot(pt[0] - rx, pt[1] - ry) >= radius:
+                    continue
+                if adj is not None:
+                    robot_node = min(adj, key=lambda n: math.hypot(n[0] - rx, n[1] - ry))
+                    pt_node = min(adj, key=lambda n: math.hypot(n[0] - pt[0], n[1] - pt[1]))
+                    if _astar(robot_node, pt_node, adj, math.inf) >= radius:
+                        continue
+                self._point_blocked_at[pt] = now
+                break
 
     def free_factor_for(self, pt: tuple[float, float]) -> float:
         """Return occupancy probability [0,1] for a known pickup/dropoff point.
