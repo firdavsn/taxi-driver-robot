@@ -9,7 +9,86 @@ from dataclasses import dataclass, field
 from enum import Enum
 import math
 
-from project.lowlevel.planner import PlannerConfig
+
+# =============================================================================
+# Planner config (moved from planner.py; planner.py re-exports for compat)
+# =============================================================================
+
+@dataclass
+class PlannerConfig:
+    """Lazy-PRM knobs. Defaults are project live values."""
+    # PRM topology
+    prm_n_samples:       int   = 500
+    prm_k_neighbors:     int   = 15
+    connect_step:        float = 0.05        # local-planner substep [m]
+    # EDT cost bias: edge cost *= 1 + alpha*exp(-(dmin-clr)/scale). Pushes paths
+    # off walls so autodrive's fwd-corridor gate doesn't trip. alpha=0 disables.
+    clearance_m:               float = 0.15 + 0.05   # corridor hw + 0.05; must match world's clearance [m]
+    clearance_bias_alpha:      float = 0.5
+    clearance_bias_scale:      float = 0.1            # [m]
+    # Stuck recovery: start in inflation buffer -> prepend escape waypt at
+    # nearest cell w/ EDT >= escape_safety_dist_m.
+    escape_when_stuck:         bool  = True
+    escape_safety_dist_m:      float = 0.2            # EDT thresh [m]
+    postprocess:         bool  = True                  # greedy-shortcut path
+    # Strict-pass shortcut clearance: skip jumps whose segment min EDT <
+    # clearance_m + shortcut_margin_m. Else greedy LOS cuts the A*'s EDT bias.
+    # Falls back to free-only check if no strict candidate exists.
+    shortcut_margin_m:   float = 0.05        # [m]
+    resample_spacing_m:  float = 0            # uniform arc-length resample [m]; 0=off
+    sampler_kind:        str   = 'uniform'   # 'uniform' | 'medial_axis'
+    sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
+    sampler_bias_exponent: float = 2.0       # medial_axis: weight exponent on EDT
+    seed: int | None = 42
+    prm_max_nodes:       int   = 10_000        # hard cap on total PRM nodes
+
+    # ---- Arrival-corridor edge filter ----
+    # Extra _check_segment validity: samples robot's fwd corridor at dst node
+    # along approach theta; rejects edges where corridor clips a wall (circle
+    # is_free passes but robot can't actually arrive from that dir).
+    check_arrival_corridor: bool  = False
+    corridor_halfwidth_m:   float = 0.08        # lateral half-extent [m]
+    corridor_stop_dist_m:   float = 0.4         # fwd extent [m]
+    corridor_shape:         str   = 'ellipse'   # 'ellipse' | 'rectangle'
+
+    # ---- Alley-dense supplementary sampling ----
+    # Second pass after primary sampler: convolve static occ w/ disc kernel
+    # (radius alley_density_radius_m), threshold -> alley mask, intersect w/
+    # free_mask, draw extra samples there w/ gaussian jitter. Adds connectivity
+    # in tight gaps where uniform/medial under-samples. Grid worlds only.
+    alley_dense_sampling:   bool  = True
+    alley_density_radius_m: float = 0.4     # ~half alley width in this arena; disc-kernel radius [m]
+    alley_density_thresh:   float = 0.25    # frac-occupied thresh (0-1)
+    alley_extra_samples:    int   = 50
+    alley_jitter_m:         float = 0.1     # gaussian jitter std [m]
+
+    # ---- Ride standoff approach -----
+    # When inserting a ride pickup/dropoff as a PRM node, project this far
+    # outward from the wall (along raw→nearest_free normal) so the camera
+    # covers a wider swath of the wall face on arrival.
+    # Set use_ride_standoff=False to fall back to plain nearest_free snapping
+    # (the pre-standoff behavior), useful when the standoff point lands in a
+    # dynamically occupied region and the planner keeps aborting.
+    use_ride_standoff: bool  = True
+    ride_standoff_m:   float = 0.05
+
+    # ---- Cache load -----
+    # Pre-built roadmap; None = build fresh on 1st plan().
+    # Filename rel to pkgdir('project')/cache, or absolute path.
+    # Regen: build_map_cache + colcon build. cb_map raises on drift.
+    prm_cache_path: str | None = 'churchsidemaze2v4.prm.npz'   # must match map_file maze
+    interior_mask_path: str = 'churchsidemaze2v4.interior.npz'  # NOT in HASH_PARAM_FIELDS: content fully determined by map_sha256 + interior_max_component_cells (both hashed)
+    interior_max_component_cells: int = 200  # max cells/component to classify as movable interior (vs trusted perimeter)
+
+    # Fresh samples appended (extend_prm) on a failed plan, not a full resample.
+    # NOT a cache-hash field (prm_cache.py).
+    retry_extra_samples: int = 150
+
+    # ---- Dyn-diff surgical invalidation -----
+    # On version bump w/ footprint: recheck only edges in flipped cells.
+    # False = legacy wipe + lazy revalidate.
+    use_surgical_dyn_diff:  bool  = True
+    dyn_diff_fallback_frac: float = 0.05  # frac of cells -> legacy wipe
 
 
 # =============================================================================
@@ -318,36 +397,7 @@ class PlannerNodeConfig:
     # Algorithm
     algorithm: str = 'prm'      # only 'prm' is supported
     # clearance_m must exceed AutoDriveCorridorConfig.halfwidth_m.
-    planner: PlannerConfig = field(default_factory=lambda: PlannerConfig(
-        prm_n_samples        = 500,
-        prm_k_neighbors      = 15,
-        connect_step         = 0.05,
-        clearance_m          = 0.15 + 0.05,   # corridor hw + 0.05
-        clearance_bias_alpha = 0.5,
-        clearance_bias_scale = 0.1,
-        escape_when_stuck    = True,
-        escape_safety_dist_m = 0.2,
-        postprocess          = True,
-        resample_spacing_m   = 0,
-        sampler_kind         = 'uniform',   # 'uniform' | 'medial_axis'
-        sampler_noise_m      = 0.10,
-        seed                 = 42,
-        check_arrival_corridor = False,
-        corridor_halfwidth_m   = 0.08,
-        corridor_stop_dist_m   = 0.4,
-        corridor_shape         = 'ellipse',
-        alley_dense_sampling   = True,
-        alley_extra_samples    = 50,
-        alley_density_radius_m = 0.4,   # ~half alley width in this arena
-        alley_density_thresh   = 0.25,
-        alley_jitter_m         = 0.1,
-        # Pre-built roadmap; None = build fresh on 1st plan().
-        # Filename rel to pkgdir('project')/cache, or absolute path.
-        # Regen: build_map_cache + colcon build. cb_map raises on drift.
-        prm_cache_path = 'churchsidemaze2v4.prm.npz',   # must match map_file maze
-        use_surgical_dyn_diff   = True,    # see PlannerConfig docstring
-        dyn_diff_fallback_frac  = 0.05,
-    ))
+    planner: PlannerConfig = field(default_factory=PlannerConfig)
     allow_replan: bool = True            # False => obstacle map stays static-only
     prm_viz_period_s: float = 10.0       # /prm_samples_markers re-broadcast [s]
 

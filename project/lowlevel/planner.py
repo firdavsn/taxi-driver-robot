@@ -7,13 +7,14 @@ Bot = circle; world inflates by clearance radius. Pluggable Sampler.
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass
 from heapq import heappush, heappop
 from math import pi, hypot, inf, ceil, exp, atan2
 from typing import Any, Protocol
 
 import numpy as np
 from scipy.spatial import KDTree
+
+from project.config import PlannerConfig  # re-export; defined in config.py
 
 
 # ---- World protocol ------------------------------------------------------
@@ -48,82 +49,6 @@ class Node:
 
     def __repr__(self) -> str:
         return f"<N x={self.x:.2f} y={self.y:.2f} th={self.theta:+.2f}>"
-
-
-# ---- Config --------------------------------------------------------------
-
-@dataclass
-class PlannerConfig:
-    """Lazy-PRM knobs. project.config builds one of these."""
-    # PRM topology
-    prm_n_samples:       int   = 300
-    prm_k_neighbors:     int   = 15
-    connect_step:        float = 0.05        # local-planner substep [m]
-    # EDT cost bias: edge cost *= 1 + alpha*exp(-(dmin-clr)/scale). Pushes paths
-    # off walls so autodrive's fwd-corridor gate doesn't trip. alpha=0 disables.
-    clearance_m:               float = 0.15  # must match world's clearance [m]
-    clearance_bias_alpha:      float = 1.5
-    clearance_bias_scale:      float = 0.10  # [m]
-    # Stuck recovery: start in inflation buffer -> prepend escape waypt at
-    # nearest cell w/ EDT >= escape_safety_dist_m.
-    escape_when_stuck:         bool  = True
-    escape_safety_dist_m:      float = 0.25  # EDT thresh [m]
-    postprocess:         bool  = True        # greedy-shortcut path
-    # Strict-pass shortcut clearance: skip jumps whose segment min EDT <
-    # clearance_m + shortcut_margin_m. Else greedy LOS cuts the A*'s EDT bias.
-    # Falls back to free-only check if no strict candidate exists.
-    shortcut_margin_m:   float = 0.05        # [m]
-    resample_spacing_m:  float = 0.30        # uniform arc-length resample [m]; 0=off
-    sampler_kind:        str   = 'uniform'   # 'uniform' | 'medial_axis'
-    sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
-    sampler_bias_exponent: float = 2.0       # medial_axis: weight exponent on EDT
-    seed: int | None = None
-    prm_max_nodes:       int   = 10_000        # hard cap on total PRM nodes
-
-    # ---- Arrival-corridor edge filter ----
-    # Extra _check_segment validity: samples robot's fwd corridor at dst node
-    # along approach theta; rejects edges where corridor clips a wall (circle
-    # is_free passes but robot can't actually arrive from that dir).
-    check_arrival_corridor: bool  = False
-    corridor_halfwidth_m:   float = 0.15        # lateral half-extent [m]
-    corridor_stop_dist_m:   float = 0.4         # fwd extent [m]
-    corridor_shape:         str   = 'ellipse'   # 'ellipse' | 'rectangle'
-
-    # ---- Alley-dense supplementary sampling ----
-    # Second pass after primary sampler: convolve static occ w/ disc kernel
-    # (radius alley_density_radius_m), threshold -> alley mask, intersect w/
-    # free_mask, draw extra samples there w/ gaussian jitter. Adds connectivity
-    # in tight gaps where uniform/medial under-samples. Grid worlds only.
-    alley_dense_sampling:   bool  = False
-    alley_density_radius_m: float = 0.5     # disc-kernel radius [m]
-    alley_density_thresh:   float = 0.30    # frac-occupied thresh (0-1)
-    alley_extra_samples:    int   = 150
-    alley_jitter_m:         float = 0.05    # gaussian jitter std [m]
-
-    # ---- Ride standoff approach -----
-    # When inserting a ride pickup/dropoff as a PRM node, project this far
-    # outward from the wall (along raw→nearest_free normal) so the camera
-    # covers a wider swath of the wall face on arrival.
-    # Set use_ride_standoff=False to fall back to plain nearest_free snapping
-    # (the pre-standoff behavior), useful when the standoff point lands in a
-    # dynamically occupied region and the planner keeps aborting.
-    use_ride_standoff: bool  = True
-    ride_standoff_m:   float = 0.05
-
-    # ---- Cache load -----
-    prm_cache_path: str | None = None    # .npz from build_map_cache; None=fresh
-    interior_mask_path: str = 'churchsidemaze2v4.interior.npz'  # NOT in HASH_PARAM_FIELDS: content fully determined by map_sha256 + interior_max_component_cells (both hashed)
-    interior_max_component_cells: int = 200  # max cells/component to classify as movable interior (vs trusted perimeter)
-
-    # Fresh samples appended (extend_prm) on a failed plan, not a full resample.
-    # NOT a cache-hash field (prm_cache.py).
-    retry_extra_samples: int = 150
-
-    # ---- Dyn-diff surgical invalidation -----
-    # On version bump w/ footprint: recheck only edges in flipped cells.
-    # False = legacy wipe + lazy revalidate.
-    use_surgical_dyn_diff:  bool  = True
-    dyn_diff_fallback_frac: float = 0.05  # frac of cells -> legacy wipe
 
 
 # ---- Sampler abstraction -------------------------------------------------
