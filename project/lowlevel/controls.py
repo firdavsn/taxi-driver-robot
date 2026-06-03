@@ -40,13 +40,12 @@ def sat(v: float, lim: float) -> float:
 def compute_repulsion_vec(xL: np.ndarray, yL: np.ndarray, valid: np.ndarray,
                           k_rep: float, R_inf: float,
                           d_min: float) -> tuple[float, float]:
-    """FIRAS repulsion, mean-normalized over active point sources.
+    """FIRAS repulsion; mean over hits w/ 0 < d < R_inf.
 
     Args:
       xL, yL, valid       -- bot-frame coords + validity (lidar/dets).
       k_rep, R_inf, d_min -- gain, influence radius [m], singularity clamp [m].
-
-    Returns: (Fx, Fy) bot-frame force, mean over hits w/ 0 < d < R_inf.
+    Returns: (Fx, Fy) bot-frame force.
     """
     if xL.size == 0:
         return (0.0, 0.0)
@@ -104,8 +103,6 @@ class DriveController:
         self._brain_in_detect: bool = False
         # Min-dwell deadline -- prevents churn when trajopt oscillates.
         self._fallback_until: float | None = None
-        # Terminal-approach latch: sticky once within terminal_approach_dist_m
-        # of the final goal (path empty). 
         self._in_terminal_approach: bool = False
         self._traj_last_t: float | None = None
         self._traj_timeout_warned: bool = False
@@ -121,10 +118,8 @@ class DriveController:
         self._robot_dets: list[tuple[float, float]] = []
         self._robot_dets_t: float | None = None
 
-        # path_blocked latches True after stuck_debounce_s; drives S_BLOCKED.
-        # gave_up_no_progress is the watchdog's separate sticky latch -- the
-        # gate rewrites path_blocked every tick, so a shared flag flapped
-        # True/False at servorate (gate clears, watchdog re-latches, repeat).
+        # path_blocked: gate-driven, rewrites every tick.
+        # gave_up_no_progress: watchdog sticky latch (separate to avoid servorate flap).
         self.blocked_since: float | None = None
         self.path_blocked: bool = False
         self.gave_up_no_progress: bool = False
@@ -134,9 +129,7 @@ class DriveController:
         # Bumps on set_path/giveup; planner gates BLOCKED-trigger on match.
         self.path_id: int = 0
 
-        # Runtime active strategy -- mirrors what _compute_cmd_vel used last
-        # tick (may differ from cfg.driving_strategy when trajopt falls back).
-        # Read by autodrive node for dashboard telemetry.
+        # Mirrors _compute_cmd_vel last tick; may differ from cfg.driving_strategy on fallback.
         self.active_strategy: str = self.cfg.driving_strategy
 
         # Lock-guarded vs concurrent scan-cb writer + odom-cb reader (diff MTE cb groups).
@@ -144,9 +137,7 @@ class DriveController:
         self._F_rep_lock = threading.Lock()
         self._F_rep_t: float | None = None
 
-        # Watchdog rebaselines at next step() on goal-seq drift. _goal_seq
-        # bumps every time self.goal is (re)assigned -- monotonic counter
-        # instead of id(self.goal) which CPython can reuse on GC churn.
+        # Monotonic counter -- id(goal) reusable post-GC churn.
         self._np_since: float | None = None
         self._np_dist: float | None = None
         self._np_goal_id: int | None = None
@@ -159,9 +150,8 @@ class DriveController:
                  path_id: int | None = None) -> None:
         """Load /path waypts (lazy-conv on pop).
 
-        If path_id is provided, adopt it (planner-stamped). Else +=1 (legacy).
-        Adoption keeps planner._pub_path_id and autodrive.path_id in sync
-        across restarts, latched-late-joins, and dropped /path messages.
+        path_id: adopt if provided (keeps planner + autodrive in sync across
+        restarts/drops); else +=1 (legacy).
         """
         if path_id is not None:
             self.path_id = int(path_id)
@@ -179,12 +169,9 @@ class DriveController:
         # Drop traj so _compute_cmd_trajopt zeroes until new traj lands.
         self.traj_states = None
         self.traj_controls = None
-        # NOTE: do NOT null _traj_last_t here. Watchdog at _compute_cmd_trajopt
-        # has an explicit "is None -> grace" branch that would short-circuit
-        # into fallback every new path. A stale _traj_last_t may briefly
-        # trigger one fallback entry, but that's strictly less bad than
-        # guaranteed fallback on every set_path. The first cb_traj_states
-        # refreshes _traj_last_t.
+        # Do NOT null _traj_last_t: "is None -> grace" branch would force fallback
+        # on every new path. Stale value at most triggers one entry; first
+        # cb_traj_states refreshes it.
         self._traj_timeout_warned = False
         if self.phase in (DONE, GAVE_UP):
             self._set_phase(IDLE)
@@ -228,9 +215,7 @@ class DriveController:
 
     def set_traj_states(self, states: list[tuple[float, float, float, float]],
                         now_s: float) -> None:
-        # If existing traj_controls len would no longer match new states-1,
-        # drop them so a subsequent _compute_cmd_trajopt doesn't index a
-        # stale (v, w) for a fresh state grid.
+        # Drop stale controls if len skew vs new states-1 -- avoids bad index.
         if (self.traj_controls is not None
                 and len(self.traj_controls) != len(states) - 1):
             self.traj_controls = None
@@ -296,10 +281,7 @@ class DriveController:
             vx = 0.0
             gate_blocked = True
 
-        # Collision-postmortem diag: rising-edge log of gate fires. One line
-        # per fire event (not per tick). If bot still collides despite gate,
-        # check scan_age (stale -> raise pub rate / TF lag), Fy (repulsion
-        # fighting), and scale (proximity ramp value at fire time).
+        # Rising-edge only (not per-tick). If still collides: check scan_age (TF lag), Fy, scale.
         if gate_blocked and not self._gate_blocked_prev:
             with self._F_rep_lock:
                 _, Fy_diag = self._F_rep
@@ -337,12 +319,10 @@ class DriveController:
         self._brain_in_detect = v
 
     def _apply_repulsion(self, vx: float, wz: float) -> tuple[float, float]:
-        """Bias wz only via bot-frame Fy: Delta-w = sign(vx) * alpha_w * Fy.
+        """Bias wz via bot-frame Fy: Δwz = sign(vx)*alpha_w*Fy.
 
-        No-op when disabled, or when trajopt is active and skip_in_trajopt.
-        Pure steering bias -- vx left to MPC/strategy + corridor gate. Touching
-        vx here would fight MPC's speed plan and stall the bot in clutter
-        (corridor gate already provides the hard-stop floor).
+        vx untouched -- touching it fights MPC speed plan and stalls in clutter
+        (corridor gate is the hard-stop floor).
         """
         rep = self.cfg.repulsion
         if not rep.enabled:
@@ -364,11 +344,10 @@ class DriveController:
         return (vx, wz)
 
     def _update_no_progress_watchdog(self, now_s: float) -> None:
-        """Latch gave_up_no_progress if rep-active bot fails to close goal dist.
+        """Latch gave_up_no_progress when rep-active bot fails to close goal dist.
 
-        Separate flag from path_blocked: the gate rewrites path_blocked every
-        tick, so sharing one bool produced a True/False flap at servorate.
-        status_code() ORs the two so /autodrive_status still reads S_BLOCKED.
+        Separate from path_blocked: gate rewrites path_blocked every tick,
+        sharing one bool caused True/False flap at servorate.
         """
         rep = self.cfg.repulsion
         if not rep.enabled or self.goal is None or self.gave_up_no_progress:
@@ -376,9 +355,7 @@ class DriveController:
             self._np_dist = None
             self._np_goal_id = None
             return
-        # _goal_seq bumps on every goal (re)assignment. Replaces id(goal) --
-        # CPython id is reusable post-GC; the dropped rebaseline silently
-        # carried stale _np_since across goal swaps.
+        # _goal_seq replaces id(goal) -- CPython id reusable post-GC.
         if self._goal_seq != self._np_goal_id:
             self._np_goal_id = self._goal_seq
             self._np_since = None
@@ -387,9 +364,7 @@ class DriveController:
         if self._np_since is None or self._np_dist is None:
             self._np_since, self._np_dist = now_s, d
             return
-        # Controller chose vx=0 (ROTATE/ALIGN/rotate-in-place trajopt ref). Don't
-        # count this as "no progress" -- bot is doing useful work, just not
-        # distance-closing. Rebaseline timer so resume picks up fresh.
+        # vx=wz=0: bot idle (ROTATE/ALIGN/hold), not no-progress; rebaseline.
         if abs(self.vx_des) < 1e-3 and abs(self.wz_des) < 1e-3:
             self._np_since = now_s
             return
@@ -488,8 +463,7 @@ class DriveController:
 
     def _enter_fallback(self, reason: str, now_s: float) -> None:
         """Flip qp_infeasible -> True; arm min-dwell; snap goal fwd."""
-        # Snap goal to closest remaining waypt so fallback drives toward bot's
-        # actual pos -- not back to the waypt where failed MPC traj started.
+        # Snap to closest waypt -- fallback must drive toward current pos, not MPC start.
         if self.qp_infeasible:
             return
         self.qp_infeasible = True
@@ -510,11 +484,8 @@ class DriveController:
                 return      # still inside min-dwell; don't spam log
         self.qp_infeasible = False
         self._fallback_until = None
-        # Refresh traj-staleness watchdog clock if a real now_s was passed.
-        # Otherwise (force-exit from set_path with no time) LEAVE _traj_last_t
-        # as-is -- nulling it would short-circuit the watchdog into fallback
-        # on the very next tick. The watchdog's "is None -> grace" branch
-        # handles the case where no traj has arrived yet.
+        # Refresh watchdog only if real now_s passed. Force-exit (now_s=0) must
+        # leave _traj_last_t alone -- nulling it trips watchdog on next tick.
         if now_s > 0.0:
             self._traj_last_t = now_s
         self._traj_timeout_warned = False
@@ -522,9 +493,8 @@ class DriveController:
 
     def _snap_to_closest_waypoint(self) -> None:
         """Snap self.goal to closest waypt in (goal + path) to bot pose."""
-        # MPC can glide past waypts w/o triggering d_close_waypoint_m, leaving
-        # self.goal stale on fallback entry. Pops path directly (not
-        # _pop_path) to skip phase bookkeeping.
+        # MPC can glide past waypts w/o hitting d_close_waypoint_m; pops
+        # directly (not _pop_path) to skip phase bookkeeping.
         if self.goal is None:
             return
         odom_from_path = self._odom_from_path
@@ -588,15 +558,12 @@ class DriveController:
 
     def _compute_cmd_vel(self, now_s: float) -> tuple[float, float]:
         """Pick (vx, wz) from (pose, goal). Zero if no goal."""
-        # DONE/GAVE_UP terminal -- hold zero until next set_path. Without this,
-        # odom drift past d_close_m flips phase back to DRIVE spontaneously.
+        # DONE/GAVE_UP: hold zero -- odom drift past d_close_m would re-trigger DRIVE.
         if self.phase in (DONE, GAVE_UP):
             return (0.0, 0.0)
 
-        # Terminal-approach latch: trajopt has no ALIGN/DONE branch -- when
-        # close to the final goal it spirals on horizon-end tracking residual.
-        # Latch once within threshold AND on the final waypt (path empty);
-        # routes the rest of the approach through fallback's arrival branch.
+        # Terminal-approach latch: trajopt spirals on horizon-end residual near
+        # final goal; hand off to fallback once within threshold (path empty).
         ta_dist = self.cfg.terminal_approach_dist_m
         if (self.cfg.driving_strategy == 'trajopt'
                 and not self.qp_infeasible
@@ -668,14 +635,11 @@ class DriveController:
 
     def _compute_cmd_trajopt(self, now_s: float) -> tuple[float, float]:
         """Track MPC traj via temporal interp; fallback on guard fails."""
-        # Guards: solver-silence timeout, stale-traj age, prestart clock drift
-        # (transient => zero, persistent => fallback).
+        # Guards: solver silence, stale traj, prestart drift (transient->zero, persistent->fallback).
         tc = self.cfg.trajopt_consumer
         timeout_s = tc.timeout_s
-        # `_traj_last_t is None` means "boot or post-set_path, no traj seen
-        # yet" -- give an unbounded grace period (will be refreshed by the
-        # first cb_traj_states). Triggering fallback here would force ~1.5s
-        # of degraded driving every new /path before MPC catches up.
+        # None = boot/post-set_path; grace until first cb_traj_states.
+        # Entering fallback here forces ~1.5s degraded driving on every new /path.
         if self._traj_last_t is None:
             return (0.0, 0.0)
         if now_s - self._traj_last_t > timeout_s:
@@ -757,10 +721,9 @@ class DriveController:
             valid: np.ndarray) -> tuple[bool, bool, float, float]:
         """Per-scan dir-aware corridor check (lidar frame).
 
-        Returns (fwd_clear, rev_clear, fwd_scale, rev_scale). Scales [0,1]:
-        1=no threat, ramp to 0 as closest hit -> slow_start_m. W/
-        proximity_slowdown, clear stays True until hit < slow_start_m; else
-        hard-binary stop at full corridor boundary.
+        Returns (fwd_clear, rev_clear, fwd_scale, rev_scale).
+        Scales [0,1]: 1=no threat, ramps to 0 at slow_start_m.
+        W/o proximity_slowdown: binary clear/blocked, scales=1.
         """
         cfg = self.cfg.corridor
         stop_dist = cfg.stop_dist_m
@@ -801,8 +764,7 @@ class DriveController:
 
     def _check_robot_corridor(self, now_s: float) -> tuple[bool, bool]:
         """Inflate /robot_detections to body radius + test vs corridor."""
-        # Mirrors world.set_robot_detections (body-radius disks) so autodrive
-        # stops on the same chassis envelope the planner routes around.
+        # Body-radius disks -- same envelope planner routes around.
         cfg = self.cfg.corridor
         if not cfg.use_robot_detections:
             return True, True

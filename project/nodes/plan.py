@@ -1,8 +1,7 @@
 """
 plan.py
 
-Global PRM planner + replan loop + MPC tracker. ROS plumbing only;
-PRM/A* in lowlevel/planner, MPC in lowlevel/mpc.
+PRM planner + replan loop + MPC tracker node. Logic in lowlevel/.
 
 Node:        /planner
 Subscribe:   /pose_estimate, /planner_goal_pose, /map, /autodrive_status,
@@ -63,12 +62,10 @@ def _standoff_point(
     world: 'OccupancyGridWorld',
     standoff_m: float,
 ) -> tuple[float, float] | None:
-    """Return a point standoff_m outward from the wall nearest to raw.
+    """Standoff_m outward from raw along nearest_free(raw) normal.
 
-    Direction is the unit vector from raw toward nearest_free(raw), then
-    extended by standoff_m. Falls back to nearest_free if the projected
-    point is occupied or if raw is already in free space (zero normal).
-    Returns None if nearest_free returns None (no free cell within 1m).
+    Falls back to nearest_free if projected pt is occupied or raw is
+    already free (zero normal). None if nearest_free returns None (>1m).
     """
     nf = world.nearest_free(raw[0], raw[1], max_radius_m=1.0)
     if nf is None:
@@ -104,30 +101,23 @@ class PlannerNode(RclpyNode):
         
         self.logger = self.get_logger()
 
-        # /robot_detections cache -> _robot_mask via cb_update_robot_layer
-        # (TTL-gated). Stamp gates staleness: if detect drops out,
-        # _robot_dets_map() returns [] so the robot layer clears next tick.
+        # TTL-gated detection cache; stale -> _robot_dets_map() returns [].
         self._robot_dets: list[tuple[float, float]] = []
         self._robot_dets_frame: str = 'map'
         self._robot_dets_t: float = 0.0     # monotonic stamp of last cache write
 
-        # Dedup key: last status_path_id we already responded to. Bumped on
-        # EVERY _do_replan exit (success OR failure) so the scan-count gate
-        # actually engages -- without this, BLOCKED at 50 Hz burns the budget
-        # in 60 ms. Central bug fix.
+        # Dedup: last path_id responded to. Bumped on EVERY _do_replan exit
+        # so scan-count gate engages -- else BLOCKED at 50 Hz burns budget.
         self._responded_blocked_path_id: int = -1
 
-        # Consecutive replan failures on the current goal. Reset on new goal
-        # or successful replan. When >= max_failed_replans, publishes on
-        # /force_restrategize so the brain can blacklist and restrategize.
+        # Consecutive replan failures this goal; reset on new goal / success.
+        # >= max_failed_replans -> pub /force_restrategize.
         self._failed_replans_this_goal: int = 0
 
-        # Retry-pacing counter: scans since last _do_replan; gates the
-        # `enough_new_info` branch of cb_autodrive_status.
+        # Scans since last _do_replan; gates enough_new_info branch.
         self._scans_since_last_replan: int = 0
 
-        # Initial cb_goal plan may fail on transient TF / no-pose race. Set
-        # here, consumed by cb_initial_plan_retry (1 Hz).
+        # Initial cb_goal may fail on TF/no-pose race; consumed by 1 Hz retry.
         self._pending_initial_plan: bool = False
 
         # Path-ID gate: ignore BLOCKED until status ack's the path_id we pubbed.
@@ -150,14 +140,10 @@ class PlannerNode(RclpyNode):
         self._mpc_solve_window: deque[float] = deque(maxlen=100)   # solve dur [s]
         self._mpc_skip_count:   int = 0
         self._mpc_tick_count:   int = 0
-        # Consecutive infeasible-solve count -- rises while QP can't find a
-        # solution; reset on first feasible. Published in /trajopt/diag.
-        self._mpc_consec_infeasible: int = 0
+        self._mpc_consec_infeasible: int = 0  # reset on first feasible solve
 
-        # Ride pickup/dropoff standoff nodes: raw_pt → standoff_pt.
-        # Cleared on PRM invalidation so nodes are re-inserted on the next
-        # game_state delivery. Published as /ride_standoff_map so brain.py
-        # can use the exact standoff node rather than nearest-neighbor snap.
+        # raw_pt -> standoff_pt; pub'd as /ride_standoff_map for brain.py snap.
+        # Cleared on cb_map; see cb_game_state for re-insert logic.
         self._standoff_map: dict[tuple[float, float], tuple[float, float]] = {}
 
         # Publish-on-change gates (TRANSIENT_LOCAL latches handle late subs).
@@ -168,11 +154,8 @@ class PlannerNode(RclpyNode):
         latched_qos = QoSProfile(
             durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
 
-        # MUST match autodrive.subpath's QoS or msgs are silently dropped.
-        # Empty Path = give-up halt; latched so a late-joining autodrive
-        # (restart) sees the halt and parks in GAVE_UP -- correct behavior
-        # because the planner has no active goal. User re-issues goal to
-        # recover.
+        # MUST match autodrive.subpath's QoS -- silently dropped on mismatch.
+        # Latched: late-join autodrive sees give-up halt, parks in GAVE_UP.
         self.pubpath = self.create_publisher(Path, 'path', latched_qos)
         self.pub_force_restrategize = self.create_publisher(
             String, '/force_restrategize', 1)
@@ -259,13 +242,11 @@ class PlannerNode(RclpyNode):
         info: Any,
         map_yaml: str,
     ) -> np.ndarray:
-        """Load + validate interior mask from a .interior.npz produced by build_map_cache.
+        """Load + validate interior mask from a .interior.npz (build_map_cache).
 
-        Returns:
-            interior_mask (H, W bool) -- movable interior boxes
-        Raises:
-            PRMCacheMismatchError on shape/resolution/origin/sha mismatch or
-            if interior cells fall outside occupied.
+        Returns: (H, W bool) -- movable interior boxes.
+        Raises:  PRMCacheMismatchError on shape/res/origin/sha mismatch or
+                 interior cells outside occupied.
         """
         data = np.load(npz_path, allow_pickle=False)
         interior_mask = data['interior_mask'].astype(bool)
@@ -347,8 +328,7 @@ class PlannerNode(RclpyNode):
                 self.logger.error(
                     f"PRM cache mismatch -- rebuild required:\n{e}")
                 raise
-        # Seed interior boxes above commit threshold so the dyn layer starts
-        # with them blocked; commit materialises _dyn_mask + version bump.
+        # Seed interior boxes -> dyn layer starts blocked; commit -> _dyn_mask.
         obs = PLANNER_CONFIG.obstacle
         world.seed_interior(interior_mask, obs.logodds_seed,
                             obs.logodds_min, obs.logodds_max)
@@ -392,13 +372,11 @@ class PlannerNode(RclpyNode):
             self.logger.warn("Goal before /map or /pose; ignoring")
             return
 
-        # Pose-content equality (NOT msg-identity): ROS msg objects are fresh
-        # per delivery, so identity check would wipe log-odds on every goal.
+        # Content equality, NOT identity -- ROS delivers fresh objects each time.
         new_goal = self._is_new_goal(msg)
         if new_goal or self._pending_initial_plan:
-            # New goal: full reset (log-odds + dyn_mask). Retry: reset_dyn_mask
-            # only -- 1Hz retries must NOT wipe log-odds the bot has been
-            # accumulating between attempts (else retries see static map only).
+            # New goal: full reset. Retry: reset_dyn_mask only -- 1Hz retries
+            # must NOT wipe log-odds accumulating btwn attempts.
             if PLANNER_CONFIG.allow_replan and world is not None:
                 if new_goal:
                     world.clear_obstacle_map()
@@ -412,8 +390,7 @@ class PlannerNode(RclpyNode):
             self._failed_replans_this_goal = 0     # reset restrategize counter
         self.last_goal_msg = msg
 
-        # Refresh TTL-gated robot layer. No invalidate: roadmap persists, version
-        # bump routes the next plan through the surgical diff.
+        # Refresh robot layer; no invalidate -- version bump -> surgical diff.
         if world is not None and PLANNER_CONFIG.obstacle.use_robot_detections:
             world.set_robot_detections(
                 self._robot_dets_map(), DETECTOR_CONFIG.robot_body_radius_m)
@@ -494,11 +471,7 @@ class PlannerNode(RclpyNode):
         self._robot_dets_t = time.monotonic()
 
     def cb_update_robot_layer(self) -> None:
-        """robot_layer_hz timer: refresh _robot_mask from TTL-gated detections.
-
-        Populates on fresh detections and clears once _robot_dets_map() goes
-        stale (TTL). version() bump propagates to planner + /obstacle_map.
-        """
+        """robot_layer_hz timer: refresh _robot_mask from TTL-gated detections."""
         world = self.world
         if world is None or not PLANNER_CONFIG.obstacle.use_robot_detections:
             return
@@ -506,19 +479,13 @@ class PlannerNode(RclpyNode):
             self._robot_dets_map(), DETECTOR_CONFIG.robot_body_radius_m)
 
     def cb_game_state(self, msg: GameState) -> None:
-        """Pin ride pickup/dropoff standoff nodes into the PRM.
-
-        _standoff_map is only cleared on cb_map (new Planner), NOT on
-        invalidate_prm(). invalidate_prm() schedules a topology rebuild on
-        the next plan() call; insert_node bypasses that rebuild and appends
-        to the stale graph, causing unbounded growth if called every replan
-        cycle. Instead, we keep the standoff map across replans and only
-        re-insert when a node was genuinely lost (graph rebuilt from scratch).
-        """
+        """Pin ride pickup/dropoff standoff nodes into the PRM."""
+        # _standoff_map cleared only on cb_map (new Planner), NOT on
+        # invalidate_prm -- insert_node on stale graph causes unbounded growth.
+        # Re-insert only when node genuinely lost (graph rebuilt from scratch).
         if self.world is None or self.planner is None:
             return
-        # Snapshot the live PRM node set once per callback to check membership.
-        # prm_nodes() returns None before the first plan; treat as empty.
+        # prm_nodes() returns None before first plan; treat as empty.
         live_nodes = self.planner.prm_nodes()
         live_set: set[tuple[float, float]] = (
             {(n.x, n.y) for n in live_nodes} if live_nodes else set())
@@ -529,12 +496,10 @@ class PlannerNode(RclpyNode):
                        (ride.end_point.x,   ride.end_point.y)):
                 sp = self._standoff_map.get(pt)
                 if sp is not None:
-                    # Already computed. Only re-insert if the PRM was rebuilt
-                    # from scratch and the node is no longer present.
+                    # Re-insert only if PRM was rebuilt and node is gone.
                     if sp in live_set:
                         continue
                 else:
-                    # New ride point: compute standoff or plain nearest_free.
                     if self.cfg.use_ride_standoff:
                         sp = _standoff_point(pt, self.world, self.cfg.ride_standoff_m)
                     else:
@@ -574,8 +539,7 @@ class PlannerNode(RclpyNode):
 
     def _do_replan(self) -> None:
         """Commit log-odds, re-seed PRM, replan; bump dedup on every exit."""
-        # Snapshot: cb_map (cg_io) can rebind self.world/self.planner mid-call.
-        # Stamp cache: defensive vs future refactors that clear last_goal_msg.
+        # Snapshot world/planner/stamp; cb_map (cg_io) can rebind mid-call.
         world, planner = self.world, self.planner
         if self.last_goal_msg is None or world is None or planner is None:
             return
@@ -590,20 +554,17 @@ class PlannerNode(RclpyNode):
                 self._responded_blocked_path_id = self._status_path_id
                 return
 
-            # Reset scan counter so the next enough_new_info gate waits for fresh data.
             self._scans_since_last_replan = 0
             obs = PLANNER_CONFIG.obstacle
 
-            # Robot layer: refresh TTL-gated /robot_detections disks so this
-            # plan routes around the freshest detections (stale ones cleared).
+            # Refresh TTL-gated robot layer (stale detections cleared).
             if obs.use_robot_detections:
                 robots = world.set_robot_detections(
                     self._robot_dets_map(), DETECTOR_CONFIG.robot_body_radius_m)
             else:
                 robots = 0
 
-            # Persistent lidar layer: log-odds -> dyn_mask. commit_obstacles
-            # wholesale-replaces _dyn_mask, so stale evidence drops on its own.
+            # commit_obstacles wholesale-replaces _dyn_mask; stale evidence drops.
             if obs.use_logodds:
                 blocked = world.commit_obstacles(obs.logodds_threshold)
                 self.logger.debug(
@@ -622,10 +583,7 @@ class PlannerNode(RclpyNode):
                 return
 
             self._augment_prm_on_failure(planner)   # fresh samples (escape hatch)
-            # Plan failed -- hold last path; await fresh scans, then retry. No
-            # clear-dyn fallback: erasing the dyn layer to "rescue" a blocked
-            # goal just routes straight through the obstacle. Match cb_goal's
-            # clean-fail behavior instead.
+            # No clear-dyn fallback -- erasing dyn layer routes through obstacle.
             self._failed_replans_this_goal += 1
             obs = PLANNER_CONFIG.obstacle
             if self._failed_replans_this_goal >= obs.max_failed_replans:
@@ -638,20 +596,15 @@ class PlannerNode(RclpyNode):
             self.logger.warn(
                 f"[replan] failed; awaiting "
                 f"{PLANNER_CONFIG.obstacle.scan_count} new scans before retry")
-            # Bump dedup on every non-success exit: w/o this, fresh_path stays
-            # True and fires _do_replan at 50 Hz.
+            # Bump dedup on every non-success exit; else fresh_path=True -> 50 Hz.
             self._responded_blocked_path_id = self._status_path_id
         except Exception as ex:
             self.logger.error(f"[replan] unexpected exception: {ex}")
             traceback.print_exc()
-            # Bump dedup so we don't 50 Hz loop on a repro'd exception.
-            self._responded_blocked_path_id = self._status_path_id
+            self._responded_blocked_path_id = self._status_path_id  # prevent 50 Hz loop
 
     def _augment_prm_on_failure(self, planner) -> None:
-        """Append fresh PRM samples after a failed plan (extend_prm, append-only).
-
-        Bounded per goal (_prm_augments_this_goal); reseeds w/ entropy.
-        """
+        """Append fresh PRM samples on plan failure; bounded per goal."""
         extra = int(getattr(self.cfg, 'retry_extra_samples', 0))
         if extra <= 0:
             return
@@ -665,9 +618,7 @@ class PlannerNode(RclpyNode):
 
     def _robot_dets_map(self) -> list[tuple[float, float]]:
         """Latest detection centers in map frame (TF-convert iff frame != map)."""
-        # Stale-cache gate: if detect dropped out, the last cached centers
-        # would otherwise haunt every replan as phantom obstacles. TTL matches
-        # detect node's own rolling-window TTL so semantics stay consistent.
+        # TTL gate: stale centers would haunt replans as phantom obstacles.
         ttl = DETECTOR_CONFIG.detection_ttl_s
         if self._robot_dets_t == 0.0 or (time.monotonic() - self._robot_dets_t) > ttl:
             return []
@@ -698,25 +649,22 @@ class PlannerNode(RclpyNode):
         c, s = np.cos(self.start_pt.theta()), np.sin(self.start_pt.theta())
         xm = self.start_pt.x() + c * xb - s * yb
         ym = self.start_pt.y() + s * xb + c * yb
-        # Drop hits on/near trusted PERIMETER (ring); keep+reinforce hits on
-        # interior boxes. is_free_batch not needed: static_wall_dist_batch
-        # returns 0 for perimeter cells, >margin only in open/interior space.
+        # Filter out perimeter hits; reinforce interior box hits only.
+        # wall_dist=0 for perimeter cells, >margin in open/interior space.
         wall_dist = self.world.static_wall_dist_batch(xm, ym)
         keep = self.world.in_bounds_batch(xm, ym) & (
             wall_dist >= PLANNER_CONFIG.obstacle.wall_margin_m)
 
         obs = PLANNER_CONFIG.obstacle
-        # Ambient time-decay: pull EVERY cell toward free each scan so phantom
-        # cells the beams no longer sweep (out of FOV / occluded / behind bot)
-        # still fade -- observed-free ray decay below only touches swept cells.
+        # Ambient decay: fade ALL cells each scan; occluded phantoms can't get
+        # a ray so this is the only mechanism that clears them.
         self.world.decay_logodds(obs.logodds_time_decay,
                                  lo=obs.logodds_min, hi=obs.logodds_max)
 
         ou = int((self.start_pt.x() - self.world.ox) / self.world.res)
         ov = int((self.start_pt.y() - self.world.oy) / self.world.res)
-        # Decay free cells along EVERY beam to its return (walls + dyn hits), not
-        # just dyn hits -- else a phantom cell w/ nothing dynamic beyond it never
-        # gets a decay ray and persists forever. [:-1] excludes the return cell.
+        # Decay along EVERY beam (not just dyn returns) -- else a phantom cell
+        # w/ nothing dynamic beyond never gets a ray. [:-1] skips return cell.
         hu_all = ((xm - self.world.ox) / self.world.res).astype(np.intp)
         hv_all = ((ym - self.world.oy) / self.world.res).astype(np.intp)
         free_arrays: list[np.ndarray] = []
@@ -743,11 +691,10 @@ class PlannerNode(RclpyNode):
 
     def _try_plan(self, goal_msg: PoseStamped,
                   planner: Planner | None = None) -> list[PNode] | None:
-        """Plan from current start to goal. None on TF fail / planner crash.
+        """Plan start->goal. None on TF fail / planner crash.
 
-        Accepts an explicit `planner` so callers can pin to a snapshot taken
-        before cb_map (cg_io) might rebind self.planner. start_pt is snapshot
-        locally (single read) to avoid torn (x, y, theta) under cb_pose.
+        Explicit planner param lets callers pin a snapshot before cb_map
+        (cg_io) might rebind self.planner.
         """
         planner = planner if planner is not None else self.planner
         start_pt = self.start_pt                    # single snapshot vs cb_pose
@@ -877,9 +824,7 @@ class PlannerNode(RclpyNode):
         delay_ns = int(TRAJOPT_CONFIG.trajopt.delay_s * 1e9)
         t_gen = Time(nanoseconds=t_solve_start_ros.nanoseconds + delay_ns)
 
-        # Snapshot pose+vels: cb_pose/cb_odom (cg_io) can rebind these on
-        # other threads. Read once so x/y/theta/v_cur/w_cur stay coherent
-        # across the solve call.
+        # Single snapshot: cb_pose/cb_odom (cg_io) can rebind concurrently.
         start_pt_local = self.start_pt
         if start_pt_local is None:
             self._mpc_skip_count += 1
@@ -896,10 +841,7 @@ class PlannerNode(RclpyNode):
         self._mpc_solve_window.append(time.monotonic() - t_solve_start_mono)
 
         if sol is None:
-            # `sol is None` = MPC idle (no waypts or all reached). Pub an
-            # empty /trajopt/traj_states so autodrive's trajopt consumer
-            # falls back via the "no traj" path instead of replaying the
-            # last full (N+1)-step plan and overshooting the final waypt.
+            # MPC idle (no waypts / all reached); signal with empty traj.
             self._publish_empty_trajectory(t_gen)
             self._mpc_skip_count += 1
             self._log_mpc_jitter_if_due()
@@ -973,11 +915,7 @@ class PlannerNode(RclpyNode):
         self._mpc_skip_count = 0   # warm_invalidations stays cumulative
 
     def _publish_empty_trajectory(self, t_gen) -> None:
-        """Empty /trajopt/traj_states + zero-len controls = MPC idle signal.
-
-        Autodrive's trajopt consumer otherwise replays the last (N+1)-step
-        plan when MPC stops emitting, causing overshoot at the final waypt.
-        """
+        """Empty /trajopt/traj_states + zero-len controls = MPC idle signal."""
         path_msg = Path()
         path_msg.header.stamp    = t_gen.to_msg()
         path_msg.header.frame_id = f'map#{self._pub_path_id}'
@@ -993,9 +931,7 @@ class PlannerNode(RclpyNode):
         dt = TRAJOPT_CONFIG.trajopt.dt_s
         path_msg = Path()
         path_msg.header.stamp    = t_gen.to_msg()
-        # frame_id "map#N" tags this traj w/ the path_id it was solved for;
-        # autodrive discards on mismatch w/ ctrl.path_id (prevents stale-
-        # traj-for-prior-path consumption mid-replan).
+        # "map#N" tags traj w/ path_id; autodrive discards on mismatch.
         path_msg.header.frame_id = f'map#{self._pub_path_id}'
         for k in range(N + 1):
             t_k = Time(nanoseconds=t_gen.nanoseconds + int(k * dt * 1e9))
@@ -1079,17 +1015,12 @@ class PlannerNode(RclpyNode):
 
     def _publish_path(self, path: list[PNode], stamp) -> None:
         self._pub_path_id += 1
-        # ORDER MATTERS: load MPC w/ new waypts BEFORE pubbing /path. Else a
-        # cb_mpc_solve mid-flight on cg_mpc finishes against OLD waypts and
-        # publishes /trajopt/* for the OLD path RIGHT AFTER autodrive
-        # received the new /path and cleared its prior traj -- autodrive
-        # then tracks stale MPC traj for ~1 solve tick.
+        # ORDER MATTERS: MPC loaded BEFORE pubbing /path -- else cb_mpc_solve
+        # may emit /trajopt/* w/ old waypts after autodrive adopts new path.
         self.mpc.set_path([(n.x, n.y, n.theta) for n in path])   # resets warm start
         msg = Path()
         msg.header.stamp = stamp
-        # frame_id "map#N" carries the planner's path_id to autodrive --
-        # autodrive echoes N back via /autodrive_status so the counters
-        # can't desync on restart, latched-late-join, or dropped msgs.
+        # "map#N" carries path_id to autodrive; echoed via /autodrive_status.
         msg.header.frame_id = f'map#{self._pub_path_id}'
         for n in path:
             ps = PoseStamped()
@@ -1114,17 +1045,10 @@ class PlannerNode(RclpyNode):
         mc.publish(self.pubmarker)
 
     def _publish_empty_path(self, stamp) -> None:
-        """Empty Path on /path = autodrive halt. Bumps _pub_path_id.
+        """Pub empty /path = autodrive halt; latched so late-join parks in GAVE_UP.
 
-        Latched so a late-joining autodrive parks in GAVE_UP -- the planner
-        has explicitly given up on its goal, so the bot SHOULD await a
-        fresh /planner_goal_pose rather than auto-resume the prior path.
-        frame_id="map#N" carries the path_id for echo.
-
-        ORDER MATTERS: mpc.set_path([]) BEFORE pubpath.publish, mirroring
-        _publish_path -- prevents an in-flight cb_mpc_solve from emitting
-        /trajopt/* tagged with the NEW _pub_path_id but solved against
-        the OLD waypts after autodrive already adopted the new id.
+        ORDER MATTERS: mpc.set_path([]) BEFORE pubpath.publish -- prevents
+        cb_mpc_solve emitting /trajopt/* w/ new path_id but old waypts.
         """
         self._pub_path_id += 1
         self.mpc.set_path([])      # halt MPC on give-up; LOCK serializes

@@ -21,19 +21,16 @@ class PlannerConfig:
     prm_n_samples:       int   = 500
     prm_k_neighbors:     int   = 15
     connect_step:        float = 0.05        # local-planner substep [m]
-    # EDT cost bias: edge cost *= 1 + alpha*exp(-(dmin-clr)/scale). Pushes paths
-    # off walls so autodrive's fwd-corridor gate doesn't trip. alpha=0 disables.
-    clearance_m:               float = 0.15 + 0.05   # corridor hw + 0.05; must match world's clearance [m]
+    # EDT cost bias: cost *= 1 + alpha*exp(-(dmin-clr)/scale); pushes paths off walls. alpha=0 disables.
+    clearance_m:               float = 0.15 + 0.05   # corridor hw + 0.05; must match world clearance [m]
     clearance_bias_alpha:      float = 0.5
     clearance_bias_scale:      float = 0.1            # [m]
-    # Stuck recovery: start in inflation buffer -> prepend escape waypt at
-    # nearest cell w/ EDT >= escape_safety_dist_m.
+    # Stuck recovery: prepend escape waypt at nearest cell w/ EDT >= escape_safety_dist_m.
     escape_when_stuck:         bool  = True
     escape_safety_dist_m:      float = 0.2            # EDT thresh [m]
     postprocess:         bool  = True                  # greedy-shortcut path
-    # Strict-pass shortcut clearance: skip jumps whose segment min EDT <
-    # clearance_m + shortcut_margin_m. Else greedy LOS cuts the A*'s EDT bias.
-    # Falls back to free-only check if no strict candidate exists.
+    # Shortcut: skip jumps w/ segment min EDT < clearance_m + shortcut_margin_m
+    # (else greedy LOS cuts A*'s EDT bias); free-only fallback if none.
     shortcut_margin_m:   float = 0.05        # [m]
     resample_spacing_m:  float = 0            # uniform arc-length resample [m]; 0=off
     sampler_kind:        str   = 'uniform'   # 'uniform' | 'medial_axis'
@@ -43,32 +40,26 @@ class PlannerConfig:
     prm_max_nodes:       int   = 10_000        # hard cap on total PRM nodes
 
     # ---- Arrival-corridor edge filter ----
-    # Extra _check_segment validity: samples robot's fwd corridor at dst node
-    # along approach theta; rejects edges where corridor clips a wall (circle
-    # is_free passes but robot can't actually arrive from that dir).
+    # Extra _check_segment: sample fwd corridor at dst along approach theta;
+    # reject edges where corridor clips a wall (circle is_free but can't arrive).
     check_arrival_corridor: bool  = False
     corridor_halfwidth_m:   float = 0.08        # lateral half-extent [m]
     corridor_stop_dist_m:   float = 0.4         # fwd extent [m]
     corridor_shape:         str   = 'ellipse'   # 'ellipse' | 'rectangle'
 
     # ---- Alley-dense supplementary sampling ----
-    # Second pass after primary sampler: convolve static occ w/ disc kernel
-    # (radius alley_density_radius_m), threshold -> alley mask, intersect w/
-    # free_mask, draw extra samples there w/ gaussian jitter. Adds connectivity
-    # in tight gaps where uniform/medial under-samples. Grid worlds only.
+    # 2nd pass: disc-convolve occ -> alley mask, draw extra jittered samples there.
+    # Adds connectivity in tight gaps where uniform/medial under-samples. Grid worlds only.
     alley_dense_sampling:   bool  = True
     alley_density_radius_m: float = 0.4     # ~half alley width in this arena; disc-kernel radius [m]
     alley_density_thresh:   float = 0.25    # frac-occupied thresh (0-1)
     alley_extra_samples:    int   = 50
     alley_jitter_m:         float = 0.1     # gaussian jitter std [m]
 
-    # ---- Ride standoff approach -----
-    # When inserting a ride pickup/dropoff as a PRM node, project this far
-    # outward from the wall (along raw→nearest_free normal) so the camera
-    # covers a wider swath of the wall face on arrival.
-    # Set use_ride_standoff=False to fall back to plain nearest_free snapping
-    # (the pre-standoff behavior), useful when the standoff point lands in a
-    # dynamically occupied region and the planner keeps aborting.
+    # ---- Ride standoff approach ----
+    # Project ride node outward from wall (along raw->nearest_free normal) so
+    # camera covers more wall face on arrival. False = plain nearest_free snap
+    # (use when standoff lands in dyn-occupied region + planner keeps aborting).
     use_ride_standoff: bool  = True
     ride_standoff_m:   float = 0.05
 
@@ -77,16 +68,14 @@ class PlannerConfig:
     # Filename rel to pkgdir('project')/cache, or absolute path.
     # Regen: build_map_cache + colcon build. cb_map raises on drift.
     prm_cache_path: str | None = 'churchsidemaze2v4.prm.npz'   # must match map_file maze
-    interior_mask_path: str = 'churchsidemaze2v4.interior.npz'  # NOT in HASH_PARAM_FIELDS: content fully determined by map_sha256 + interior_max_component_cells (both hashed)
-    interior_max_component_cells: int = 200  # max cells/component to classify as movable interior (vs trusted perimeter)
+    interior_mask_path: str = 'churchsidemaze2v4.interior.npz'  # not hashed: determined by map_sha256 + interior_max_component_cells
+    interior_max_component_cells: int = 200  # max cells/component = movable interior (vs trusted perimeter)
 
-    # Fresh samples appended (extend_prm) on a failed plan, not a full resample.
-    # NOT a cache-hash field (prm_cache.py).
-    retry_extra_samples: int = 150
+    # extend_prm appends these on failed plan (not full resample). Not a cache-hash field.
+    retry_extra_samples: int = 50
 
-    # ---- Dyn-diff surgical invalidation -----
-    # On version bump w/ footprint: recheck only edges in flipped cells.
-    # False = legacy wipe + lazy revalidate.
+    # ---- Dyn-diff surgical invalidation ----
+    # On version bump: recheck only edges in flipped cells. False = legacy wipe + lazy revalidate.
     use_surgical_dyn_diff:  bool  = True
     dyn_diff_fallback_frac: float = 0.05  # frac of cells -> legacy wipe
 
@@ -183,12 +172,9 @@ class TrajoptConfig:
     r_v:              float = 0.05
     r_w:              float = 0.07      # master value; removes 10x yaw over-damp.
     # Constraints
-    # dsafe stacks on top of world.clearance_m (0.20m) -- bot center is
-    # already kept >= 0.20m from raw walls. dsafe=0.10 = MPC plans up to 0.10m
-    # closer to inflated obstacles when needed. dsafe=0.20 (the prior value)
-    # caused slack to fire on every step when bot was on a tight-alley
-    # centerline (centerline EDT - clearance ~= 0.10m) -- MPC fought itself
-    # even with zero localization noise.
+    # dsafe stacks on world.clearance_m (0.20m): MPC plans up to dsafe closer to
+    # inflated obstacles. 0.20 made slack fire every step on tight-alley centerline
+    # (EDT-clearance ~= 0.10m) -- MPC fought itself even w/ zero loc noise.
     dsafe_m:          float = 0.10      # was 0.20; see tight-alley diag
     d_accept_m:       float = 0.15      # waypt accept radius
     obstacle_slack_weight:    float = 1.0e3   # quadratic slack on (8c)
@@ -350,18 +336,14 @@ class OdometryNodeConfig:
 @dataclass
 class AutoDriveNodeConfig:
     """Autonomous goal-tracking node."""
-    # Strategy: 'trajopt' | 'always_drive_cos_scale' | 'rotate_then_drive'.
+    # 'trajopt' | 'always_drive_cos_scale' | 'rotate_then_drive'
     driving_strategy:  str = 'trajopt'
-    # driving_strategy:  str = 'rotate_then_drive'
-    # driving_strategy:  str = 'always_drive_cos_scale'
-    # Fallback when trajopt is QP-infeasible. 'rotate_then_drive' | 'always_drive_cos_scale'.
-    fallback_strategy: str = 'always_drive_cos_scale'
+    fallback_strategy: str = 'always_drive_cos_scale'   # when trajopt QP-infeasible
     # Vel caps -- mirrored in TrajoptNodeConfig; keep in sync.
     v_max_auto:  float = 0.3
     wz_max_auto: float = 2.5
     t_drive_s:        float = 1.0    # ctrl time const for final-goal arrival
-    t_drive_s_waypt:  float = 0.3    # ctrl time const for intermediate waypts
-                                     # (tight -> cruise at v_max thru pop radius)
+    t_drive_s_waypt:  float = 0.3    # ctrl time const for waypts (tight -> cruise thru pop radius)
     # Phase thresholds
     theta_close:        float = 0.10    # ROTATE -> DRIVE [rad]
     theta_done:         float = 0.05    # ALIGN  -> DONE  [rad]
@@ -412,33 +394,21 @@ class TrajoptNodeConfig:
 
 @dataclass
 class BrainNodeConfig:
-    """Strategy / waypoint-selection node (brain.py).
-
-    play_game = master switch. When False the brain is fully silent: no
-    planner goals, no ride markers, no BrainTarget. Game state is still
-    received but nothing is published. Set False when debugging
-    localization / planner in isolation.
-    """
-    play_game:        bool  = True
+    """Strategy / waypoint-selection node (brain.py)."""
+    play_game:        bool  = True      # master switch; False = brain silent (no goals/markers/target)
     tick_hz:          float = 2.0       # decision-loop rate
     goal_dedup_tol_m: float = 0.05      # don't republish goal if within tol
-    # Taxi cab capacity (max simultaneous passengers). Used by the DFS
-    # route solver to enforce load <= capacity at every plan step.
-    capacity:         int   = 2
-    # Weight used in the distance matrix when A* cannot connect two key
-    # nodes via the published PRM edges. Finite (not inf) so the solver
-    # still produces a sequence; large so unreachable hops are strongly
-    # de-prioritized.
+    capacity:         int   = 2         # max simultaneous passengers; DFS enforces load <= capacity
+    # A* dist-matrix weight for unconnectable key-node pairs. Finite (not inf)
+    # so solver still produces a sequence; large to de-prioritize.
     unreachable_cost: float = 1.0e6
 
 
 @dataclass
 class BrainLogicConfig:
-    """Pure-logic params for BrainLogic (brain_logic.py). ROS-free.
+    """Pure-logic params for BrainLogic (brain_logic.py); ROS-free.
 
-    Split out of BrainNodeConfig so the FSM + solver can be constructed
-    and tested without importing the ROS node. capacity / unreachable_cost
-    mirror BrainNodeConfig; goal_dedup_tol_m too.
+    capacity / unreachable_cost / goal_dedup_tol_m mirror BrainNodeConfig.
     """
     capacity:         int   = 2
     unreachable_cost: float = 1_000_000.0
@@ -467,10 +437,10 @@ class BrainLogicConfig:
     # Enemy proximity probability: distance at which enemy probability = 0.5
     robot_enemy_proximity_threshold_m: float = 5.0  # threshold distance for enemy probability calculation [m]
 
-    # Point-blocking (free factor): tracks whether a pickup/dropoff node is occupied by an enemy.
-    # free_factor = 1 - exp(-point_recovery_rate_per_s * dt) after last nearby detection.
-    point_blocked_radius_m:    float = 0.5   # bot within this range marks the point as blocked [m]
-    point_recovery_rate_per_s: float = 0.2   # recovery rate c [1/s]; as this increases, the solver is more willing to risk recently-blocked points.
+    # Point-blocking (free factor): pickup/dropoff occupied by enemy.
+    # free_factor = 1 - exp(-point_recovery_rate_per_s * dt) since last nearby det.
+    point_blocked_radius_m:    float = 0.5   # bot within range marks point blocked [m]
+    point_recovery_rate_per_s: float = 0.2   # recovery rate c [1/s]; higher = solver risks recently-blocked points more
 
 
 BRAIN_LOGIC_CONFIG = BrainLogicConfig()
@@ -486,12 +456,9 @@ class DetectorNodeConfig:
     wall_filter_dist_m:       float = 0.12    # min EDT from static wall [m]
 
     # ---- Per-track NMS association (rev 3 tracker) ----
-    assoc_dist_m:             float = 0.15    # fresh<->track max match dist
-                                              # = per-scan motion budget
-                                              # @10Hz: 1.5 m/s, @5.5Hz: 0.83 m/s
+    assoc_dist_m:             float = 0.15    # fresh<->track max match dist (per-scan motion budget; @10Hz=1.5m/s, @5.5Hz=0.83m/s)
     min_count:                int   = 3       # track needs N matches to publish
-    max_gap_s:                float = 0.8     # max gap btwn matches AND max
-                                              # staleness for emission
+    max_gap_s:                float = 0.8     # max gap btwn matches; also emission staleness cap
     track_history_window_s:   float = 1.5     # cap per-track history age
     track_drop_timeout_s:     float = 1.0     # drop track after this much silence
     max_tracked_robots:       int   = 3       # cap output PoseArray length
@@ -504,18 +471,15 @@ class DetectorNodeConfig:
     turn_skip_wz_thresh:      float = 0.5    # |wz| above this [rad/s] => skip scan
     turn_skip_cooldown_s:     float = 0.1     # keep skipping this long after wz settles
 
-    # ---- Consumer-side (read by plan.py:487 only; decoupled from internal
-    # track timeouts) ----
+    # ---- Consumer-side (plan.py only; decoupled from track timeouts) ----
     detection_ttl_s:          float = 1.0     # plan.py cache staleness gate
 
 
 @dataclass
 class DashboardNodeConfig:
-    """High-level dashboard visibility toggles + render knobs.
+    """Dashboard visibility toggles + render knobs.
 
-    Served as JSON via /api/config; the browser fetches at boot and filters
-    panel registration accordingly. Defaults are all-on so a fresh install
-    behaves the same as before this config existed.
+    Served as JSON via /api/config (browser fetches at boot). Defaults all-on.
     """
     # Per-node panels (rendered in hero or library row).
     show_node_planner:      bool = True
@@ -526,10 +490,8 @@ class DashboardNodeConfig:
     show_node_gyro:         bool = False
     show_node_wheelcontrol: bool = False
     show_node_detect:       bool = True
-    # AllTopicsInspector (the raw-topics browser at the bottom of the page).
-    show_topics:            bool = False
-    # Map projection rotation [deg], CCW. 180 = flip so RViz "up" is panel "up".
-    # Applied in planner.js + brain.js _project() helpers.
+    show_topics:            bool = False   # AllTopicsInspector (raw-topics browser)
+    # Map rotation [deg] CCW; 180 = RViz "up" -> panel "up" (planner.js + brain.js _project()).
     map_rotation_deg:       int  = 180
 
 
