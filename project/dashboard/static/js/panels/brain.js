@@ -35,6 +35,7 @@ function _injectCss() {
     .brain-panel table.brain-rides th { color:#888; font-weight:normal; border-bottom:1px solid #333; }
     .brain-panel table.brain-rides td { color:#bbb; }
     .brain-panel h4.brain-section { margin:10px 0 2px 0; font-size:0.85em; color:#888; font-weight:normal; text-transform:uppercase; letter-spacing:0.05em; }
+    .brain-panel .brain-restrat { margin-top:4px; padding:3px 8px; border-left:3px solid #d29922; background:#1a1500; color:#d29922; font-size:0.85em; }
   `;
   document.head.appendChild(style);
 }
@@ -105,6 +106,15 @@ export default class BrainPanel extends PanelBase {
       tt.style.fontSize = '0.85em';
       tt.textContent = `${dt.toFixed(1)}s in state`;
       this.body.appendChild(tt);
+    }
+
+    // ---- restrategize banner (shown for 15s after event) ----
+    const rs = s?.restrategize;
+    if (rs && rs.age_s < 15) {
+      const row = document.createElement('div');
+      row.className = 'brain-restrat';
+      row.textContent = `restrategizing: ${rs.reason || 'unknown'} (${rs.age_s.toFixed(1)}s ago)`;
+      this.body.appendChild(row);
     }
 
     // ---- current target ----

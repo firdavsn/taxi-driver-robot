@@ -939,6 +939,11 @@ class BrainLogic:
         # the wait between rotations (detect_rot_wait_s).
         self._detect_recovery_sent_s: float = float('inf')
 
+        # Last restrategize event: (reason, monotonic_time_s).  Set whenever
+        # _force_restrategize fires; never cleared so the dashboard can show
+        # age_s since last event even after recovery.
+        self._last_restrategize: tuple[str, float] | None = None
+
         # _blacklisted_rides: RideKeys of rides that the robot gave up on
         # after exhausting detection recovery (dwell + left + right rotations
         # all failed).  _plan_inputs filters these out of both carried and
@@ -972,7 +977,7 @@ class BrainLogic:
         self.fsm_since_s = now_s
 
     def _force_restrategize(self, blacklist: bool, now_s: float,
-                            logger=None) -> None:
+                            logger=None, reason: str = '') -> None:
         """Blacklist the current ride (if blacklist=True) and force a full replan.
 
         Called from the DETECT give-up path and from the /force_restrategize
@@ -997,6 +1002,7 @@ class BrainLogic:
         self._detect_recovery = None
         self._detect_recovery_sent_s = float('inf')
         self.plan_key = None
+        self._last_restrategize = (reason, time.monotonic())
         self._set_fsm('IDLE', now_s)
 
     def ensure_ride_ids(self, game_rides: list[Ride],
@@ -1135,7 +1141,7 @@ class BrainLogic:
                 logger.info(
                     f'force_restrategize: {reason} (blacklist={blacklist})')
             self._force_restrategize(blacklist=blacklist, now_s=w.now_s,
-                                     logger=logger)
+                                     logger=logger, reason=reason)
             return Action.noop(log=f'restrategizing: {reason}')
 
         # Step 3 -- prerequisites gate.
@@ -1294,7 +1300,7 @@ class BrainLogic:
             elif self._detect_recovery == 'rot_right':
                 if w.now_s - self._detect_recovery_sent_s > cfg.detect_rot_wait_s:
                     self._force_restrategize(blacklist=True, now_s=w.now_s,
-                                             logger=logger)
+                                             logger=logger, reason='detect_failed')
                     return Action.noop(log='DETECT: detection failed; gave up ride')
 
             # Still waiting (dwell/rotation pause). Log silenced, but MUST return
@@ -1690,6 +1696,10 @@ class BrainLogic:
             plan_status = 'done'
         else:
             plan_status = 'ok'
+        restrat = None
+        if self._last_restrategize is not None:
+            rs_reason, rs_t = self._last_restrategize
+            restrat = {'reason': rs_reason, 'age_s': time.monotonic() - rs_t}
         return {
             'leg_state':          self.fsm.lower(),   # 'init' | 'idle' | 'driving'
             'leg_state_since_ns': now_ns,
@@ -1698,6 +1708,7 @@ class BrainLogic:
             'plan_status':        plan_status,
             'graph':              {'prm_nodes': 0, 'prm_edges': 0},  # brain.py overwrites
             'ride_labels':        ride_labels,
+            'restrategize':       restrat,
         }
 
     def _build_current_target(self) -> dict | None:
