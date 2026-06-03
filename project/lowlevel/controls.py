@@ -390,7 +390,7 @@ class DriveController:
         # Controller chose vx=0 (ROTATE/ALIGN/rotate-in-place trajopt ref). Don't
         # count this as "no progress" -- bot is doing useful work, just not
         # distance-closing. Rebaseline timer so resume picks up fresh.
-        if abs(self.vx_des) < 1e-3:
+        if abs(self.vx_des) < 1e-3 and abs(self.wz_des) < 1e-3:
             self._np_since = now_s
             return
         if (self._np_dist - d) > rep.no_progress_dist_thresh_m:
@@ -469,9 +469,9 @@ class DriveController:
         """/autodrive_status code from phase + block latches + goal."""
         if self.phase == DONE:
             return S_DONE
-        if self.phase == GAVE_UP:
+        if self.phase == GAVE_UP or self.gave_up_no_progress:
             return S_GAVE_UP
-        if self.path_blocked or self.gave_up_no_progress:
+        if self.path_blocked:
             return S_BLOCKED
         if self.goal is None:
             return S_IDLE
