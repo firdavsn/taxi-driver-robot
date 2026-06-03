@@ -188,9 +188,10 @@ class Events:
                      arrived AFTER the current leg's goal was dispatched).
     last_pickup_id:  ArUco marker ID from the scan (informational only).
     """
-    new_initialpose: bool          = False
-    last_pickup_t_s: float | None  = None
-    last_pickup_id:  int | None    = None
+    new_initialpose:    bool                    = False
+    last_pickup_t_s:    float | None            = None
+    last_pickup_id:     int | None              = None
+    force_restrategize: tuple[str, bool] | None = None  # (reason, blacklist)
 
 
 @dataclass
@@ -970,6 +971,34 @@ class BrainLogic:
         self.fsm = new_state
         self.fsm_since_s = now_s
 
+    def _force_restrategize(self, blacklist: bool, now_s: float,
+                            logger=None) -> None:
+        """Blacklist the current ride (if blacklist=True) and force a full replan.
+
+        Called from the DETECT give-up path and from the /force_restrategize
+        topic handler (step 2c). Always transitions FSM to IDLE so the solver
+        reruns on the next tick.
+
+        blacklist=True:  add ride key to _blacklisted_rides, remove all steps
+                         for that ride from plan_seq.
+        blacklist=False: just force a replan without penalising the ride.
+        """
+        if blacklist and self.plan_seq:
+            _, idx, _ = self.plan_seq[0]
+            ride_key = self.plan_keys.get(idx)
+            if ride_key is not None:
+                self._blacklisted_rides.add(ride_key)
+                if logger:
+                    logger.info(
+                        f'blacklisted ride {self._label_for(idx)} '
+                        f'(key={ride_key})')
+            self.plan_seq = deque(s for s in self.plan_seq if s[1] != idx)
+        self.last_goal_pt = None
+        self._detect_recovery = None
+        self._detect_recovery_sent_s = float('inf')
+        self.plan_key = None
+        self._set_fsm('IDLE', now_s)
+
     def ensure_ride_ids(self, game_rides: list[Ride],
                         cab_rides:  list[Ride]) -> None:
         """Assign stable integer IDs to any rides seen for the first time.
@@ -1096,6 +1125,18 @@ class BrainLogic:
             self._set_fsm('IDLE', w.now_s)
             if logger:
                 logger.info('INIT→IDLE: localization settled')
+
+        # Step 2c -- force restrategize signal (from planner or other node).
+        # Only acted on when DRIVING/DETECT -- if IDLE, there's no active goal
+        # to blacklist and the solver will replan on the next tick anyway.
+        if ev.force_restrategize is not None and self.fsm in ('DRIVING', 'DETECT'):
+            reason, blacklist = ev.force_restrategize
+            if logger:
+                logger.info(
+                    f'force_restrategize: {reason} (blacklist={blacklist})')
+            self._force_restrategize(blacklist=blacklist, now_s=w.now_s,
+                                     logger=logger)
+            return Action.noop(log=f'restrategizing: {reason}')
 
         # Step 3 -- prerequisites gate.
         # Don't send any goals until the robot has a known position (initialpose)
@@ -1252,9 +1293,8 @@ class BrainLogic:
             # Phase 2 → give-up: right wait elapsed, all recovery exhausted.
             elif self._detect_recovery == 'rot_right':
                 if w.now_s - self._detect_recovery_sent_s > cfg.detect_rot_wait_s:
-                    self._give_up_current_ride(logger)
-                    self._detect_recovery = None
-                    self._set_fsm('IDLE', w.now_s)
+                    self._force_restrategize(blacklist=True, now_s=w.now_s,
+                                             logger=logger)
                     return Action.noop(log='DETECT: detection failed; gave up ride')
 
             # Still waiting (dwell/rotation pause). Log silenced, but MUST return
@@ -1580,39 +1620,6 @@ class BrainLogic:
             steps = ', '.join(f'{k} {labels.get(i, i)}' for k, i, _ in self.plan_seq)
             logger.info(f'plan: replanned score={best_score:.2f} '
                         f'steps=[{steps}]')
-
-    def _give_up_current_ride(self, logger) -> None:
-        """Permanently abandon the ride at plan_seq[0] after failed detection.
-
-        Called from the DETECT branch when all three recovery attempts (dwell,
-        rotate left, rotate right) have elapsed without a /picked_up scan.
-
-        Three actions:
-          1. Blacklist: add the ride's RideKey to _blacklisted_rides.
-             _plan_inputs checks this set when building the carried/pending
-             lists, so the solver will never generate a pickup or dropoff step
-             for this ride again -- not on the next tick, not after a PRM
-             rebuild, not after a periodic replan.
-          2. Purge plan_seq: remove every entry whose solver index matches
-             idx.  This removes both the current step AND any later step for
-             the same ride (e.g. if we're at the dropoff but the pickup is
-             somehow still queued, it goes too).
-          3. Force replan: clear plan_key so the next IDLE tick will call
-             _replan() with the blacklisted ride excluded.  This lets the
-             solver redistribute any remaining rides optimally.
-        """
-        if not self.plan_seq:
-            return
-        _, idx, _ = self.plan_seq[0]
-        ride_key = self.plan_keys.get(idx)
-        if ride_key is not None:
-            self._blacklisted_rides.add(ride_key)
-        if logger:
-            logger.info(
-                f'gave up on ride {self._label_for(idx)} '
-                f'(key={ride_key}): blacklisted')
-        self.plan_seq = deque(s for s in self.plan_seq if s[1] != idx)
-        self.plan_key = None   # force replan next tick without this ride
 
     def _compute_enemy_probability(self, pickup_pt: tuple[float, float],
                                      other_robots: list[tuple[float, float]]) -> float:

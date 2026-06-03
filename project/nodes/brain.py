@@ -132,6 +132,10 @@ class BrainNode(Node):
         self._pending_last_pickup_t_s: float | None = None
         self._pending_last_pickup_id:  int | None   = None
 
+        # Pending /force_restrategize event: set by cb_force_restrategize,
+        # drained into Events each tick. Stores (reason, blacklist) or None.
+        self._pending_force_restrategize: tuple[str, bool] | None = None
+
         # Ring buffer of the last 5 /picked_up detections for the dashboard.
         # Each entry is {'id': int, 't_ns': int, 'after_goal': bool}.
         # after_goal=True means the scan arrived after the current goal was sent
@@ -155,6 +159,8 @@ class BrainNode(Node):
         self.create_subscription(
             Bool, '/loc_ready', self.cb_loc_ready, _latched)
         self.create_subscription(PoseArray, 'robot_detections', self.cb_detections, 10)
+        self.create_subscription(
+            String, '/force_restrategize', self.cb_force_restrategize, 1)
 
         # --- publishers ---
         # planner_goal_pose: the brain's output. Each message tells autodrive
@@ -317,6 +323,17 @@ class BrainNode(Node):
         if msg.data:
             self.logic.set_loc_ready()
 
+    def cb_force_restrategize(self, msg: String) -> None:
+        """Parse '{reason}|{blacklist}' and store as a pending event."""
+        parts = msg.data.split('|', 1)
+        if len(parts) != 2:
+            self.get_logger().warn(
+                f'malformed /force_restrategize: {msg.data!r}')
+            return
+        reason, blacklist_str = parts
+        blacklist = blacklist_str.strip() == 'True'
+        self._pending_force_restrategize = (reason, blacklist)
+
     # -----------------------------------------------------------------------
     # PRM graph construction
     # -----------------------------------------------------------------------
@@ -452,12 +469,14 @@ class BrainNode(Node):
         timestamp is kept (_pending_last_pickup_t_s is overwritten in cb_pickup).
         """
         ev = Events(
-            new_initialpose = self._pending_new_initialpose,
-            last_pickup_t_s = self._pending_last_pickup_t_s,
-            last_pickup_id  = self._pending_last_pickup_id)
-        self._pending_new_initialpose = False
-        self._pending_last_pickup_t_s = None
-        self._pending_last_pickup_id  = None
+            new_initialpose     = self._pending_new_initialpose,
+            last_pickup_t_s     = self._pending_last_pickup_t_s,
+            last_pickup_id      = self._pending_last_pickup_id,
+            force_restrategize  = self._pending_force_restrategize)
+        self._pending_new_initialpose    = False
+        self._pending_last_pickup_t_s    = None
+        self._pending_last_pickup_id     = None
+        self._pending_force_restrategize = None
         return ev
 
     def _apply_action(self, action) -> None:

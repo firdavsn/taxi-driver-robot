@@ -35,7 +35,8 @@ from geometry_msgs.msg            import (PoseArray, PoseStamped,
 from nav_msgs.msg                 import OccupancyGrid, Odometry, Path
 from sensor_msgs.msg              import LaserScan
 from std_msgs.msg                 import (Bool, Float64MultiArray,
-                                          Int32MultiArray, MultiArrayDimension)
+                                          Int32MultiArray, MultiArrayDimension,
+                                          String)
 from visualization_msgs.msg       import MarkerArray
 
 from game_msgs.msg                import GameState
@@ -115,6 +116,11 @@ class PlannerNode(RclpyNode):
         # in 60 ms. Central bug fix.
         self._responded_blocked_path_id: int = -1
 
+        # Consecutive replan failures on the current goal. Reset on new goal
+        # or successful replan. When >= max_failed_replans, publishes on
+        # /force_restrategize so the brain can blacklist and restrategize.
+        self._failed_replans_this_goal: int = 0
+
         # Retry-pacing counter: scans since last _do_replan; gates the
         # `enough_new_info` branch of cb_autodrive_status.
         self._scans_since_last_replan: int = 0
@@ -167,6 +173,8 @@ class PlannerNode(RclpyNode):
         # because the planner has no active goal. User re-issues goal to
         # recover.
         self.pubpath = self.create_publisher(Path, 'path', latched_qos)
+        self.pub_force_restrategize = self.create_publisher(
+            String, '/force_restrategize', 1)
         self.pub_standoff = self.create_publisher(
             Float64MultiArray, '/ride_standoff_map', latched_qos)
         self.pubmarker = self.create_publisher(MarkerArray, '/path_markers', 1)
@@ -331,6 +339,7 @@ class PlannerNode(RclpyNode):
             self._pending_initial_plan = False     # line 258/264 re-sets on fail
         if new_goal:
             self._prm_augments_this_goal = 0       # reset failure-augment budget
+            self._failed_replans_this_goal = 0     # reset restrategize counter
         self.last_goal_msg = msg
 
         # Refresh TTL-gated robot layer. No invalidate: roadmap persists, version
@@ -537,6 +546,7 @@ class PlannerNode(RclpyNode):
             path = self._try_plan(self.last_goal_msg, planner=planner)
 
             if path is not None:
+                self._failed_replans_this_goal = 0
                 self._responded_blocked_path_id = self._status_path_id
                 self._publish_and_finalize_path(path, goal_pt, stamp)
                 return
@@ -546,6 +556,15 @@ class PlannerNode(RclpyNode):
             # clear-dyn fallback: erasing the dyn layer to "rescue" a blocked
             # goal just routes straight through the obstacle. Match cb_goal's
             # clean-fail behavior instead.
+            self._failed_replans_this_goal += 1
+            obs = PLANNER_CONFIG.obstacle
+            if self._failed_replans_this_goal >= obs.max_failed_replans:
+                self.logger.warn(
+                    f"[replan] {self._failed_replans_this_goal} consecutive failures; "
+                    f"publishing force_restrategize")
+                self.pub_force_restrategize.publish(
+                    String(data='goal_unreachable|True'))
+                self._failed_replans_this_goal = 0
             self.logger.warn(
                 f"[replan] failed; awaiting "
                 f"{PLANNER_CONFIG.obstacle.scan_count} new scans before retry")
@@ -669,6 +688,9 @@ class PlannerNode(RclpyNode):
             return None
         s = PNode(start_pt.x(), start_pt.y(), start_pt.theta())
         g = PNode(goal_pt.x(), goal_pt.y(), goal_pt.theta())
+        self.logger.info(
+            f"[plan] ({s.x:.2f},{s.y:.2f}) -> ({g.x:.2f},{g.y:.2f})"
+            f" alg={self.algorithm}")
         try:
             return planner.plan(s, g, algorithm=self.algorithm)
         except Exception as ex:

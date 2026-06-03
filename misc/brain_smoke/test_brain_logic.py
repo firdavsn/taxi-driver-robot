@@ -264,8 +264,10 @@ def test_solve_maxscore_single_viable_ride_picks_it_up():
     dist = _compute_dist_matrix(key_nodes, adj, 1e6)
 
     cfg = BrainLogicConfig()
+    ff = [1.0]
     best_score, best_seq = _solve_maxscore(
         dist, pickups, dropoffs, prices, time_left, p_other,
+        ff_pickup=ff, ff_dropoff=ff,
         in_cab_init=frozenset(),
         robot_start=robot_snap, capacity=cfg.capacity, cfg=cfg)
 
@@ -296,8 +298,10 @@ def test_solve_maxscore_impossible_deadline_still_returns_plan():
     dist = _compute_dist_matrix(key_nodes, adj, 1e6)
 
     cfg = BrainLogicConfig()
+    ff = [1.0]
     best_score, best_seq = _solve_maxscore(
         dist, pickups, dropoffs, prices, time_left, p_other,
+        ff_pickup=ff, ff_dropoff=ff,
         in_cab_init=frozenset(),
         robot_start=robot_snap, capacity=cfg.capacity, cfg=cfg)
 
@@ -322,14 +326,18 @@ def test_solve_maxscore_race_factor_scales_reward():
     dist = _compute_dist_matrix(key_nodes, adj, 1e6)
     cfg = BrainLogicConfig()
 
+    ff = [1.0]
     s0, _ = _solve_maxscore(
-        dist, pickups, dropoffs, prices, time_left, [0.0],
+        dist, pickups, dropoffs, prices, time_left, [0.0], ff, ff,
         frozenset(), robot_snap, cfg.capacity, cfg)
     s5, _ = _solve_maxscore(
-        dist, pickups, dropoffs, prices, time_left, [0.5],
+        dist, pickups, dropoffs, prices, time_left, [0.5], ff, ff,
         frozenset(), robot_snap, cfg.capacity, cfg)
 
-    assert abs(s5 / s0 - 0.5) < 1e-9, f"ratio {s5/s0}, expected 0.5"
+    # The pickup bonus is race-discounted but the dropoff reward is not, so
+    # the ratio is not exactly 0.5. What we CAN assert: higher p_other lowers
+    # the expected score (race_factor = 1 - p_other shrinks the pickup reward).
+    assert s5 < s0, f"p_other=0.5 should reduce score vs p_other=0; s5={s5}, s0={s0}"
 
 
 def test_no_plan_telemetry_score_is_none_not_neg_inf():
@@ -377,8 +385,10 @@ def test_replan_uses_maxscore_score():
     nodes, adj = make_prm()
     key_nodes = [(0.0, 0.0), *pickups, *dropoffs]
     dist = _compute_dist_matrix(key_nodes, adj, 1e6)
+    ff = [1.0]
     expected_score, _ = _solve_maxscore(
         dist, pickups, dropoffs, prices, time_left, p_other,
+        ff_pickup=ff, ff_dropoff=ff,
         in_cab_init=frozenset(),
         robot_start=(0.0, 0.0), capacity=cfg.capacity, cfg=cfg)
 
@@ -558,8 +568,10 @@ def test_carried_abandon_for_dominant():
     dist = _compute_dist_matrix(key_nodes, adj, 1e6)
 
     cfg = BrainLogicConfig(capacity=1)
+    ff = [1.0, 1.0]
     best_score, best_seq = _solve_maxscore(
         dist, pickups, dropoffs, prices, time_left, p_other,
+        ff_pickup=ff, ff_dropoff=ff,
         in_cab_init=frozenset({0}),
         robot_start=robot_snap, capacity=1, cfg=cfg)
 
@@ -592,12 +604,15 @@ def test_high_p_other_self_prunes():
                 return idx
         return -1
 
+    ff2 = [1.0, 1.0]
     _, seq_with_race = _solve_maxscore(
         dist, pickups, dropoffs, prices, time_left, [0.99, 0.0],
+        ff_pickup=ff2, ff_dropoff=ff2,
         in_cab_init=frozenset(),
         robot_start=robot_snap, capacity=cfg.capacity, cfg=cfg)
     _, seq_no_race = _solve_maxscore(
         dist, pickups, dropoffs, prices, time_left, [0.0, 0.0],
+        ff_pickup=ff2, ff_dropoff=ff2,
         in_cab_init=frozenset(),
         robot_start=robot_snap, capacity=cfg.capacity, cfg=cfg)
 
@@ -645,8 +660,10 @@ def test_carried_always_dropped_off_even_past_deadline():
     dist = _compute_dist_matrix(key_nodes, adj, 1e6)
     cfg = BrainLogicConfig()
 
+    ff = [1.0]
     _, best_seq = _solve_maxscore(
         dist, pickups, dropoffs, prices, time_left, p_other,
+        ff_pickup=ff, ff_dropoff=ff,
         in_cab_init=frozenset({0}),
         robot_start=robot_snap, capacity=cfg.capacity, cfg=cfg)
 
@@ -1301,6 +1318,157 @@ def test_standoff_none_when_no_free_cell():
     assert result is None, result
 
 
+def test_force_restrategize_blacklist_true():
+    """_force_restrategize(blacklist=True) blacklists the ride, purges its steps,
+    clears plan state, and transitions to IDLE."""
+    cfg = BrainLogicConfig()
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    # Drive toward the ride so plan_seq and plan_keys are populated.
+    logic.step(make_snapshot(game_rides=[ride], now_s=0.0), make_events())
+    assert logic.fsm == 'DRIVING', logic.fsm
+    assert logic.plan_seq, 'plan_seq should be non-empty'
+    _, idx, _ = logic.plan_seq[0]
+    ride_key = logic.plan_keys.get(idx)
+    assert ride_key is not None, 'plan_keys should map idx to a ride key'
+
+    logic._force_restrategize(blacklist=True, now_s=1.0)
+
+    assert ride_key in logic._blacklisted_rides, logic._blacklisted_rides
+    assert not any(s[1] == idx for s in logic.plan_seq), list(logic.plan_seq)
+    assert logic.plan_key is None, 'plan_key must be cleared to force replan'
+    assert logic.fsm == 'IDLE', logic.fsm
+    assert logic.last_goal_pt is None
+    assert logic._detect_recovery is None
+    assert logic._detect_recovery_sent_s == float('inf')
+
+
+def test_force_restrategize_blacklist_false():
+    """_force_restrategize(blacklist=False) forces a replan without blacklisting
+    or touching plan_seq."""
+    cfg = BrainLogicConfig()
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    logic.step(make_snapshot(game_rides=[ride], now_s=0.0), make_events())
+    assert logic.fsm == 'DRIVING', logic.fsm
+    steps_before = list(logic.plan_seq)
+
+    logic._force_restrategize(blacklist=False, now_s=1.0)
+
+    assert not logic._blacklisted_rides, logic._blacklisted_rides
+    assert list(logic.plan_seq) == steps_before, \
+        f'plan_seq must be unchanged: {list(logic.plan_seq)}'
+    assert logic.plan_key is None, 'plan_key must be cleared to force replan'
+    assert logic.fsm == 'IDLE', logic.fsm
+
+
+def test_goal_unreachable_event_blacklists_while_driving():
+    """ev.force_restrategize=('goal_unreachable', True) while DRIVING blacklists
+    the current ride, forces a replan, and returns noop."""
+    cfg = BrainLogicConfig()
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+    snap = make_snapshot(game_rides=[ride], now_s=0.0)
+
+    logic.step(snap, make_events())
+    assert logic.fsm == 'DRIVING', logic.fsm
+    _, idx, _ = logic.plan_seq[0]
+    ride_key = logic.plan_keys.get(idx)
+
+    ev = Events(force_restrategize=('goal_unreachable', True))
+    action = logic.step(make_snapshot(game_rides=[ride], now_s=1.0), ev)
+
+    assert action.kind == 'noop', action.kind
+    assert logic.fsm == 'IDLE', logic.fsm
+    assert ride_key in logic._blacklisted_rides, logic._blacklisted_rides
+    assert logic.plan_key is None
+
+
+def test_force_restrategize_event_ignored_while_idle():
+    """ev.force_restrategize is silently dropped when FSM is IDLE; the normal
+    IDLE→DRIVING transition fires instead."""
+    cfg = BrainLogicConfig()
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+    snap = make_snapshot(game_rides=[ride], now_s=0.0)
+
+    ev = Events(force_restrategize=('goal_unreachable', True))
+    action = logic.step(snap, ev)
+
+    # IDLE state: event is ignored; robot should send a goal normally.
+    assert action.kind == 'send_goal', \
+        f'expected send_goal (event ignored in IDLE), got {action.kind}'
+    assert logic.fsm == 'DRIVING', logic.fsm
+    assert not logic._blacklisted_rides, logic._blacklisted_rides
+
+
+def test_detect_failure_uses_force_restrategize():
+    """After dwell + left + right rotations, _force_restrategize is called:
+    ride is blacklisted, plan cleared, FSM→IDLE. Same behaviour as before
+    but now via the shared method."""
+    cfg = make_detect_cfg(detect_window_s=1.0, detect_rot_wait_s=1.0)
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    logic.step(make_snapshot(game_rides=[ride], now_s=0.0), make_events())
+    goal_node = logic.plan_seq[0][2]
+    ride_key  = ride.key
+
+    # t=1.0: arrive → DETECT.
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=1.0), make_events())
+    # t=2.1: dwell expired → rot_left.
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=2.1), make_events())
+    assert logic._detect_recovery == 'rot_left'
+    # t=3.3: rot_left wait expired → rot_right.
+    logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=3.3), make_events())
+    assert logic._detect_recovery == 'rot_right'
+    # t=4.5: rot_right wait expired → give-up via _force_restrategize.
+    a = logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=4.5), make_events())
+
+    assert a.kind == 'noop', a.kind
+    assert logic.fsm == 'IDLE', logic.fsm
+    assert ride_key in logic._blacklisted_rides, logic._blacklisted_rides
+    assert not any(s[1] == 0 for s in logic.plan_seq), list(logic.plan_seq)
+    assert logic.plan_key is None
+    assert logic._detect_recovery is None
+    assert logic._detect_recovery_sent_s == float('inf')
+
+
+def test_blacklisted_ride_excluded_from_replan_after_force_restrategize():
+    """After force_restrategize blacklists a ride, the solver ignores it and
+    targets the other available ride."""
+    cfg = BrainLogicConfig()
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride_a = make_ride(0.4, 0.4, 0.95, 0.05)   # will be blacklisted
+    ride_b = make_ride(0.4, 0.4, 0.5, 1.5)     # should be chosen after
+
+    snap_both = make_snapshot(game_rides=[ride_a, ride_b], now_s=0.0)
+    logic.step(snap_both, make_events())
+    assert logic.fsm == 'DRIVING', logic.fsm
+    _, idx, _ = logic.plan_seq[0]
+    first_ride_key = logic.plan_keys.get(idx)
+
+    # Simulate planner giving up on whatever ride the brain is going for.
+    ev = Events(force_restrategize=('goal_unreachable', True))
+    logic.step(make_snapshot(game_rides=[ride_a, ride_b], now_s=1.0), ev)
+    assert logic.fsm == 'IDLE', logic.fsm
+    assert first_ride_key in logic._blacklisted_rides
+
+    # Next tick: solver should replan and pick the non-blacklisted ride.
+    action = logic.step(make_snapshot(game_rides=[ride_a, ride_b], now_s=1.5),
+                        make_events())
+    assert action.kind == 'send_goal', action.kind
+    # The new goal must not correspond to the blacklisted ride's pickup node.
+    blacklisted_pu = (0.4, 0.4) if first_ride_key == ride_a.key else (0.4, 0.4)
+    # Both rides share the same start so verify via plan_keys instead:
+    _, new_idx, _ = logic.plan_seq[0]
+    new_key = logic.plan_keys.get(new_idx)
+    assert new_key != first_ride_key, \
+        f'solver must not plan for blacklisted ride; new_key={new_key}'
+
+
 TESTS = [
     test_init_blocked_no_initialpose,
     test_initialpose_with_prm_publishes_ready_same_tick,
@@ -1361,6 +1529,13 @@ TESTS = [
     test_standoff_point_direction_away_from_wall,
     test_standoff_fallback_when_projected_point_in_wall,
     test_standoff_none_when_no_free_cell,
+    # force_restrategize / _blacklist_and_replan tests
+    test_force_restrategize_blacklist_true,
+    test_force_restrategize_blacklist_false,
+    test_goal_unreachable_event_blacklists_while_driving,
+    test_force_restrategize_event_ignored_while_idle,
+    test_detect_failure_uses_force_restrategize,
+    test_blacklisted_ride_excluded_from_replan_after_force_restrategize,
 ]
 
 
@@ -1374,6 +1549,9 @@ def main():
         except AssertionError as e:
             fail.append(t.__name__)
             print(f'  FAIL {t.__name__}: {e}')
+        except Exception as e:
+            fail.append(t.__name__)
+            print(f'  ERR  {t.__name__}: {type(e).__name__}: {e}')
     print(f'\n{ok}/{len(TESTS)} passed')
     sys.exit(0 if not fail else 1)
 
