@@ -111,7 +111,9 @@ class PlannerConfig:
     ride_standoff_m:   float = 0.2
 
     # ---- Cache load -----
-    prm_cache_path: str | None = None    # .npz from build_prm_cache; None=fresh
+    prm_cache_path: str | None = None    # .npz from build_map_cache; None=fresh
+    interior_mask_path: str = 'churchsidemaze2v4.interior.npz'  # NOT in HASH_PARAM_FIELDS: content fully determined by map_sha256 + interior_max_component_cells (both hashed)
+    interior_max_component_cells: int = 200  # max cells/component to classify as movable interior (vs trusted perimeter)
 
     # Fresh samples appended (extend_prm) on a failed plan, not a full resample.
     # NOT a cache-hash field (prm_cache.py).

@@ -16,6 +16,7 @@ import traceback
 import math
 from collections import deque
 from math import atan2, sin, cos
+from typing import Any
 
 from ament_index_python.packages import get_package_share_directory
 
@@ -251,6 +252,58 @@ class PlannerNode(RclpyNode):
 
     # ---- Map -----------------------------------------------------------
 
+    @staticmethod
+    def _load_interior_mask(
+        npz_path: str,
+        occupied: np.ndarray,
+        info: Any,
+        map_yaml: str,
+    ) -> np.ndarray:
+        """Load + validate interior mask from a .interior.npz produced by build_map_cache.
+
+        Returns:
+            interior_mask (H, W bool) -- movable interior boxes
+        Raises:
+            PRMCacheMismatchError on shape/resolution/origin/sha mismatch or
+            if interior cells fall outside occupied.
+        """
+        data = np.load(npz_path, allow_pickle=False)
+        interior_mask = data['interior_mask'].astype(bool)
+        map_sha256    = str(data['map_sha256'])
+        resolution_m  = float(data['resolution_m'])
+        origin_xy     = data['origin_xy']
+        shape         = tuple(int(x) for x in data['shape'])
+
+        H, W = int(info.height), int(info.width)
+        if interior_mask.shape != (H, W):
+            raise prm_cache.PRMCacheMismatchError(
+                f"interior mask shape {interior_mask.shape} != map ({H}, {W})")
+        if shape != (H, W):
+            raise prm_cache.PRMCacheMismatchError(
+                f"interior .npz shape key {shape} != map ({H}, {W})")
+        if not math.isclose(resolution_m, float(info.resolution), rel_tol=1e-5):
+            raise prm_cache.PRMCacheMismatchError(
+                f"interior resolution {resolution_m} != map {info.resolution}")
+        ox = float(info.origin.position.x)
+        oy = float(info.origin.position.y)
+        if not (np.isclose(float(origin_xy[0]), ox, atol=1e-5)
+                and np.isclose(float(origin_xy[1]), oy, atol=1e-5)):
+            raise prm_cache.PRMCacheMismatchError(
+                f"interior origin ({origin_xy[0]:.4f}, {origin_xy[1]:.4f}) "
+                f"!= map ({ox:.4f}, {oy:.4f})")
+        # Re-hash the pgm to detect map file drift.
+        img, cur_sha = prm_cache.resolve_and_hash_pgm(map_yaml)
+        if cur_sha != map_sha256:
+            raise prm_cache.PRMCacheMismatchError(
+                f"interior map_sha256 mismatch: cache={map_sha256!r} "
+                f"vs current={cur_sha!r} (pgm {img!r} changed?)")
+        # interior must be a subset of full occupied (no free cell is interior).
+        if (interior_mask & ~occupied).any():
+            raise prm_cache.PRMCacheMismatchError(
+                "interior_mask contains cells not in full occupied map; "
+                "rebuild required")
+        return interior_mask
+
     def cb_map(self, msg: OccupancyGrid) -> None:
         """Build world + Planner from latched /map; cache origin/res."""
         info = msg.info
@@ -260,9 +313,21 @@ class PlannerNode(RclpyNode):
         occupied = (data < 0) | (data >= PLANNER_CONFIG.map.wall_threshold_pct)
         self.map_origin = (info.origin.position.x, info.origin.position.y)
         self.map_resolution = info.resolution
+
+        # Resolve interior mask path (same rel-path convention as prm_cache_path).
+        ipath = self.cfg.interior_mask_path
+        if not os.path.isabs(ipath):
+            ipath = os.path.join(
+                get_package_share_directory('project'), 'cache', ipath)
+        map_yaml = os.path.join(get_package_share_directory('shared169'),
+                                PLANNER_CONFIG.map.map_file)
+        interior_mask = self._load_interior_mask(ipath, occupied, info, map_yaml)
+        perimeter = occupied & ~interior_mask
+
         world = OccupancyGridWorld.build(
-            occupied=occupied, resolution=info.resolution,
-            origin_xy=self.map_origin, clearance_m=self.cfg.clearance_m)
+            occupied=perimeter, resolution=info.resolution,
+            origin_xy=self.map_origin, clearance_m=self.cfg.clearance_m,
+            commit_threshold=PLANNER_CONFIG.obstacle.logodds_threshold)
         # Do not publish a half-loaded cache-backed planner to cg_plan.
         self.planner = None
         planner = Planner(world, self.logger, self.cfg)
@@ -276,14 +341,18 @@ class PlannerNode(RclpyNode):
             if not os.path.isabs(cpath):
                 cpath = os.path.join(
                     get_package_share_directory('project'), 'cache', cpath)
-            map_yaml = os.path.join(get_package_share_directory('shared169'),
-                                    PLANNER_CONFIG.map.map_file)
             try:
                 planner.load_prm_cache(cpath, map_yaml=map_yaml)
             except prm_cache.PRMCacheMismatchError as e:
                 self.logger.error(
                     f"PRM cache mismatch -- rebuild required:\n{e}")
                 raise
+        # Seed interior boxes above commit threshold so the dyn layer starts
+        # with them blocked; commit materialises _dyn_mask + version bump.
+        obs = PLANNER_CONFIG.obstacle
+        world.seed_interior(interior_mask, obs.logodds_seed,
+                            obs.logodds_min, obs.logodds_max)
+        world.commit_belief()
         self.world = world
         self.planner = planner
         self.cb_pub_prm_samples()
@@ -629,10 +698,12 @@ class PlannerNode(RclpyNode):
         c, s = np.cos(self.start_pt.theta()), np.sin(self.start_pt.theta())
         xm = self.start_pt.x() + c * xb - s * yb
         ym = self.start_pt.y() + s * xb + c * yb
-        # Drop hits on static walls (else localization noise pollutes dyn map).
-        free = self.world.is_free_batch(xm, ym)
-        wall_dist = self.world.dist_at_batch(xm, ym)
-        keep = free & (wall_dist >= PLANNER_CONFIG.obstacle.wall_margin_m)
+        # Drop hits on/near trusted PERIMETER (ring); keep+reinforce hits on
+        # interior boxes. is_free_batch not needed: static_wall_dist_batch
+        # returns 0 for perimeter cells, >margin only in open/interior space.
+        wall_dist = self.world.static_wall_dist_batch(xm, ym)
+        keep = self.world.in_bounds_batch(xm, ym) & (
+            wall_dist >= PLANNER_CONFIG.obstacle.wall_margin_m)
 
         obs = PLANNER_CONFIG.obstacle
         # Ambient time-decay: pull EVERY cell toward free each scan so phantom
@@ -660,7 +731,6 @@ class PlannerNode(RclpyNode):
         else:
             free_xs = np.array([]) * self.world.res + self.world.ox
             free_ys = np.array([]) * self.world.res + self.world.oy
-        obs = PLANNER_CONFIG.obstacle
         self.world.accumulate_scan_logodds(
             free_xs, free_ys, -obs.logodds_decay,
             lo=obs.logodds_min, hi=obs.logodds_max)

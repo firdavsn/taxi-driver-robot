@@ -11,7 +11,7 @@ otherfiles = [
     ('share/' + package_name + '/launch', glob('launch/*.launch.py')),
     ('share/' + package_name + '/urdf',   glob('urdf/*')),
     ('share/' + package_name + '/rviz',   glob('rviz/*')),
-    ('share/' + package_name + '/cache',  glob('cache/*.prm.npz')),
+    ('share/' + package_name + '/cache',  glob('cache/*.prm.npz') + glob('cache/*.interior.npz')),
 ]
 
 setup(
@@ -24,7 +24,7 @@ setup(
         ('share/' + package_name, ['package.xml']),
     ] + otherfiles,
     package_data={package_name: ['dashboard/static/**/*']},
-    install_requires=['setuptools'],
+    install_requires=['setuptools', 'scipy', 'Pillow'],
     zip_safe=True,
     maintainer='robot',
     maintainer_email='robot@terminator.local',
@@ -56,7 +56,7 @@ setup(
             'dashboard     = project.dashboard.server:main',
             'vel_vs_pwm    = project.scripts.vel_vs_pwm:main',
             'plotwheeldata = project.scripts.plotwheeldata:main',
-            'build_prm_cache = project.scripts.build_prm_cache:main',
+            'build_map_cache = project.scripts.build_map_cache:main',
         ],
     },
 )

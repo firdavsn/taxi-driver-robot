@@ -110,6 +110,31 @@ def test_idle_with_rides_but_empty_prm_is_noop():
     assert logic.fsm == 'IDLE', logic.fsm
 
 
+class _RecLogger:
+    """rclpy-style logger capturing (msg, kwargs) so the throttle kwarg can
+    be asserted. .info swallows extras like the real logger does."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, dict]] = []
+
+    def info(self, m, **kw):
+        self.calls.append((str(m), kw))
+
+
+def test_waiting_for_prm_logs_throttled():
+    """Gap A: the empty-PRM gate emits 'waiting for PRM' AND passes
+    throttle_duration_sec to the logger (anti-spam vs the 2Hz tick)."""
+    logic = make_idle_logic_post_ready()
+    snap = make_snapshot(prm=([], {}),
+                         game_rides=[make_ride(0.4, 0.4, 0.95, 0.05)])
+    log = _RecLogger()
+    action = logic.step(snap, make_events(), log)
+    assert action.kind == 'noop', action.kind
+    prm_calls = [kw for (m, kw) in log.calls if 'waiting for PRM' in m]
+    assert prm_calls, log.calls
+    assert prm_calls[0].get('throttle_duration_sec') == 2.0, prm_calls[0]
+
+
 def test_idle_with_no_rides_is_noop():
     logic = make_idle_logic_post_ready()
     action = logic.step(make_snapshot(), make_events())
@@ -1473,6 +1498,7 @@ def test_blacklisted_ride_excluded_from_replan_after_force_restrategize():
 TESTS = [
     test_init_blocked_no_initialpose,
     test_initialpose_with_prm_publishes_ready_same_tick,
+    test_waiting_for_prm_logs_throttled,
     test_re_initialpose_does_not_re_publish_ready,
     test_idle_with_rides_but_empty_prm_is_noop,
     test_idle_with_no_rides_is_noop,

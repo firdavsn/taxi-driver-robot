@@ -26,11 +26,14 @@ class OccupancyGridWorld:
     """
     __slots__ = ("free_mask", "dist", "res", "inv_res",
                  "ox", "oy", "H", "W", "clearance_m", "_bounds",
-                 "_static_occ", "_dyn_mask", "_robot_mask", "_logodds", "_version")
+                 "_static_occ", "_dyn_mask", "_robot_mask", "_logodds", "_version",
+                 "_static_dist", "_interior_seed", "_commit_threshold", "_seed_value")
 
     def __init__(self, free_mask: np.ndarray, dist: np.ndarray,
                  res: float, ox: float, oy: float, clearance_m: float,
-                 static_occ: np.ndarray) -> None:
+                 static_occ: np.ndarray,
+                 static_dist: np.ndarray | None = None,
+                 commit_threshold: float = 1.70) -> None:
         self.free_mask = free_mask
         self.dist = dist
         self.res = float(res)
@@ -47,29 +50,39 @@ class OccupancyGridWorld:
         self._robot_mask = np.zeros_like(static_occ)
         self._logodds = np.zeros(static_occ.shape, dtype=np.float32)
         self._version = 0
+        # Perimeter EDT + belief params (B1/B2).
+        self._static_dist = static_dist if static_dist is not None else dist.copy()
+        self._interior_seed = np.zeros(static_occ.shape, dtype=bool)
+        self._commit_threshold = float(commit_threshold)
+        self._seed_value = 0.0
 
     @classmethod
     def build(cls, occupied: np.ndarray, resolution: float,
-              origin_xy: tuple[float, float], clearance_m: float
-              ) -> "OccupancyGridWorld":
+              origin_xy: tuple[float, float], clearance_m: float,
+              commit_threshold: float = 1.70) -> "OccupancyGridWorld":
         """Build from raw occ mask via scipy EDT."""
         if occupied.dtype != bool:
             occupied = occupied.astype(bool)
         dist = ndi.distance_transform_edt(~occupied) * float(resolution)
         free_mask = np.ascontiguousarray(dist >= float(clearance_m))
         dist = np.ascontiguousarray(dist.astype(np.float32))
+        # Independent copy: _static_dist must NEVER alias self.dist (_refresh overwrites it).
+        static_dist = np.ascontiguousarray(dist.copy())
         return cls(free_mask, dist, float(resolution),
                    float(origin_xy[0]), float(origin_xy[1]),
-                   float(clearance_m), static_occ=occupied.copy())
+                   float(clearance_m), static_occ=occupied.copy(),
+                   static_dist=static_dist,
+                   commit_threshold=commit_threshold)
 
-    @classmethod
-    def from_map_yaml(cls, yaml_path: str, clearance_m: float
-                      ) -> "OccupancyGridWorld":
-        """Build world from ROS nav_msgs map yaml (no ROS dep).
+    @staticmethod
+    def load_occupancy_from_yaml(
+        yaml_path: str, walls_only: bool = False
+    ) -> "tuple[np.ndarray, float, tuple[float, float]]":
+        """PGM -> (occupied, resolution_m, origin_xy).
 
-        Mirrors nodes/plan.py:cb_map: unknown (between free_thresh and
-        occupied_thresh) treated as occupied. Pixel y-axis flipped to match
-        ROS map convention (image row 0 = top, world y increases upward).
+        walls_only=False: unknown band folded in (matches plan.py cb_map).
+        walls_only=True:  p>=oth only -- no unknown band, for interior classifier.
+        Returns occupied with row0=world-bottom (flipud applied).
         """
         with open(yaml_path) as f:
             meta = yaml.safe_load(f)
@@ -84,15 +97,29 @@ class OccupancyGridWorld:
         pix = np.asarray(Image.open(img_path), dtype=np.uint8)
         if pix.ndim == 3:
             pix = pix[..., 0]
-        # ROS map_server convention: p = (255 - pix)/255, or pix/255 if negate.
+        # ROS map_server: p = (255-pix)/255, or pix/255 if negate.
         p = (pix.astype(np.float32) / 255.0
              if negate else (255 - pix).astype(np.float32) / 255.0)
-        # Unknown band (fth <= p <= oth) -> occupied, matching plan.py.
-        occupied_top = (p >= oth) | ((p > fth) & (p < oth))
+        if walls_only:
+            occupied_top = p >= oth
+        else:
+            # Unknown band (fth < p < oth) folded in as occupied, matching plan.py.
+            occupied_top = (p >= oth) | ((p > fth) & (p < oth))
         # Image row 0 is top; world y=0 at origin grows upward -> flip.
         occupied = np.flipud(occupied_top)
-        return cls.build(occupied, res,
-                         (float(origin[0]), float(origin[1])), clearance_m)
+        return occupied, res, (float(origin[0]), float(origin[1]))
+
+    @classmethod
+    def from_map_yaml(cls, yaml_path: str, clearance_m: float
+                      ) -> "OccupancyGridWorld":
+        """Build world from ROS nav_msgs map yaml (no ROS dep).
+
+        Mirrors nodes/plan.py:cb_map: unknown (between free_thresh and
+        occupied_thresh) treated as occupied. Pixel y-axis flipped to match
+        ROS map convention (image row 0 = top, world y increases upward).
+        """
+        occupied, res, origin_xy = cls.load_occupancy_from_yaml(yaml_path, walls_only=False)
+        return cls.build(occupied, res, origin_xy, clearance_m)
 
     def is_free(self, x: float, y: float) -> bool:
         """True iff (x, y) in-bounds + inflated bot fits."""
@@ -126,6 +153,23 @@ class OccupancyGridWorld:
         out = self.dist[v, u].astype(np.float32, copy=True)
         out[~in_b] = 0.0
         return out
+
+    def static_wall_dist_batch(self, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+        """Vectorized static-only EDT [m] (ignores dyn/robot layers). OOB -> 0.0."""
+        u = ((xs - self.ox) / self.res).astype(np.intp)
+        v = ((ys - self.oy) / self.res).astype(np.intp)
+        in_b = (u >= 0) & (u < self.W) & (v >= 0) & (v < self.H)
+        np.clip(u, 0, self.W - 1, out=u)
+        np.clip(v, 0, self.H - 1, out=v)
+        out = self._static_dist[v, u].astype(np.float32, copy=True)
+        out[~in_b] = 0.0
+        return out
+
+    def in_bounds_batch(self, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+        """Bool mask: True where (x, y) maps to a valid grid cell."""
+        u = ((xs - self.ox) / self.res).astype(np.intp)
+        v = ((ys - self.oy) / self.res).astype(np.intp)
+        return (u >= 0) & (u < self.W) & (v >= 0) & (v < self.H)
 
     def bounds(self) -> tuple[float, float, float, float]:
         """World extent [m]: (xmin, xmax, ymin, ymax)."""
@@ -230,25 +274,34 @@ class OccupancyGridWorld:
         self._version += 1
         return int(new_dyn.sum())
 
+    def seed_interior(self, interior_mask: np.ndarray, seed_value: float,
+                      lo: float, hi: float) -> None:
+        """Store interior seed mask + clamp seed_value to [lo, hi]; write into _logodds.
+
+        Does NOT call _refresh -- caller commits when ready (avoids a redundant
+        EDT rebuild if commit follows immediately).
+        """
+        self._interior_seed = interior_mask.astype(bool)
+        self._seed_value = float(np.clip(seed_value, lo, hi))
+        self._logodds[self._interior_seed] = self._seed_value
+
+    def commit_belief(self) -> int:
+        """Threshold _logodds -> _dyn_mask via _commit_threshold; version++ iff changed."""
+        return self.commit_obstacles(self._commit_threshold)
+
     def clear_obstacle_map(self) -> None:
-        """Zero log-odds + dyn_mask; _refresh + version++ iff dyn changed."""
+        """Zero log-odds (re-apply seed), re-derive _dyn_mask; version++ iff changed."""
         self._logodds[:] = 0.0
-        if not self._dyn_mask.any():
-            return
-        self._dyn_mask = np.zeros_like(self._static_occ)
-        self._refresh()
-        self._version += 1
+        self._logodds[self._interior_seed] = self._seed_value
+        self.commit_belief()
 
     def reset_dyn_mask(self) -> None:
-        """Zero _dyn_mask only; preserve _logodds. Lets the next commit
-        regenerate the mask from current evidence -- so stale augmented
-        bubbles (robot tower inflations) decay even without log-odds clearing
-        the cells they cover."""
-        if not self._dyn_mask.any():
-            return
-        self._dyn_mask = np.zeros_like(self._static_occ)
-        self._refresh()
-        self._version += 1
+        """Re-derive _dyn_mask from current _logodds (incl. seed); version++ iff changed.
+
+        Preserves _logodds so evidence between 1Hz retries is retained.
+        Seeded cells re-enter _dyn_mask immediately if logodds >= threshold.
+        """
+        self.commit_belief()
 
     def set_robot_detections(self, centers_xy: list[tuple[float, float]],
                              body_radius_m: float) -> int:

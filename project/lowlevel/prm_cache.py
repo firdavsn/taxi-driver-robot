@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Param fields snapshot'd into meta + compared exactly on load.
 # Anything affecting roadmap geometry or edge validity belongs here.
@@ -37,6 +37,7 @@ HASH_PARAM_FIELDS = (
     'corridor_stop_dist_m',
     'corridor_shape',
     'seed',
+    'interior_max_component_cells',
 )
 
 
@@ -64,18 +65,29 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def resolve_and_hash_pgm(map_yaml: str) -> tuple[str, str]:
+    """Resolve pgm from yaml 'image' (rel->abs vs yaml dir); return (abs_pgm, sha256)."""
+    import yaml as _yaml
+    with open(map_yaml) as f:
+        img = _yaml.safe_load(f)['image']
+    if not os.path.isabs(img):
+        img = os.path.join(os.path.dirname(map_yaml), img)
+    return img, sha256_file(img)
+
+
 def cache_meta(map_yaml: str, map_pgm: str, map_sha: str, cfg: Any,
                resolution: float, origin_xy: tuple[float, float]
                ) -> dict[str, Any]:
     """Snapshot params + identifiers; consumed by save + load (validation)."""
     out: dict[str, Any] = {
-        'schema_version': SCHEMA_VERSION,
-        'map_sha256':     map_sha,
-        'map_yaml_path':  os.fspath(map_yaml),
-        'map_pgm_path':   os.fspath(map_pgm),
-        'resolution_m':   float(resolution),
-        'origin_xy':      [float(origin_xy[0]), float(origin_xy[1])],
-        'created_utc':    datetime.now(timezone.utc).isoformat(),
+        'schema_version':  SCHEMA_VERSION,
+        'map_sha256':      map_sha,
+        'map_yaml_path':   os.fspath(map_yaml),
+        'map_pgm_path':    os.fspath(map_pgm),
+        'resolution_m':    float(resolution),
+        'origin_xy':       [float(origin_xy[0]), float(origin_xy[1])],
+        'created_utc':     datetime.now(timezone.utc).isoformat(),
+        'occupancy_mode':  'perimeter_only',  # breadcrumb: schema_version gates v1; documents build mode for future modes
     }
     for field in HASH_PARAM_FIELDS:
         out[field] = _coerce(getattr(cfg, field))
@@ -141,13 +153,7 @@ def _check_compat(meta: dict[str, Any], cfg: Any, map_yaml: str) -> None:
         diffs.append(f"schema_version: cache={meta.get('schema_version')!r} "
                      f"vs code={SCHEMA_VERSION}")
     # Re-resolve current pgm path from current yaml; hash it.
-    import yaml as _yaml
-    with open(map_yaml) as f:
-        ymeta = _yaml.safe_load(f)
-    img = ymeta['image']
-    if not os.path.isabs(img):
-        img = os.path.join(os.path.dirname(map_yaml), img)
-    cur_sha = sha256_file(img)
+    img, cur_sha = resolve_and_hash_pgm(map_yaml)
     if cur_sha != meta.get('map_sha256'):
         diffs.append(f"map_sha256: cache={meta.get('map_sha256')!r} "
                      f"vs current={cur_sha!r} (map {img!r} changed?)")

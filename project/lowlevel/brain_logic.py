@@ -1126,7 +1126,8 @@ class BrainLogic:
                 return Action.noop()
             if not self._loc_ready:
                 if logger:
-                    logger.info('INIT: waiting for /loc_ready (localization settling)')
+                    logger.info('INIT: waiting for /loc_ready (localization settling)',
+                                throttle_duration_sec=2.0)
                 return Action.noop()
             self._set_fsm('IDLE', w.now_s)
             if logger:
@@ -1149,11 +1150,11 @@ class BrainLogic:
         # and a map (PRM graph). Without these, any goal would be invalid.
         if not w.initialpose_received:
             if logger:
-                logger.info('waiting for initialpose')
+                logger.info('waiting for initialpose', throttle_duration_sec=2.0)
             return Action.noop()
         if not w.prm_adj:
             if logger:
-                logger.info('waiting for PRM')
+                logger.info('waiting for PRM', throttle_duration_sec=2.0)
             return Action.noop(log='no PRM yet; cannot plan')
 
         # Step 4 -- /ready one-shot.
