@@ -448,8 +448,8 @@ class DetectorNodeConfig:
     per_scan_nms_dist_m:      float = 0.10    # merge dets within one scan
 
     # ---- Turn gate (pose lags heading while rotating => FP bot dets) ----
-    turn_skip_wz_thresh:      float = math.inf    # |wz| above this [rad/s] => skip scan
-    turn_skip_cooldown_s:     float = 0     # keep skipping this long after wz settles
+    turn_skip_wz_thresh:      float = 0.5    # |wz| above this [rad/s] => skip scan
+    turn_skip_cooldown_s:     float = 0.1     # keep skipping this long after wz settles
 
     # ---- Consumer-side (read by plan.py:487 only; decoupled from internal
     # track timeouts) ----

@@ -32,7 +32,7 @@ from shared169.planartransform  import PlanarTransform
 from project.config import DETECTOR_CONFIG, MAP_CONFIG
 from project.lowlevel.detection_tracker import DetectionTracker
 from project.lowlevel.world    import OccupancyGridWorld
-from project.nodes.util         import MarkersCreator, ORANGE, RED, TRANSLUCENT
+from project.nodes.util         import MarkersCreator, RED, TRANSLUCENT, GREEN
 
 
 class DetectorNode(RclpyNode):
@@ -115,24 +115,30 @@ class DetectorNode(RclpyNode):
         """/scanplus: project -> rasterize -> tracker.process -> wall filter -> pub."""
         if self.pose is None:
             return
-        # Skip while turning (+cooldown): pose lags heading => phantom bot dets.
-        if self.get_clock().now().nanoseconds < self._turn_until_ns:
-            return
+        
+        ### Raw bot detections
+        
         t0 = time.perf_counter()
-
         xm, ym = self._project(msg)
         mask, origin = self._rasterize(xm, ym)
         raw = self.tracker.detect_in_mask(mask, self.cfg.mask_res_m, origin)
         raw = self._filter_near_walls(raw)
         now_ns = self.get_clock().now().nanoseconds
-        stable = self.tracker.update(now_ns, raw)
-
+    
         self._publish(self.pub_raw, msg.header.stamp, raw)
         self._publish_markers(self.pub_raw_markers, msg.header.stamp, raw,
                               ns='raw_robot_detections', color=RED)
+        
+        ### Stable bot detections
+        
+        # Skip while turning (+cooldown): pose lags heading => phantom bot dets.
+        if self.get_clock().now().nanoseconds < self._turn_until_ns:
+            return
+        
+        stable = self.tracker.update(now_ns, raw)
         self._publish(self.pub, msg.header.stamp, stable)
         self._publish_markers(self.pub_markers, msg.header.stamp, stable,
-                              ns='robot_detections', color=ORANGE)
+                              ns='robot_detections', color=GREEN)
 
         self._cb_times_ms.append((time.perf_counter() - t0) * 1000.0)
         self._maybe_log_perf()
