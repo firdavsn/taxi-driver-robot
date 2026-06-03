@@ -252,15 +252,18 @@ class OccupancyGridWorld:
     def decay_logodds(self, step: float,
                       lo: float | None = None,
                       hi: float | None = None) -> None:
-        """Subtract `step` from ALL log-odds cells (ambient time-based forgetting).
+        """Ambient time-decay: subtract `step` from all log-odds cells EXCEPT _interior_seed.
 
-        Observed-free decay only touches cells a beam swept this scan; this fades
-        cells the beams no longer see (out of FOV / occluded / behind bot). Caller
-        ticks it once per scan. No-op if step==0; clamps to [lo, hi] if given.
+        Seeded inner-wall cells never ambiently fade (known boxes shouldn't
+        evaporate from inattention); they clear only via observed-free ray decay
+        (accumulate_scan_logodds with negative l_hit). When _interior_seed is
+        all-False (default / un-seeded worlds), ~_interior_seed is all-True ->
+        decays everything, preserving prior behavior. No-op if step==0; clamps
+        to [lo, hi] if given.
         """
         if step == 0.0:
             return
-        self._logodds -= np.float32(step)
+        self._logodds[~self._interior_seed] -= np.float32(step)
         if lo is not None or hi is not None:
             np.clip(self._logodds, lo, hi, out=self._logodds)
 

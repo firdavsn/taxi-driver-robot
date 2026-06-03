@@ -65,7 +65,7 @@ class ObstacleMapConfig:
     max_failed_replans: int   = 5       # consecutive replan failures before /force_restrategize
     logodds_hit:        float = 0.85    # per-beam increment
     logodds_decay:      float = 0.10    # per-beam decay (observed-free: beam swept through cell)
-    logodds_time_decay: float = 0.0     # ambient decay applied to ALL cells/scan (fades unseen phantoms)
+    logodds_time_decay: float = 0.03    # ambient decay applied to ALL cells/scan (fades unseen phantoms)
     logodds_threshold:  float = 1.70    # mark-blocked thresh
     logodds_seed:       float = 2.0     # initial log-odds for newly-seeded cells (threshold < seed <= max)
     logodds_min:        float = 0.0     # clamp floor: no "free credit" -> stays responsive
