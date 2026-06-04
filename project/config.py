@@ -22,7 +22,7 @@ class PlannerConfig:
     prm_k_neighbors:     int   = 15
     connect_step:        float = 0.05        # local-planner substep [m]
     # EDT cost bias: cost *= 1 + alpha*exp(-(dmin-clr)/scale); pushes paths off walls. alpha=0 disables.
-    clearance_m:               float = 0.15 + 0.05   # corridor hw + 0.05; must match world clearance [m]
+    clearance_m:               float = 0.15 + 0.02   # corridor hw + 0.05; must match world clearance [m]
     clearance_bias_alpha:      float = 0.4
     clearance_bias_scale:      float = 0.1            # [m]
     # Replan escalation: each blocked replan scales alpha up (capped); reset on new goal.
@@ -140,8 +140,8 @@ class ObstacleMapConfig:
     logodds_decay:      float = 0.20    # per-beam decay (observed-free: beam swept through cell)
     logodds_time_decay: float = 0.03    # ambient decay applied to non-semiperm cells/scan (fades unseen phantoms)
     logodds_time_decay_semiperm: float = 0.0005  # slow ambient decay for SEMIPERM cells (unsticks occluded false semiperm)
-    logodds_threshold:  float = 1.70    # mark-blocked thresh
-    logodds_seed:       float = 3.0     # initial log-odds for newly-seeded cells (threshold < seed <= max)
+    logodds_threshold:  float = 1.7    # mark-blocked thresh
+    logodds_seed:       float = 2.0     # initial log-odds for newly-seeded cells (threshold < seed <= max)
     logodds_min:        float = 0.0     # clamp floor: no "free credit" -> stays responsive
     logodds_max:        float = 6.0     # clamp ceil: cell clears in ~(max-thresh)/decay free sweeps
     wall_margin_m:      float = 0.05    # min EDT dist from static wall (reject loc noise)
@@ -154,6 +154,7 @@ class ObstacleMapConfig:
     n_promote:          int   = 60      # consecutive non-robot scans above l_promote -> promote
     n_demote:           int   = 4       # consecutive swept-free scans below l_demote -> demote
     commit_hz:          float = 3.0     # commit_semiperm timer rate
+    seed_reboost_period_s: float = 10.0  # re-stamp seeded inner walls to logodds_seed; <=0 disables. MUST exceed demote time (~(seed-l_demote)/logodds_decay + n_demote scans)
     # ---- Localization-quality gate + promote master toggle ------------------
     loc_gate_enabled:        bool  = True   # gate hits+promote on /loc_error (clear-only when pose bad)
     loc_gate_max_err_m:      float = 0.07   # /loc_error above => no hits, no promote (decay/demote stay)
@@ -412,7 +413,7 @@ class TrajoptNodeConfig:
     """Offboard traj opt node (MPC). Laptop-side."""
     map:     MapConfig     = field(default_factory=MapConfig)
     trajopt: TrajoptConfig = field(default_factory=TrajoptConfig)
-    clearance_m: float = 0.15 + 0.05    # = planner clearance
+    clearance_m: float = 0.15 + 0.02    # = planner clearance
 
 
 @dataclass

@@ -30,7 +30,8 @@ class OccupancyGridWorld:
                  "_static_occ", "_dyn_mask", "_robot_mask", "_logodds", "_version",
                  "_static_dist", "_semiperm", "_commit_threshold", "_seed_value",
                  "_semiperm_occ", "_dyn_occ", "_promote_dwell", "_demote_dwell",
-                 "_logodds_min", "_l_promote", "_l_demote", "_n_promote", "_n_demote")
+                 "_logodds_min", "_l_promote", "_l_demote", "_n_promote", "_n_demote",
+                 "_seed_mask")
 
     def __init__(self, free_mask: np.ndarray, dist: np.ndarray,
                  res: float, ox: float, oy: float, clearance_m: float,
@@ -59,6 +60,7 @@ class OccupancyGridWorld:
         # Perimeter EDT + belief params (B1/B2).
         self._static_dist = static_dist if static_dist is not None else dist.copy()
         self._semiperm = np.zeros(static_occ.shape, dtype=bool)
+        self._seed_mask: np.ndarray | None = None   # fixed original seed set (reboost target)
         self._commit_threshold = float(commit_threshold)
         self._seed_value = 0.0
         # Three-tier state: committed sub-masks + promote/demote dwell counters.
@@ -343,8 +345,22 @@ class OccupancyGridWorld:
         EDT rebuild if commit follows immediately).
         """
         self._semiperm = interior_mask.astype(bool)
+        self._seed_mask = self._semiperm.copy()   # fixed; _semiperm later grows via promotion
         self._seed_value = float(np.clip(seed_value, lo, hi))
         self._logodds[self._semiperm] = self._seed_value
+
+    def reboost_seed(self) -> None:
+        """Re-stamp originally-seeded cells (still _semiperm) up to seed_value.
+
+        Heals rarely-observed inner walls eroded by slow decay. Demoted cells
+        (flag cleared) drop out of _seed_mask & _semiperm -> not re-stamped, so
+        direct-observation correction is preserved. No _refresh; commit_semiperm
+        timer re-derives _semiperm_occ + propagates.
+        """
+        if self._seed_mask is None:
+            return
+        m = self._seed_mask & self._semiperm
+        self._logodds[m] = np.maximum(self._logodds[m], np.float32(self._seed_value))
 
     def commit_belief(self) -> int:
         """Compose _dyn_mask from both tiers (>_commit_threshold); version++ iff changed.

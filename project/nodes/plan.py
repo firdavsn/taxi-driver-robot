@@ -244,6 +244,10 @@ class PlannerNode(RclpyNode):
         self.create_timer(1.0 / float(PLANNER_CONFIG.obstacle.commit_hz),
                           self.cb_commit_belief,
                           callback_group=self._cg_plan)
+        if PLANNER_CONFIG.obstacle.seed_reboost_period_s > 0.0:
+            self.create_timer(float(PLANNER_CONFIG.obstacle.seed_reboost_period_s),
+                              self.cb_reboost_seed,
+                              callback_group=self._cg_plan)
 
         self.tfBuffer = tf2_ros.Buffer()
         self.tflisten = tf2_ros.TransformListener(
@@ -581,6 +585,12 @@ class PlannerNode(RclpyNode):
     def cb_loc_error(self, msg: Float32) -> None:
         """Latch latest mean scan-wall residual [m] for the loc-quality gate."""
         self._loc_error = float(msg.data)
+
+    def cb_reboost_seed(self) -> None:
+        """seed_reboost_period_s timer: heal rarely-seen seeded inner walls back to seed."""
+        if self.world is None or not PLANNER_CONFIG.obstacle.use_logodds:
+            return
+        self.world.reboost_seed()
 
     def cb_commit_belief(self) -> None:
         """commit_hz timer: propagate promote/demote to _dyn_mask remove-only.
