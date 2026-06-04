@@ -136,7 +136,7 @@ class ObstacleMapConfig:
     use_robot_detections: bool  = True    # inject /robot_detections before plans
     # ---- Log-odds path (used only when use_logodds) -------------------------
     scan_count:         int   = 5       # scans / replan window
-    max_failed_replans: int   = 5       # consecutive replan failures before /force_restrategize
+    max_failed_replans: int   = 3       # consecutive replan failures before /force_restrategize
     logodds_hit:        float = 0.85    # per-beam increment
     logodds_decay:      float = 0.10    # per-beam decay (observed-free: beam swept through cell)
     logodds_time_decay: float = 0.03    # ambient decay applied to ALL cells/scan (fades unseen phantoms)
