@@ -96,7 +96,7 @@ class DetectorNode(RclpyNode):
             self._turn_until_ns = now_ns + int(self.cfg.turn_skip_cooldown_s * 1e9)
 
     def cb_map(self, msg: OccupancyGrid) -> None:
-        """Build static-map EDT (used by _filter_near_walls)."""
+        """Build static-map EDT (used by _filter_near_walls_and_on_bot)."""
         info = msg.info
         H, W = info.height, info.width
         data = np.asarray(msg.data, dtype=np.int16).reshape(H, W)
@@ -122,7 +122,7 @@ class DetectorNode(RclpyNode):
         xm, ym = self._project(msg)
         mask, origin = self._rasterize(xm, ym)
         raw = self.tracker.detect_in_mask(mask, self.cfg.mask_res_m, origin)
-        raw = self._filter_near_walls(raw)
+        raw = self._filter_near_walls_and_near_bot(raw)
         now_ns = self.get_clock().now().nanoseconds
     
         self._publish(self.pub_raw, msg.header.stamp, raw)
@@ -163,7 +163,7 @@ class DetectorNode(RclpyNode):
         ym = self.pose.y() + s * xb + c * yb
         return xm, ym
 
-    def _filter_near_walls_and_on_bot(self, dets: list[tuple[float, float, float]]
+    def _filter_near_walls_and_near_bot(self, dets: list[tuple[float, float, float]]
                            ) -> list[tuple[float, float, float]]:
         """Drop dets w/in cfg.wall_filter_dist_m of static walls (FP corners) and
         w/in cfg.robot_body_radius_m of our pose (FP on self)."""
