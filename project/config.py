@@ -404,7 +404,7 @@ class TrajoptNodeConfig:
 @dataclass
 class BrainNodeConfig:
     """Strategy / waypoint-selection node (brain.py)."""
-    play_game:        bool  = True      # master switch; False = brain silent (no goals/markers/target)
+    play_game:        bool  = False      # master switch; False = brain silent (no goals/markers/target)
     tick_hz:          float = 2.0       # decision-loop rate
     goal_dedup_tol_m: float = 0.05      # don't republish goal if within tol
     capacity:         int   = 2         # max simultaneous passengers; DFS enforces load <= capacity
