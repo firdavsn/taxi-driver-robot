@@ -595,6 +595,7 @@ class BrainLogic:
 
         # Never cleared; dashboard reads age_s since last event.
         self._last_restrategize: tuple[str, float] | None = None
+        self._last_periodic_restrategize_s: float = 0.0
 
         # Rides blacklisted after DETECT give-up (dwell+left+right all failed).
         # Persists until /initialpose resets node -- prevents spinning on broken marker.
@@ -789,6 +790,15 @@ class BrainLogic:
                     self._force_restrategize(blacklist=False, now_s=w.now_s,
                                              logger=logger, reason='game_state_changed')
                     return Action.noop(log='game state changed; restrategizing')
+
+        # Step 4c -- periodic restrategize: catches ride timeouts that don't trigger a
+        # game_state message change.
+        if self.fsm in ('DRIVING', 'DETECT'):
+            if w.now_s - self._last_periodic_restrategize_s >= 5.0:
+                self._last_periodic_restrategize_s = w.now_s
+                self._force_restrategize(blacklist=False, now_s=w.now_s,
+                                         logger=logger, reason='periodic_timeout_check')
+                return Action.noop(log='periodic restrategize')
 
         # Step 5 -- DRIVING branch (always returns; IDLE branch sees fresh game/taxi state).
         if self.fsm == 'DRIVING':
