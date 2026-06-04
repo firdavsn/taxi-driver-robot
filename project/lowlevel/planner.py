@@ -7,6 +7,7 @@ Bot = circle; world inflates by clearance radius. Pluggable Sampler.
 from __future__ import annotations
 
 import random
+from dataclasses import replace
 from heapq import heappush, heappop
 from math import pi, hypot, inf, ceil, exp, atan2
 from typing import Any, Protocol
@@ -208,7 +209,7 @@ def _make_sampler(cfg: PlannerConfig, world: World,
                                  noise_m=cfg.sampler_noise_m,
                                  offaxis_frac=cfg.sampler_offaxis_frac)
     raise ValueError(f"unknown sampler_kind {kind!r}; "
-                     f"pick from ('uniform', 'medial_axis')")
+                     f"pick from ('uniform', 'medial_axis', 'hybrid')")
 
 
 # ---- Planner -------------------------------------------------------------
@@ -230,8 +231,16 @@ class Planner:
         self._is_free_xy = world.is_free
         self._is_free_batch_fn = getattr(world, "is_free_batch", None)
         self._dist_batch_fn = getattr(world, "dist_at_batch", None)
-        self.sampler = sampler or _make_sampler(
-            self.cfg, world, self._py_rng, self._np_rng)
+        if sampler is not None:
+            self.sampler = self.extend_sampler = sampler
+        elif self.cfg.sampler_kind == 'hybrid':
+            self.sampler        = _make_sampler(replace(self.cfg, sampler_kind='medial_axis'),
+                                                 world, self._py_rng, self._np_rng)   # cache build
+            self.extend_sampler = _make_sampler(replace(self.cfg, sampler_kind='uniform'),
+                                                 world, self._py_rng, self._np_rng)   # online extend
+        else:
+            self.sampler = self.extend_sampler = _make_sampler(
+                self.cfg, world, self._py_rng, self._np_rng)
 
         # Lazy PRM: topology cached per-world; edge validity lazy + sticky.
         self._prm_world: World | None = None
@@ -887,7 +896,7 @@ class Planner:
             return 0
         if self._prm_nodes is None:
             self.build_prm_topology()
-        new_nodes = self.sampler.sample_n(int(n_extra))
+        new_nodes = self.extend_sampler.sample_n(int(n_extra))
         if not new_nodes:
             return 0
         n_old = len(self._prm_nodes)

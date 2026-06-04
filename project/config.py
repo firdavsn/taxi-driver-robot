@@ -36,7 +36,7 @@ class PlannerConfig:
     # (else greedy LOS cuts A*'s EDT bias); free-only fallback if none.
     shortcut_margin_m:   float = 0.05        # [m]
     resample_spacing_m:  float = 0            # uniform arc-length resample [m]; 0=off
-    sampler_kind:        str   = 'medial_axis'   # 'uniform' | 'medial_axis'
+    sampler_kind:        str   = 'hybrid'   # 'uniform' | 'medial_axis' | 'hybrid' (medial cache build, uniform online extend)
     sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
     sampler_bias_exponent: float = 2.0       # legacy/unused by FPS medial sampler; kept for cache-hash stability
     sampler_offaxis_frac:  float = 0.15      # medial_axis: frac of budget placed off-axis (room fill)
@@ -50,8 +50,8 @@ class PlannerConfig:
     corridor_halfwidth_m:   float = 0.08        # lateral half-extent [m]
     corridor_stop_dist_m:   float = 0.4         # fwd extent [m]
     corridor_shape:         str   = 'hourglass'   # 'ellipse' | 'rectangle' | 'hourglass'
-    corridor_waist_halfwidth_m: float = 0.125   # hourglass: half-width at node (x=0)
-    corridor_outer_halfwidth_m: float = 0.175   # hourglass: half-width at x=stop_dist
+    corridor_waist_halfwidth_m: float = 0.135   # hourglass: half-width at node (x=0)
+    corridor_outer_halfwidth_m: float = 0.165   # hourglass: half-width at x=stop_dist
 
     # ---- Alley-dense supplementary sampling ----
     # 2nd pass: disc-convolve occ -> alley mask, draw extra jittered samples there.
@@ -73,8 +73,8 @@ class PlannerConfig:
     # Pre-built roadmap; None = build fresh on 1st plan().
     # Filename rel to pkgdir('project')/cache, or absolute path.
     # Regen: build_map_cache + colcon build. cb_map raises on drift.
-    prm_cache_path: str | None = 'churchsidemaze2v6.prm.npz'   # must match map_file maze
-    interior_mask_path: str = 'churchsidemaze2v6.interior.npz'  # not hashed: determined by map_sha256 + interior_max_component_cells
+    prm_cache_path: str | None = 'churchsidemaze2v7.prm.npz'   # must match map_file maze
+    interior_mask_path: str = 'churchsidemaze2v7.interior.npz'  # not hashed: determined by map_sha256 + interior_max_component_cells
     interior_max_component_cells: int = 200  # max cells/component = movable interior (vs trusted perimeter)
     
     # extend_prm appends these on failed plan (not full resample). Not a cache-hash field.
@@ -234,8 +234,8 @@ class RepulsionConfig:
     R_inf_m:                   float = 0.30      # influence radius [m]
     d_min_m:                   float = 0.07      # singularity clamp [m]
     # FIRAS ~ k_rep / d^3 explodes near d_min: alpha_w=1.0 saturates wz_max
-    # even at moderate d. 0.15 keeps mid-band deflection ~ O(1 rad/s).
-    alpha_w:                   float = 0.15      # Fy -> wz scale (dimensionless)
+    # even at moderate d. ~0.15 keeps mid-band deflection ~ O(1 rad/s).
+    alpha_w:                   float = 0.17      # Fy -> wz scale (dimensionless)
     vx_eps_m_s:                float = 0.02      # |vx| below -> no yaw bias [m/s]
     include_robot_detections:  bool  = False
     skip_in_trajopt:           bool  = False
@@ -349,7 +349,7 @@ class AutoDriveNodeConfig:
     driving_strategy:  str = 'trajopt'
     fallback_strategy: str = 'always_drive_cos_scale'   # when trajopt QP-infeasible
     # Vel caps -- mirrored in TrajoptNodeConfig; keep in sync.
-    v_max_auto:  float = 0.3
+    v_max_auto:  float = 0.4
     wz_max_auto: float = 2.5
     t_drive_s:        float = 1.0    # ctrl time const for final-goal arrival
     t_drive_s_waypt:  float = 0.3    # ctrl time const for waypts (tight -> cruise thru pop radius)
@@ -427,7 +427,7 @@ class BrainLogicConfig:
     effective_speed_mps:  float = 0.25
     gamma_per_s:          float = 0.98
     pickup_bonus_frac:    float = 0.3
-    replan_period_s:      float = 5.0
+    replan_period_s:      float = 3.0
     preempt_min_gain:     float = 1.0
 
     # Late-dropoff grace: in-cab ride survives this long past its deadline (mirror
