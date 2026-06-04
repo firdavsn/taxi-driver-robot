@@ -140,7 +140,7 @@ class ObstacleMapConfig:
     logodds_decay:      float = 0.20    # per-beam decay (observed-free: beam swept through cell)
     logodds_time_decay: float = 0.03    # ambient decay applied to ALL cells/scan (fades unseen phantoms)
     logodds_threshold:  float = 1.70    # mark-blocked thresh
-    logodds_seed:       float = 2.0     # initial log-odds for newly-seeded cells (threshold < seed <= max)
+    logodds_seed:       float = 3.0     # initial log-odds for newly-seeded cells (threshold < seed <= max)
     logodds_min:        float = 0.0     # clamp floor: no "free credit" -> stays responsive
     logodds_max:        float = 6.0     # clamp ceil: cell clears in ~(max-thresh)/decay free sweeps
     wall_margin_m:      float = 0.05    # min EDT dist from static wall (reject loc noise)
@@ -150,7 +150,7 @@ class ObstacleMapConfig:
     # Pi-tuned via §7 measurement gate (E1). Strict band ladder enforced below.
     l_promote:          float = 4.0     # log-odds band: dwell above -> promote to semiperm
     l_demote:           float = 0.8     # log-odds band: swept-free below -> demote off semiperm
-    n_promote:          int   = 80      # consecutive non-robot scans above l_promote -> promote
+    n_promote:          int   = 60      # consecutive non-robot scans above l_promote -> promote
     n_demote:           int   = 4       # consecutive swept-free scans below l_demote -> demote
     commit_hz:          float = 3.0     # commit_semiperm timer rate
     # ---- Localization-quality gate + promote master toggle ------------------
