@@ -152,6 +152,7 @@ class PlannerNode(RclpyNode):
         self._last_pub_world_version_obstacle: int = -1
         self._last_pub_world_version_dyn:      int = -1
         self._last_pub_graph_epoch:            int = -1
+        self._last_pub_graph_epoch_data:       int = -1
 
         latched_qos = QoSProfile(
             durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
@@ -170,6 +171,8 @@ class PlannerNode(RclpyNode):
             MarkerArray, '/dynamic_obstacles_markers', 1)
         self.pub_prm_samples = self.create_publisher(
             MarkerArray, '/prm_samples_markers', latched_qos)
+        self.pub_prm_graph = self.create_publisher(
+            Float64MultiArray, '/prm_graph', latched_qos)
         self.pub_traj_states   = self.create_publisher(Path,              'trajopt/traj_states',   1)
         self.pub_traj_controls = self.create_publisher(Float64MultiArray, 'trajopt/traj_controls', 1)
         self.pub_qp_infeasible = self.create_publisher(Bool,              'trajopt/qp_infeasible',  1)
@@ -211,8 +214,15 @@ class PlannerNode(RclpyNode):
         self.create_timer(1.0 / float(PLANNER_CONFIG.obstacle.pub_hz),
                           self.cb_pub_dyn_obstacle_markers,
                           callback_group=self._cg_viz)
-        self.create_timer(float(PLANNER_CONFIG.prm_viz_period_s),
-                          self.cb_pub_prm_samples,
+        if PLANNER_CONFIG.prm_viz_period_s > 0.0:
+            self.logger.info(f"PRM visualization enabled: publishing samples every {PLANNER_CONFIG.prm_viz_period_s:.2f}s")
+            self.create_timer(float(PLANNER_CONFIG.prm_viz_period_s),
+                            self.cb_pub_prm_samples,
+                            callback_group=self._cg_viz)
+        else:
+            self.logger.info("PRM visualization disabled (set PLANNER_CONFIG.prm_viz_period_s > 0 to enable)")
+        self.create_timer(float(PLANNER_CONFIG.prm_data_period_s),
+                          self.cb_pub_prm_graph,
                           callback_group=self._cg_viz)
         self.create_timer(1.0 / float(TRAJOPT_CONFIG.trajopt.solve_hz),
                           self.cb_mpc_solve,
@@ -821,7 +831,7 @@ class PlannerNode(RclpyNode):
                       color=MAGENTA, size=0.05)
         edges = self.planner.prm_edges()
         n_edges = len(edges) if edges else 0
-        self.logger.info(f"PRM graph: {len(nodes)} nodes, {n_edges} edges")
+        self.logger.info(f"RVIZ PRM graph: {len(nodes)} nodes, {n_edges} edges")
         if edges:
             mc.add_line_list(
                 [(a.x, a.y) for a, _ in edges],
@@ -829,6 +839,41 @@ class PlannerNode(RclpyNode):
                 ns='prm_edges', frame_id='map',
                 color=BLUE, width=0.01)
         mc.publish(self.pub_prm_samples)
+
+    def cb_pub_prm_graph(self) -> None:
+        """prm_data_period_s timer: pub /prm_graph (Float64MultiArray) for brain; gated on graph_epoch()."""
+        if self.planner is None:
+            return
+        nodes = self.planner.prm_nodes()
+        if nodes is None:
+            return
+        epoch = self.planner.graph_epoch()
+        if epoch == self._last_pub_graph_epoch_data:
+            return
+        self._last_pub_graph_epoch_data = epoch
+        edges = self.planner.prm_edges()
+        self.logger.info(f"Publishing PRM graph: {len(nodes)} nodes, {len(edges) if edges else 0} edges")
+        self._publish_prm_graph(nodes, edges or [])
+
+    def _publish_prm_graph(self, nodes: list, edges: list) -> None:
+        """Encode PRM topology as flat Float64MultiArray and publish on /prm_graph.
+
+        Format: [n_nodes, x0, y0, ..., x_{n-1}, y_{n-1},
+                 n_edges, ax0, ay0, bx0, by0, ..., ax_{e-1}, ay_{e-1}, bx_{e-1}, by_{e-1}]
+        """
+        data: list[float] = [float(len(nodes))]
+        for n in nodes:
+            data.append(n.x)
+            data.append(n.y)
+        data.append(float(len(edges)))
+        for a, b in edges:
+            data.append(a.x)
+            data.append(a.y)
+            data.append(b.x)
+            data.append(b.y)
+        msg = Float64MultiArray()
+        msg.data = data
+        self.pub_prm_graph.publish(msg)
 
     def cb_pub_dyn_obstacle_markers(self) -> None:
         """1 Hz timer: pub dyn (log-odds | robot) cells as MarkerArray for RVIZ."""

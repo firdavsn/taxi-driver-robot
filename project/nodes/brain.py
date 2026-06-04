@@ -101,7 +101,7 @@ class BrainNode(Node):
         self.create_subscription(TaxiState, 'taxi_state', self.cb_taxi, 10)
         self.create_subscription(PoseStamped, 'pose_estimate', self.cb_pose, 10)
         self.create_subscription(
-            MarkerArray, '/prm_samples_markers', self.cb_prm, _latched)
+            Float64MultiArray, '/prm_graph', self.cb_prm_graph, _latched)
         self.create_subscription(
             PoseWithCovarianceStamped, 'initialpose', self.cb_initialpose, 10)
         self.create_subscription(Int64, '/picked_up', self.cb_pickup, 10)
@@ -155,21 +155,28 @@ class BrainNode(Node):
     def cb_pose(self, msg: PoseStamped) -> None:
         self.robot_pose = msg
 
-    def cb_prm(self, msg: MarkerArray) -> None:
-        """Parse PRM MarkerArray (prm_samples + prm_edges ns) and rebuild adj."""
-        saw_nodes = False
-        for m in msg.markers:
-            if m.ns == 'prm_samples':
-                self.prm_nodes = [(p.x, p.y) for p in m.points]
-                saw_nodes = True
-            elif m.ns == 'prm_edges':
-                pts = m.points
-                self.prm_edges_raw = [
-                    ((pts[i].x, pts[i].y), (pts[i + 1].x, pts[i + 1].y))
-                    for i in range(0, len(pts) - 1, 2)
-                ]
-        if saw_nodes:
-            self._rebuild_graph()
+    def cb_prm_graph(self, msg: Float64MultiArray) -> None:
+        """Decode /prm_graph Float64MultiArray and rebuild adjacency graph.
+
+        Format: [n_nodes, x0, y0, ..., n_edges, ax0, ay0, bx0, by0, ...]
+        """
+        d = msg.data
+        if len(d) < 1:
+            return
+        idx = 0
+        n_nodes = int(d[idx]); idx += 1
+        if len(d) < idx + 2 * n_nodes + 1:
+            return
+        self.prm_nodes = [(d[idx + 2 * i], d[idx + 2 * i + 1]) for i in range(n_nodes)]
+        idx += 2 * n_nodes
+        n_edges = int(d[idx]); idx += 1
+        if len(d) < idx + 4 * n_edges:
+            return
+        self.prm_edges_raw = [
+            ((d[idx + 4 * i], d[idx + 4 * i + 1]), (d[idx + 4 * i + 2], d[idx + 4 * i + 3]))
+            for i in range(n_edges)
+        ]
+        self._rebuild_graph()
 
     def cb_initialpose(self, msg: PoseWithCovarianceStamped) -> None:
         """Latch initialpose_received and raise _pending_new_initialpose edge event."""
