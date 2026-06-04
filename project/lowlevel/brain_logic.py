@@ -719,6 +719,17 @@ class BrainLogic:
             self.ready_published = True
             return Action.publish_ready(log='ready=True')
 
+        # Step 4b -- game-state-change replan: if rides/PRM changed while DRIVING/DETECT,
+        # bust the plan and fall back to IDLE so Step 6/7 re-solve next tick.
+        if self.fsm in ('DRIVING', 'DETECT') and self.plan_key is not None:
+            inputs = self._plan_inputs(w)
+            if inputs is not None:
+                _, _, _, key = inputs
+                if key[:3] != self.plan_key[:3]:
+                    self._force_restrategize(blacklist=False, now_s=w.now_s,
+                                             logger=logger, reason='game_state_changed')
+                    return Action.noop(log='game state changed; restrategizing')
+
         # Step 5 -- DRIVING branch (always returns; IDLE branch sees fresh game/taxi state).
         if self.fsm == 'DRIVING':
             if (ev.last_pickup_t_s is not None
