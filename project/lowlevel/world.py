@@ -289,7 +289,7 @@ class OccupancyGridWorld:
         if lo is not None or hi is not None:
             np.clip(self._logodds, lo, hi, out=self._logodds)
 
-    def update_tiers(self, swept_free: np.ndarray) -> None:
+    def update_tiers(self, swept_free: np.ndarray) -> np.ndarray:
         """Promote-freeze / demote-decay FSM on the semi-permanent tier.
 
         Promote: a non-robot cell held >l_promote for n_promote scans joins
@@ -299,6 +299,7 @@ class OccupancyGridWorld:
         _refresh / bump version -- the commit timer propagates.
 
         Args:    swept_free -- (H, W) bool; cell was ray-swept free this scan.
+        Returns: (H, W) bool mask of cells demoted this scan.
         """
         # ---- Promote (freeze under robot cover) ----
         promote_lvl = (~self._semiperm) & (self._logodds > self._l_promote)
@@ -319,6 +320,7 @@ class OccupancyGridWorld:
         self._demote_dwell[drop] = 0
         np.clip(self._promote_dwell, 0, self._n_promote, out=self._promote_dwell)
         np.clip(self._demote_dwell,  0, self._n_demote,  out=self._demote_dwell)
+        return drop
 
     def seed_interior(self, interior_mask: np.ndarray, seed_value: float,
                       lo: float, hi: float) -> None:

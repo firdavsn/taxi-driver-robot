@@ -10,11 +10,12 @@ PROBLEMS:
  - boxes not disappearing through the map (robot does not plan through missing boxes)
  - robot wasting time when arriving at point (i think due to trajopt) trying to get in perfect position
     - fix by just popping off excessive points in autodrive and just switching to cos scaling
- - robot restrategizing while sitting at dropoff/pickup point or right before arriving
- - robot restrategizing during detect phase causing it to never replan and never do the turning
+- excessive restrategizing (possibly caused by nosiy world map from robot detections)
+   - robot restrategizing while sitting at dropoff/pickup point or right before arriving
+   - robot restrategizing during detect phase causing it to never replan and never do the turning
  - observed robot switching strategies back and forth between pickups 
  
- - strange error
+ - strange error (fixed? by switching to cyclonedds)
 
  [plan-5] 2026-06-04 11:38:21.041 [RTPS_READER_HISTORY Error] The Writer GUID_t must be defined -> Function add_change
 [ERROR] [plan-5]: process has died [pid 82214, exit code -11, cmd '/home/zach/robotws/install/project/lib/project/plan --ros-args -r __node:=plan'].

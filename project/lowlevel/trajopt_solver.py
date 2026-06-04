@@ -298,10 +298,10 @@ def _build_and_solve_qp(
     s_opt = z[nz_xu:]
     # Diagnostic: report when path hugs walls badly enough to ride on slack.
     s_max = float(s_opt.max()) if s_opt.size else 0.0
-    if s_max > 1e-3:
-        logger.warn(
-            f"obstacle slack: max={s_max:.3f}m (constraint relaxed; "
-            f"path hugging walls within dsafe)")
+    # if s_max > 1e-3:
+    #     logger.warn(
+    #         f"obstacle slack: max={s_max:.3f}m (constraint relaxed; "
+            # f"path hugging walls within dsafe)")
     return x_opt, u_opt
 
 # ---- SQP loop ------------------------------------------------------------

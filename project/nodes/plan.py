@@ -154,6 +154,7 @@ class PlannerNode(RclpyNode):
         self._last_pub_graph_epoch:            int = -1
         self._last_pub_graph_epoch_data:       int = -1
 
+
         latched_qos = QoSProfile(
             durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
 
@@ -169,6 +170,8 @@ class PlannerNode(RclpyNode):
             OccupancyGrid, 'obstacle_map', latched_qos)
         self.pub_dyn_markers = self.create_publisher(
             MarkerArray, '/dynamic_obstacles_markers', 1)
+        self.pub_static_occ = self.create_publisher(
+            OccupancyGrid, '/static_occ', latched_qos)
         self.pub_prm_samples = self.create_publisher(
             MarkerArray, '/prm_samples_markers', latched_qos)
         self.pub_prm_graph = self.create_publisher(
@@ -353,7 +356,20 @@ class PlannerNode(RclpyNode):
         world.commit_belief()
         self.world = world
         self.planner = planner
-        self.cb_pub_prm_samples()
+        # Publish static occupancy once for debugging (latched).
+        msg = OccupancyGrid()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'map'
+        msg.info.resolution = float(self.map_resolution)
+        msg.info.width = int(world.W)
+        msg.info.height = int(world.H)
+        msg.info.origin.position.x = float(self.map_origin[0])
+        msg.info.origin.position.y = float(self.map_origin[1])
+        msg.info.origin.orientation.w = 1.0
+        msg.data = np.where(world._static_occ, np.int8(100), np.int8(0)).reshape(-1).tolist()
+        self.pub_static_occ.publish(msg)
+        if PLANNER_CONFIG.prm_viz_period_s > 0.0:
+            self.cb_pub_prm_samples()
 
     # ---- Pose stash ----------------------------------------------------
 
@@ -728,6 +744,12 @@ class PlannerNode(RclpyNode):
         self.world.accumulate_scan_logodds(
             free_xs, free_ys, -obs.logodds_decay,
             lo=obs.logodds_min, hi=obs.logodds_max)
+        if free_uv.size and self.world._semiperm is not None:
+            fu, fv = free_uv[:, 0], free_uv[:, 1]
+            ib = ((fu >= 0) & (fu < self.world.W) & (fv >= 0) & (fv < self.world.H))
+            n_semiperm_swept = int(self.world._semiperm[fv[ib], fu[ib]].sum())
+            if n_semiperm_swept > 0:
+                self.logger.info(f"[logodds] free-ray swept {n_semiperm_swept} semiperm cell(s)")
 
         # +hit only at dyn hits (free, away from static walls) -- walls must not
         # pollute _dyn_mask. Drop hits under _robot_mask so a TTL-cleared but
@@ -885,7 +907,8 @@ class PlannerNode(RclpyNode):
         self._last_pub_world_version_dyn = v
 
         dyn_cells = np.where(self.world._dyn_mask | self.world._robot_mask)
-        if len(dyn_cells[0]) == 0:
+        semiperm_cells = np.where(self.world._semiperm)
+        if len(dyn_cells[0]) == 0 and len(semiperm_cells[0]) == 0:
             self.pub_dyn_markers.publish(MarkerArray())   # clears prev markers
             return
 
@@ -898,6 +921,12 @@ class PlannerNode(RclpyNode):
             mc.add_cube(x, y, ns='dynamic_obstacles', id=int(idx),
                         stamp=stamp, size=(res, res, 0.01),
                         color=(1.0, 0.5, 0.0, 0.6))   # orange, semi-trans
+        for idx, (v, u) in enumerate(zip(semiperm_cells[0], semiperm_cells[1])):
+            x = self.map_origin[0] + (u + 0.5) * res
+            y = self.map_origin[1] + (v + 0.5) * res
+            mc.add_cube(x, y, ns='semiperm_cells', id=int(idx),
+                        stamp=stamp, size=(res, res, 0.02),
+                        color=(1.0, 0.0, 0.0, 0.5))   # red, semi-trans
         mc.publish(self.pub_dyn_markers)
 
     # ---- MPC (merged trajopt) -----------------------------------------
