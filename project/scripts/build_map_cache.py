@@ -72,34 +72,29 @@ def _resolve_pgm(map_yaml: str) -> str:
     return img
 
 
-def classify_interior(walls_only: np.ndarray, max_cells: int
-                      ) -> tuple[np.ndarray, list[int]]:
-    """Connected-component classifier: mask of movable interior walls + ambiguous areas.
+def classify_interior(occupied: np.ndarray) -> tuple[np.ndarray, list[int]]:
+    """Largest-component classifier: perimeter = largest connected component.
 
-    8-connected labeling; components with area < max_cells are interior (boxes).
-    Components within ±20% of max_cells are ambiguous (WARN logged + area collected).
+    Uses 8-connected (3x3 kernel) labeling. The perimeter is by definition the
+    single largest connected component; everything else is interior (movable boxes).
+    No threshold tuning required; unknown-band pixels are handled correctly because
+    the caller passes the same full_occupied map used at runtime.
 
     Args:
-        walls_only -- walls-only occupancy (p>=oth, no unknown band), row0=bottom.
-        max_cells  -- area threshold; components strictly below this = interior.
+        occupied -- full occupancy mask (unknown band included), row0=bottom.
     Returns:
-        (mask, ambiguous) -- bool mask (True = interior cell) + ambiguous areas [cells].
+        (mask, []) -- bool mask (True = interior cell); ambiguous list always empty.
     """
-    lbl, n = label(walls_only, structure=np.ones((3, 3), dtype=bool))
-    interior = np.zeros_like(walls_only, dtype=bool)
-    ambiguous: list[int] = []
-    ambig_lo = int(max_cells * 0.80)
-    ambig_hi = int(max_cells * 1.20)
-    for comp in range(1, n + 1):
-        area = int((lbl == comp).sum())
-        if ambig_lo <= area <= ambig_hi and area != max_cells:  # area==max_cells is the hard boundary, not ambiguous
-            ambiguous.append(area)
-            _log.warning(
-                f"classify_interior: component {comp} area={area} is within "
-                f"±20% of max_cells={max_cells} -- ambiguous; review .interior.png")
-        if area < max_cells:
-            interior |= (lbl == comp)
-    return interior, ambiguous
+    lbl, n = label(occupied, structure=np.ones((3, 3), dtype=bool))
+    if n == 0:
+        return np.zeros_like(occupied, dtype=bool), []
+    areas = np.array([int((lbl == comp).sum()) for comp in range(1, n + 1)])
+    perimeter_comp = int(np.argmax(areas)) + 1  # 1-indexed
+    interior = occupied & (lbl != perimeter_comp)
+    _log.info(
+        f"classify_interior: {n} component(s); perimeter={areas[perimeter_comp - 1]} cells, "
+        f"interior={int(interior.sum())} cells across {n - 1} box component(s)")
+    return interior, []
 
 
 def medial_axis(free: np.ndarray) -> np.ndarray:
@@ -142,8 +137,6 @@ def main(argv: list[str] | None = None) -> int:
                         help='Output .prm.npz path (default: src/project/cache/<stem>.prm.npz).')
     parser.add_argument('--force', action='store_true',
                         help='Overwrite existing output files.')
-    parser.add_argument('--allow-ambiguous', action='store_true',
-                        help='accept components within ±20%% of the cutoff (else hard-fail)')
     parser.add_argument('--seed', type=int, default=None,
                         help='Override cfg.seed for this build only.')
     args = parser.parse_args(argv)
@@ -184,25 +177,15 @@ def main(argv: list[str] | None = None) -> int:
     plog.info(f"interior:  {interior_npz}")
     plog.info(f"sampler={cfg.sampler_kind!r} N={cfg.prm_n_samples} "
               f"K={cfg.prm_k_neighbors} clearance={cfg.clearance_m:.3f}m "
-              f"seed={cfg.seed!r} max_component={cfg.interior_max_component_cells}")
+              f"seed={cfg.seed!r}")
 
     plog.info("loading occupancy from yaml ...")
     full_occupied, res, origin = OccupancyGridWorld.load_occupancy_from_yaml(
         map_yaml, walls_only=False)
-    walls_only_occ, _, _ = OccupancyGridWorld.load_occupancy_from_yaml(
-        map_yaml, walls_only=True)
-
     plog.info("classifying interior components ...")
-    interior_mask, ambiguous = classify_interior(
-        walls_only_occ, cfg.interior_max_component_cells)
+    interior_mask, _ = classify_interior(full_occupied)
     n_interior = int(interior_mask.sum())
-    plog.info(f"interior cells: {n_interior} / {int(walls_only_occ.sum())} walls-only")
-
-    if ambiguous and not args.allow_ambiguous:
-        print(f"error: ambiguous component(s) {ambiguous} within ±20% of cutoff "
-              f"{cfg.interior_max_component_cells}; rerun with --allow-ambiguous",
-              file=sys.stderr)
-        return 2
+    plog.info(f"interior cells: {n_interior} / {int(full_occupied.sum())} occupied")
 
     # Interior must be a subset of full occupancy (no free cell is interior).
     assert not (interior_mask & ~full_occupied).any(), (
@@ -264,7 +247,6 @@ def main(argv: list[str] | None = None) -> int:
         origin_xy=np.array(list(origin), dtype=np.float64),
         shape=np.array(interior_mask.shape, dtype=np.int64),
         occupancy_mode=np.array('perimeter_only'),
-        component_cutoff=np.int64(cfg.interior_max_component_cells),
     )
 
     # ---- Write .interior.png (north-up overlay) ----------------------------

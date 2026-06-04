@@ -1,0 +1,238 @@
+running develop
+Removing /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project.egg-link (link to .)
+running egg_info
+writing build/project/project.egg-info/PKG-INFO
+writing dependency_links to build/project/project.egg-info/dependency_links.txt
+writing entry points to build/project/project.egg-info/entry_points.txt
+writing requirements to build/project/project.egg-info/requires.txt
+writing top-level names to build/project/project.egg-info/top_level.txt
+reading manifest file 'build/project/project.egg-info/SOURCES.txt'
+writing manifest file 'build/project/project.egg-info/SOURCES.txt'
+running build
+running build_py
+creating /home/zach/robotws/src/terminator/build/project/build
+creating /home/zach/robotws/src/terminator/build/project/build/lib
+creating /home/zach/robotws/src/terminator/build/project/build/lib/project
+copying project/config.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project
+copying project/__init__.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project
+creating /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes
+copying project/nodes/localize.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes
+copying project/nodes/plan.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes
+copying project/nodes/autodrive.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes
+copying project/nodes/wheelcontrol.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes
+copying project/nodes/detect.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes
+copying project/nodes/odometry.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes
+copying project/nodes/__init__.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes
+copying project/nodes/util.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes
+copying project/nodes/brain.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes
+creating /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/planner.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/trajopt_solver.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/driver.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/encoder.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/corridor_geom.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/brain_logic.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/prm_cache.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/edge_footprint.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/planartransform.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/world.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/mpc.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/gyro.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/detection_tracker.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/__init__.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+copying project/lowlevel/controls.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel
+creating /home/zach/robotws/src/terminator/build/project/build/lib/project/scripts
+copying project/scripts/build_map_cache.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/scripts
+copying project/scripts/plotencoderdata.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/scripts
+copying project/scripts/vel_vs_pwm.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/scripts
+copying project/scripts/tune_robot_detect.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/scripts
+copying project/scripts/plotwheeldata.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/scripts
+copying project/scripts/__init__.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/scripts
+creating /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard
+copying project/dashboard/ws_protocol.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard
+copying project/dashboard/topic_registry.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard
+copying project/dashboard/history_store.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard
+copying project/dashboard/health_monitor.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard
+copying project/dashboard/server.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard
+copying project/dashboard/client_queue.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard
+copying project/dashboard/msg_to_dict.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard
+copying project/dashboard/__init__.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard
+copying project/dashboard/subscriber_manager.py -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard
+creating /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static
+copying project/dashboard/static/index.html -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static
+creating /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js
+copying project/dashboard/static/js/registry.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js
+copying project/dashboard/static/js/ws.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js
+copying project/dashboard/static/js/main.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js
+copying project/dashboard/static/js/raw-inspector.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js
+copying project/dashboard/static/js/charts.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js
+copying project/dashboard/static/js/panel-base.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js
+copying project/dashboard/static/js/markers.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js
+creating /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels
+copying project/dashboard/static/js/panels/generic.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels
+copying project/dashboard/static/js/panels/brain.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels
+copying project/dashboard/static/js/panels/odometry.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels
+copying project/dashboard/static/js/panels/wheelcontrol.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels
+copying project/dashboard/static/js/panels/detect.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels
+copying project/dashboard/static/js/panels/planner.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels
+copying project/dashboard/static/js/panels/autodrive.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels
+copying project/dashboard/static/js/panels/localize.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels
+copying project/dashboard/static/js/panels/gyro.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels
+copying project/dashboard/static/js/panels/all-topics.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels
+copying project/dashboard/static/js/panels/index.js -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels
+creating /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/css
+copying project/dashboard/static/css/dashboard.css -> /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/css
+running install
+running install_lib
+creating /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project
+creating /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes/localize.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes/plan.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes/autodrive.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes/wheelcontrol.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes/detect.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes/odometry.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes/__init__.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes/util.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/nodes/brain.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes
+creating /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/planner.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/trajopt_solver.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/driver.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/encoder.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/corridor_geom.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/brain_logic.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/prm_cache.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/edge_footprint.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/planartransform.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/world.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/mpc.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/gyro.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/detection_tracker.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/__init__.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/lowlevel/controls.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel
+creating /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/scripts
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/scripts/build_map_cache.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/scripts
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/scripts/plotencoderdata.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/scripts
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/scripts/vel_vs_pwm.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/scripts
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/scripts/tune_robot_detect.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/scripts
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/scripts/plotwheeldata.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/scripts
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/scripts/__init__.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/scripts
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/config.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/__init__.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project
+creating /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/ws_protocol.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/topic_registry.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/history_store.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/health_monitor.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard
+creating /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static
+creating /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/registry.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/ws.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/main.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/raw-inspector.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/charts.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js
+creating /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js/panels
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels/generic.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js/panels
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels/brain.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js/panels
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels/odometry.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js/panels
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels/wheelcontrol.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js/panels
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels/detect.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js/panels
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels/planner.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js/panels
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels/autodrive.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js/panels
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels/localize.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js/panels
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels/gyro.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js/panels
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels/all-topics.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js/panels
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panels/index.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js/panels
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/panel-base.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/js/markers.js -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/js
+creating /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/css
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/css/dashboard.css -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static/css
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/static/index.html -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/static
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/server.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/client_queue.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/msg_to_dict.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/__init__.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard
+copying /home/zach/robotws/src/terminator/build/project/build/lib/project/dashboard/subscriber_manager.py -> /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes/localize.py to localize.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes/plan.py to plan.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes/autodrive.py to autodrive.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes/wheelcontrol.py to wheelcontrol.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes/detect.py to detect.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes/odometry.py to odometry.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes/__init__.py to __init__.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes/util.py to util.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/nodes/brain.py to brain.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/planner.py to planner.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/trajopt_solver.py to trajopt_solver.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/driver.py to driver.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/encoder.py to encoder.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/corridor_geom.py to corridor_geom.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/brain_logic.py to brain_logic.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/prm_cache.py to prm_cache.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/edge_footprint.py to edge_footprint.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/planartransform.py to planartransform.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/world.py to world.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/mpc.py to mpc.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/gyro.py to gyro.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/detection_tracker.py to detection_tracker.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/__init__.py to __init__.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/lowlevel/controls.py to controls.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/scripts/build_map_cache.py to build_map_cache.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/scripts/plotencoderdata.py to plotencoderdata.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/scripts/vel_vs_pwm.py to vel_vs_pwm.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/scripts/tune_robot_detect.py to tune_robot_detect.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/scripts/plotwheeldata.py to plotwheeldata.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/scripts/__init__.py to __init__.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/config.py to config.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/__init__.py to __init__.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/ws_protocol.py to ws_protocol.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/topic_registry.py to topic_registry.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/history_store.py to history_store.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/health_monitor.py to health_monitor.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/server.py to server.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/client_queue.py to client_queue.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/msg_to_dict.py to msg_to_dict.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/__init__.py to __init__.cpython-312.pyc
+byte-compiling /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project/dashboard/subscriber_manager.py to subscriber_manager.cpython-312.pyc
+running install_data
+copying resource/project -> /home/zach/robotws/src/terminator/install/project/share/ament_index/resource_index/packages
+copying package.xml -> /home/zach/robotws/src/terminator/install/project/share/project
+copying launch/drivesystem.launch.py -> /home/zach/robotws/src/terminator/install/project/share/project/launch
+copying launch/goals3_demo.launch.py -> /home/zach/robotws/src/terminator/install/project/share/project/launch
+copying launch/goals2_demo.launch.py -> /home/zach/robotws/src/terminator/install/project/share/project/launch
+copying launch/dashboard.launch.py -> /home/zach/robotws/src/terminator/install/project/share/project/launch
+copying launch/offload.launch.py -> /home/zach/robotws/src/terminator/install/project/share/project/launch
+copying rviz/viewbot.rviz -> /home/zach/robotws/src/terminator/install/project/share/project/rviz
+creating /home/zach/robotws/src/terminator/install/project/share/project/cache
+copying cache/churchsidemaze2v6.prm.npz -> /home/zach/robotws/src/terminator/install/project/share/project/cache
+copying cache/churchsidemaze2v4.prm.npz -> /home/zach/robotws/src/terminator/install/project/share/project/cache
+copying cache/churchsidemaze1.prm.npz -> /home/zach/robotws/src/terminator/install/project/share/project/cache
+copying cache/churchsidemaze2.prm.npz -> /home/zach/robotws/src/terminator/install/project/share/project/cache
+copying cache/churchsidemaze2v2.prm.npz -> /home/zach/robotws/src/terminator/install/project/share/project/cache
+copying cache/churchsidemaze2v5.prm.npz -> /home/zach/robotws/src/terminator/install/project/share/project/cache
+copying cache/churchsidemaze2v3.prm.npz -> /home/zach/robotws/src/terminator/install/project/share/project/cache
+copying cache/churchsidemaze2v7.prm.npz -> /home/zach/robotws/src/terminator/install/project/share/project/cache
+copying cache/churchsidemaze2v5.interior.npz -> /home/zach/robotws/src/terminator/install/project/share/project/cache
+copying cache/churchsidemaze2v4.interior.npz -> /home/zach/robotws/src/terminator/install/project/share/project/cache
+copying cache/churchsidemaze2v7.interior.npz -> /home/zach/robotws/src/terminator/install/project/share/project/cache
+copying cache/churchsidemaze2v6.interior.npz -> /home/zach/robotws/src/terminator/install/project/share/project/cache
+running install_egg_info
+Copying build/project/project.egg-info to /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project-0.0.0-py3.12.egg-info
+running install_scripts
+Installing autodrive script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing brain script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing build_map_cache script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing dashboard script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing detect script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing driver script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing encoder script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing gyro script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing localize script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing odometry script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing plan script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing plotwheeldata script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing trajopt script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing vel_vs_pwm script to /home/zach/robotws/src/terminator/install/project/lib/project
+Installing wheelcontrol script to /home/zach/robotws/src/terminator/install/project/lib/project
+writing list of installed files to '/home/zach/robotws/src/terminator/build/project/install.log'

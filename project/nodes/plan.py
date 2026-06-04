@@ -747,10 +747,6 @@ class PlannerNode(RclpyNode):
         if free_uv.size and self.world._semiperm is not None:
             fu, fv = free_uv[:, 0], free_uv[:, 1]
             ib = ((fu >= 0) & (fu < self.world.W) & (fv >= 0) & (fv < self.world.H))
-            n_semiperm_swept = int(self.world._semiperm[fv[ib], fu[ib]].sum())
-            if n_semiperm_swept > 0:
-                self.logger.info(f"[logodds] free-ray swept {n_semiperm_swept} semiperm cell(s)")
-
         # +hit only at dyn hits (free, away from static walls) -- walls must not
         # pollute _dyn_mask. Drop hits under _robot_mask so a TTL-cleared but
         # still-present robot can't self-promote into a phantom (mandatory guard).

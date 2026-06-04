@@ -40,7 +40,6 @@ HASH_PARAM_FIELDS = (
     'corridor_waist_halfwidth_m',
     'corridor_outer_halfwidth_m',
     'seed',
-    'interior_max_component_cells',
 )
 
 

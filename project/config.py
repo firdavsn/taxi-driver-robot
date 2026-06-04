@@ -74,8 +74,7 @@ class PlannerConfig:
     # Filename rel to pkgdir('project')/cache, or absolute path.
     # Regen: build_map_cache + colcon build. cb_map raises on drift.
     prm_cache_path: str | None = 'churchsidemaze2v7.prm.npz'   # must match map_file maze
-    interior_mask_path: str = 'churchsidemaze2v7.interior.npz'  # not hashed: determined by map_sha256 + interior_max_component_cells
-    interior_max_component_cells: int = 200  # max cells/component = movable interior (vs trusted perimeter)
+    interior_mask_path: str = 'churchsidemaze2v7.interior.npz'  # not hashed: determined by map_sha256
     
     # extend_prm appends these on failed plan (not full resample). Not a cache-hash field.
     retry_extra_samples: int = 50
