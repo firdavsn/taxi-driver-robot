@@ -793,9 +793,11 @@ class BrainLogic:
             self.ready_published = True
             return Action.publish_ready(log='ready=True')
 
-        # Step 4b -- game-state-change replan: if rides/PRM changed while DRIVING/DETECT,
-        # bust the plan and fall back to IDLE so Step 6/7 re-solve next tick.
-        if self.fsm in ('DRIVING', 'DETECT') and self.plan_key is not None:
+        # Step 4b -- game-state-change replan: if rides/PRM changed while DRIVING,
+        # bust the plan and fall back to IDLE so Step 6/7 re-solve next tick. Skipped
+        # in DETECT: a non-give-up restrategize must not reset an in-progress scan
+        # (its dwell/recovery). Scan completion is handled by taxi advance (Step 5b).
+        if self.fsm == 'DRIVING' and self.plan_key is not None:
             inputs = self._plan_inputs(w)
             if inputs is not None:
                 _, _, _, key = inputs
@@ -805,9 +807,11 @@ class BrainLogic:
                     return Action.noop(log='game state changed; restrategizing')
 
         # Step 4c -- periodic restrategize: catches ride timeouts that don't trigger a
-        # game_state message change.
-        if self.fsm in ('DRIVING', 'DETECT'):
-            if w.now_s - self._last_periodic_restrategize_s >= 5.0:
+        # game_state message change. DRIVING-only: in DETECT it would reset the dwell
+        # faster than the ~11s give-up sequence completes, stranding the bot on the
+        # marker (deferred until the scan ends via give-up / taxi advance).
+        if self.fsm == 'DRIVING':
+            if w.now_s - self._last_periodic_restrategize_s >= cfg.replan_period_s:
                 self._last_periodic_restrategize_s = w.now_s
                 self._force_restrategize(blacklist=False, now_s=w.now_s,
                                          logger=logger, reason='periodic_timeout_check')

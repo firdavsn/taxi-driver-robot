@@ -1132,6 +1132,36 @@ def test_detect_full_recovery_gives_up_and_blacklists():
     assert not any(s[1] == 0 for s in logic.plan_seq), list(logic.plan_seq)
 
 
+def test_detect_scan_survives_periodic_restrategize():
+    """Regression: the hardcoded 5s periodic restrategize (Step 4c) must NOT reset an
+    in-progress DETECT scan. With production timing the give-up sequence (~11s) exceeds
+    the 5s periodic; if the periodic reset the dwell, give-up never fires and the bot
+    stalls on the marker until a game-state change. Step 4b/4c are DRIVING-only, so the
+    scan completes. (Fails pre-fix: give-up never fires.)"""
+    cfg = BrainLogicConfig()   # production: detect_window_s=5.0, detect_rot_wait_s=3.0
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    # Carried ride -> dropoff goal; park the bot on the dropoff node and hold it there.
+    logic.step(make_snapshot(cab_rides=[ride], now_s=0.0), make_events())
+    assert logic.plan_seq and logic.plan_seq[0][0] == 'dropoff', list(logic.plan_seq)
+    node = logic.plan_seq[0][2]
+
+    gave_up_at = None
+    t = 0.0
+    while t < 15.0:
+        t += 0.1
+        logic.step(make_snapshot(pose=node, cab_rides=[ride], now_s=t), make_events())
+        if ride.key in logic._blacklisted_rides:
+            gave_up_at = round(t, 1)
+            break
+
+    assert gave_up_at is not None, \
+        'DETECT give-up never fired -- periodic restrategize reset the scan'
+    # ~5s dwell + 3s + 3s; generous bound for 0.1s granularity.
+    assert 10.0 <= gave_up_at <= 13.0, f'give-up at unexpected t={gave_up_at}'
+
+
 def test_detect_scan_during_rotation_still_advances():
     """A pickup registered (cab gain) mid-rotation pops the step normally."""
     cfg = make_detect_cfg(detect_window_s=1.0, detect_rot_wait_s=1.0)
@@ -1719,6 +1749,7 @@ TESTS = [
     test_detect_dwell_expires_sends_rot_left,
     test_detect_rot_left_then_rot_right,
     test_detect_full_recovery_gives_up_and_blacklists,
+    test_detect_scan_survives_periodic_restrategize,
     test_detect_scan_during_rotation_still_advances,
     test_detect_stale_scan_does_not_advance,
     test_no_detect_if_far_from_goal,
