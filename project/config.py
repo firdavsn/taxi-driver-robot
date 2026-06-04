@@ -18,7 +18,7 @@ import math
 class PlannerConfig:
     """Lazy-PRM knobs. Defaults are project live values."""
     # PRM topology
-    prm_n_samples:       int   = 500
+    prm_n_samples:       int   = 1000
     prm_k_neighbors:     int   = 15
     connect_step:        float = 0.05        # local-planner substep [m]
     # EDT cost bias: cost *= 1 + alpha*exp(-(dmin-clr)/scale); pushes paths off walls. alpha=0 disables.
@@ -36,11 +36,11 @@ class PlannerConfig:
     # (else greedy LOS cuts A*'s EDT bias); free-only fallback if none.
     shortcut_margin_m:   float = 0.05        # [m]
     resample_spacing_m:  float = 0            # uniform arc-length resample [m]; 0=off
-    sampler_kind:        str   = 'hybrid'   # 'uniform' | 'medial_axis' | 'hybrid' (medial cache build, uniform online extend)
+    sampler_kind:        str   = 'medial_axis'   # 'uniform' | 'medial_axis' | 'hybrid' (medial cache build, uniform online extend)
     sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
     sampler_bias_exponent: float = 2.0       # legacy/unused by FPS medial sampler; kept for cache-hash stability
     sampler_offaxis_frac:  float = 0.15      # medial_axis: frac of budget placed off-axis (room fill)
-    seed: int | None = 42
+    seed: int | None = 0
     prm_max_nodes:       int   = 2_500        # hard cap on total PRM nodes
 
     # ---- Arrival-corridor edge filter ----
@@ -378,9 +378,9 @@ class AutoDriveNodeConfig:
 class LocalizeNodeConfig:
     """Map-based scan-matching localize."""
     map: MapConfig = field(default_factory=MapConfig)
-    outlier_dist_m:        float = 0.15      # outlier rejection [m]
+    outlier_dist_m:        float = 0.1      # outlier rejection [m]
     t_localize_s:          float = 1.0       # LPF time const on map->odom delta
-    scan_stride:           int   = 5         # process every Nth scan pt
+    scan_stride:           int   = 1         # process every Nth scan pt
     weighted_scan:         bool  = True      # weight pts by range in LSQ
     dampen_when_spinning:  bool  = True      # scale t_localize *= (1+|w|)
     loc_err_ready_m:       float = 0.06      # mean scan-wall residual [m] to publish /loc_ready
@@ -436,7 +436,7 @@ class BrainLogicConfig:
     effective_speed_mps:  float = 0.25
     gamma_per_s:          float = 0.98
     pickup_bonus_frac:    float = 0.3
-    replan_period_s:      float = 3.0
+    replan_period_s:      float = 5.0
     preempt_min_gain:     float = 1.0
 
     # Late-dropoff grace: in-cab ride survives this long past its deadline (mirror
