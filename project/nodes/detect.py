@@ -163,17 +163,27 @@ class DetectorNode(RclpyNode):
         ym = self.pose.y() + s * xb + c * yb
         return xm, ym
 
-    def _filter_near_walls(self, dets: list[tuple[float, float, float]]
+    def _filter_near_walls_and_on_bot(self, dets: list[tuple[float, float, float]]
                            ) -> list[tuple[float, float, float]]:
-        """Drop dets w/in cfg.wall_filter_dist_m of static walls (FP corners)."""
+        """Drop dets w/in cfg.wall_filter_dist_m of static walls (FP corners) and
+        w/in cfg.robot_body_radius_m of our pose (FP on self)."""
         if self.world is None or not dets:
             return dets
         xs = np.asarray([d[0] for d in dets], dtype=np.float64)
         ys = np.asarray([d[1] for d in dets], dtype=np.float64)
+        
         # OOB cells -> 0.0 (also filtered by threshold below).
         dist = self.world.dist_at_batch(xs, ys)
-        keep = dist >= self.cfg.wall_filter_dist_m
-        dropped = int((~keep).sum())
+        keep_away_from_walls = dist >= self.cfg.wall_filter_dist_m
+        
+        dx = xs - self.pose.x()
+        dy = ys - self.pose.y()
+        dist = np.hypot(dx, dy)
+        keep_away_from_self = dist >= self.cfg.robot_body_radius_m
+        
+        keep = keep_away_from_walls & keep_away_from_self
+        
+        dropped = int((~(keep)).sum())
         if dropped:
             self.get_logger().debug(
                 f"wall filter dropped {dropped}/{len(dets)} det(s)")
