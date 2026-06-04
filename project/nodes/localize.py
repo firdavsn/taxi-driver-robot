@@ -33,7 +33,7 @@ from geometry_msgs.msg          import (TransformStamped, PoseWithCovarianceStam
                                         Point, Vector3, Pose)
 from nav_msgs.msg               import Odometry, OccupancyGrid
 from sensor_msgs.msg            import LaserScan
-from std_msgs.msg               import Bool, ColorRGBA
+from std_msgs.msg               import Bool, ColorRGBA, Float32
 from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
@@ -96,6 +96,7 @@ class LocalizeNode(Node):
             MarkerArray, '/visualization_marker_array', qos_profile)
         self.pubpose = self.create_publisher(
             PoseStamped, '/pose_estimate', 1)
+        self.pub_loc_error = self.create_publisher(Float32, '/loc_error', 1)
         self._loc_ready_published: bool = False
         self.pub_loc_ready = self.create_publisher(
             Bool, '/loc_ready',
@@ -145,9 +146,12 @@ class LocalizeNode(Node):
 
         scan_good, wall_good, scan_bad, wall_bad = self._pair_with_walls(scan_xy)
 
-        if not self._loc_ready_published and scan_good.shape[0] > 0:
+        if scan_good.shape[0] > 0:
             mean_err = float(np.mean(np.linalg.norm(scan_good - wall_good, axis=1)))
-            if mean_err <= LOCALIZE_CONFIG.loc_err_ready_m:
+            err_msg = Float32()
+            err_msg.data = mean_err
+            self.pub_loc_error.publish(err_msg)
+            if not self._loc_ready_published and mean_err <= LOCALIZE_CONFIG.loc_err_ready_m:
                 ready_msg = Bool()
                 ready_msg.data = True
                 self.pub_loc_ready.publish(ready_msg)
