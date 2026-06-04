@@ -36,7 +36,7 @@ class PlannerConfig:
     # (else greedy LOS cuts A*'s EDT bias); free-only fallback if none.
     shortcut_margin_m:   float = 0.05        # [m]
     resample_spacing_m:  float = 0            # uniform arc-length resample [m]; 0=off
-    sampler_kind:        str   = 'medial_axis'   # 'uniform' | 'medial_axis' | 'hybrid' (medial cache build, uniform online extend)
+    sampler_kind:        str   = 'uniform'   # 'uniform' | 'medial_axis' | 'hybrid' (medial cache build, uniform online extend)
     sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
     sampler_bias_exponent: float = 2.0       # legacy/unused by FPS medial sampler; kept for cache-hash stability
     sampler_offaxis_frac:  float = 0.15      # medial_axis: frac of budget placed off-axis (room fill)
@@ -73,8 +73,8 @@ class PlannerConfig:
     # Pre-built roadmap; None = build fresh on 1st plan().
     # Filename rel to pkgdir('project')/cache, or absolute path.
     # Regen: build_map_cache + colcon build. cb_map raises on drift.
-    prm_cache_path: str | None = 'churchsidemaze2v8.prm.npz'   # must match map_file maze
-    interior_mask_path: str = 'churchsidemaze2v8.interior.npz'  # not hashed: determined by map_sha256
+    prm_cache_path: str | None = 'taxi.prm.npz'   # must match map_file maze
+    interior_mask_path: str = 'taxi.interior.npz'  # not hashed: determined by map_sha256
     
     # extend_prm appends these on failed plan (not full resample). Not a cache-hash field.
     retry_extra_samples: int = 50
@@ -100,7 +100,7 @@ class RobotConfig:
 @dataclass
 class MapConfig:
     """Static occupancy map. map_file rel to shared169 share/.../maps/."""
-    map_file:           str = 'maps/churchsidemaze2.yaml'
+    map_file:           str = 'maps/taxi.yaml'
     wall_threshold_pct: int = 50    # cell > this -> wall
 
 
