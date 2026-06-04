@@ -18,12 +18,12 @@ import math
 class PlannerConfig:
     """Lazy-PRM knobs. Defaults are project live values."""
     # PRM topology
-    prm_n_samples:       int   = 500
+    prm_n_samples:       int   = 800
     prm_k_neighbors:     int   = 15
     connect_step:        float = 0.05        # local-planner substep [m]
     # EDT cost bias: cost *= 1 + alpha*exp(-(dmin-clr)/scale); pushes paths off walls. alpha=0 disables.
     clearance_m:               float = 0.15 + 0.05   # corridor hw + 0.05; must match world clearance [m]
-    clearance_bias_alpha:      float = 0.5
+    clearance_bias_alpha:      float = 0.2
     clearance_bias_scale:      float = 0.1            # [m]
     # Stuck recovery: prepend escape waypt at nearest cell w/ EDT >= escape_safety_dist_m.
     escape_when_stuck:         bool  = True
@@ -37,7 +37,7 @@ class PlannerConfig:
     sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
     sampler_bias_exponent: float = 2.0       # medial_axis: weight exponent on EDT
     seed: int | None = 42
-    prm_max_nodes:       int   = 10_000        # hard cap on total PRM nodes
+    prm_max_nodes:       int   = 2_500        # hard cap on total PRM nodes
 
     # ---- Arrival-corridor edge filter ----
     # Extra _check_segment: sample fwd corridor at dst along approach theta;
@@ -53,7 +53,7 @@ class PlannerConfig:
     alley_dense_sampling:   bool  = True
     alley_density_radius_m: float = 0.4     # ~half alley width in this arena; disc-kernel radius [m]
     alley_density_thresh:   float = 0.25    # frac-occupied thresh (0-1)
-    alley_extra_samples:    int   = 50
+    alley_extra_samples:    int   = 400
     alley_jitter_m:         float = 0.1     # gaussian jitter std [m]
 
     # ---- Ride standoff approach ----
@@ -67,8 +67,8 @@ class PlannerConfig:
     # Pre-built roadmap; None = build fresh on 1st plan().
     # Filename rel to pkgdir('project')/cache, or absolute path.
     # Regen: build_map_cache + colcon build. cb_map raises on drift.
-    prm_cache_path: str | None = 'churchsidemaze2v4.prm.npz'   # must match map_file maze
-    interior_mask_path: str = 'churchsidemaze2v4.interior.npz'  # not hashed: determined by map_sha256 + interior_max_component_cells
+    prm_cache_path: str | None = 'churchsidemaze2v5.prm.npz'   # must match map_file maze
+    interior_mask_path: str = 'churchsidemaze2v5.interior.npz'  # not hashed: determined by map_sha256 + interior_max_component_cells
     interior_max_component_cells: int = 200  # max cells/component = movable interior (vs trusted perimeter)
 
     # extend_prm appends these on failed plan (not full resample). Not a cache-hash field.
