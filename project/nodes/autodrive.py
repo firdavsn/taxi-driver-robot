@@ -331,11 +331,11 @@ class AutoDriveNode(Node):
             # Two filled trapezoids; waist (±w @ x=0) -> outer (±o @ x=±sd).
             w, o = cfg.waist_halfwidth_m, cfg.outer_halfwidth_m
             sd = stop_dist
-            for mid, q, clear in (
-                (0, [(0.0, -w), (sd, -o), (sd, o), (0.0, w)], self.ctrl.fwd_clear),
-                (1, [(0.0, -w), (-sd, -o), (-sd, o), (0.0, w)], self.ctrl.rev_clear),
+            for mid, q, winding, clear in (
+                (0, [(0.0, -w), (sd, -o), (sd, o), (0.0, w)],  1, self.ctrl.fwd_clear),
+                (1, [(0.0, -w), (-sd, -o), (-sd, o), (0.0, w)], -1, self.ctrl.rev_clear),
             ):
-                tris = [q[0], q[1], q[2], q[0], q[2], q[3]]   # quad -> 2 tris
+                tris = [q[0], q[1], q[2], q[0], q[2], q[3]][::winding]  # quad -> 2 tris, winding from +z
                 mc.add_triangle_list(
                     tris, ns='autodrive', id=mid,
                     frame_id=hdr.frame_id, stamp=hdr.stamp,
