@@ -346,7 +346,7 @@ class OdometryNodeConfig:
 class AutoDriveNodeConfig:
     """Autonomous goal-tracking node."""
     # 'trajopt' | 'always_drive_cos_scale' | 'rotate_then_drive'
-    driving_strategy:  str = 'trajopt'
+    driving_strategy:  str = 'rotate_then_drive'
     fallback_strategy: str = 'always_drive_cos_scale'   # when trajopt QP-infeasible
     # Vel caps -- mirrored in TrajoptNodeConfig; keep in sync.
     v_max_auto:  float = 0.4
