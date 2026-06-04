@@ -421,6 +421,11 @@ class BrainLogicConfig:
     replan_period_s:      float = 5.0
     preempt_min_gain:     float = 1.0
 
+    # Late-dropoff grace: in-cab ride survives this long past its deadline (mirror
+    # game_engine cancel_time); a dropoff in the window scores floor(price * frac).
+    grace_time_s:         float = 15.0
+    late_score_frac:      float = 0.5
+
     # Solver mode: use exact DFS when n <= threshold, beam search above it.
     exact_solver_max_rides: int = math.inf   # DFS is tractable up to ~10 rides
     heuristic_beam_width:   int = 8   # parallel partial sequences in beam search

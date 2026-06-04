@@ -62,7 +62,9 @@ class WorldSnapshot:
 class Events:
     """Edge-triggered inputs consumed by exactly one step() call (not re-fired if ignored).
 
-    last_pickup_t_s: timestamp of /picked_up scan; advances plan only if > goal_sent_s.
+    last_pickup_t_s/_id: /picked_up ArUco scan -- telemetry only (dashboard ring
+        buffer). Plan advance keys off taxi_state transitions, not these (a scan can
+        fire on the wrong/no ride). See _step_completed_by_taxi.
     """
     new_initialpose:    bool                    = False
     last_pickup_t_s:    float | None            = None
@@ -104,9 +106,10 @@ def msg_to_ride(r, age_s: float = 0.0) -> Ride:
     sx, sy = r.start_point.x, r.start_point.y
     ex, ey = r.end_point.x,   r.end_point.y
     tl     = r.ride_time_left
-    # Clamp to 0 -- a ride that already expired has 0 time left, not negative.
-    time_left_s = max(0.0,
-                      float(tl.sec) + float(tl.nanosec) * 1e-9 - age_s)
+    # Signed (NOT clamped): a carried ride past its deadline reports negative time
+    # left so the solver sees how much late-dropoff grace remains. ROS canonical
+    # negative Duration recovers correctly via sec + nanosec*1e-9.
+    time_left_s = float(tl.sec) + float(tl.nanosec) * 1e-9 - age_s
     # Round to 3 decimal places (1 mm) so the same physical ride published
     # by game_state and taxi_state with minor float noise gets the same key.
     key = (round(sx, 3), round(sy, 3), round(ex, 3), round(ey, 3))
@@ -274,9 +277,16 @@ def _solve_maxscore(
     gamma    = cfg.gamma_per_s          # e.g. 0.98 per second
     pu_w     = cfg.pickup_bonus_frac    # e.g. 0.5 (50% of price at pickup)
     speed    = cfg.effective_speed_mps  # e.g. 0.3 m/s (used to convert dist→time)
+    grace    = cfg.grace_time_s         # late-dropoff window past deadline [s]
 
     def tt(a: Node, b: Node) -> float:
         return dist[a][b] / speed
+
+    def ride_value(i: int, t_drop: float) -> float:
+        # Realized price for delivering ride i at elapsed t_drop: full / floored-half / gone.
+        if t_drop <= time_left[i]:           return prices[i]
+        if t_drop <= time_left[i] + grace:   return math.floor(prices[i] * cfg.late_score_frac)
+        return 0.0
 
     def race_factor(i: int) -> float:
         # 1.0 for already-carried (certain); else discounted by competitor-steal probability.
@@ -294,12 +304,14 @@ def _solve_maxscore(
         nonlocal best_score, best_elapsed, best_seq
 
         # ---- viable sets ----
-        # pending_viable: full round-trip must fit within deadline.
+        # pending_viable: must pick up before the deadline AND drop off before the
+        # grace window closes (a late dropoff still earns floored-half, see ride_value).
         pending_viable = [
             i for i in range(n)
             if i not in in_cab and i not in completed and i not in abandoned
+            and elapsed + tt(loc, pickups[i]) <= time_left[i]
             and elapsed + tt(loc, pickups[i]) + tt(pickups[i], dropoffs[i])
-                <= time_left[i]
+                <= time_left[i] + grace
         ]
         cab_dropoff_viable = list(in_cab)
 
@@ -349,7 +361,7 @@ def _solve_maxscore(
         _gamma_cap = 1000.0
         for i in cab_dropoff_viable:
             ne  = elapsed + tt(loc, dropoffs[i])
-            rwd = ff_dropoff[i] * prices[i] * (gamma ** min(ne, _gamma_cap))
+            rwd = ff_dropoff[i] * ride_value(i, ne) * (gamma ** min(ne, _gamma_cap))
             seq.append(('dropoff', i, dropoffs[i]))
             dfs(dropoffs[i], in_cab - {i}, completed | {i}, abandoned,
                 ne, score + rwd, seq)
@@ -415,10 +427,17 @@ def _solve_beam(
     pu_w      = cfg.pickup_bonus_frac
     speed     = cfg.effective_speed_mps
     bw        = cfg.heuristic_beam_width
+    grace     = cfg.grace_time_s
     _gamma_cap = 1000.0
 
     def tt(a, b):
         return dist[a][b] / speed
+
+    def ride_value(i, t_drop):
+        # Realized price for delivering ride i at elapsed t_drop: full / floored-half / gone.
+        if t_drop <= time_left[i]:           return prices[i]
+        if t_drop <= time_left[i] + grace:   return math.floor(prices[i] * cfg.late_score_frac)
+        return 0.0
 
     def race_factor(i):
         return 1.0 if i in in_cab_init else (1.0 - p_other[i])
@@ -428,8 +447,9 @@ def _solve_beam(
         pending_viable = [
             i for i in range(n)
             if i not in in_cab and i not in completed and i not in abandoned
+            and elapsed + tt(loc, pickups[i]) <= time_left[i]
             and elapsed + tt(loc, pickups[i]) + tt(pickups[i], dropoffs[i])
-                <= time_left[i]
+                <= time_left[i] + grace
         ]
         return (score
                 + sum((race_factor(i) * ff_pickup[i] * pu_w + ff_dropoff[i]) * prices[i] * disc
@@ -460,8 +480,10 @@ def _solve_beam(
                 for i in range(n):
                     if (i in in_cab or i in completed or i in abandoned):
                         continue
-                    if (elapsed + tt(loc, pickups[i]) + tt(pickups[i], dropoffs[i])
-                            > time_left[i]):
+                    # pick up before deadline AND drop off before grace window closes
+                    if (elapsed + tt(loc, pickups[i]) > time_left[i]
+                            or elapsed + tt(loc, pickups[i]) + tt(pickups[i], dropoffs[i])
+                            > time_left[i] + grace):
                         continue
                     ne  = elapsed + tt(loc, pickups[i])
                     rwd = race_factor(i) * ff_pickup[i] * pu_w * prices[i] * (gamma ** ne)
@@ -473,7 +495,7 @@ def _solve_beam(
             # Branch 2: dropoff
             for i in in_cab:
                 ne  = elapsed + tt(loc, dropoffs[i])
-                rwd = ff_dropoff[i] * prices[i] * (gamma ** min(ne, _gamma_cap))
+                rwd = ff_dropoff[i] * ride_value(i, ne) * (gamma ** min(ne, _gamma_cap))
                 new_seq = seq + [('dropoff', i, dropoffs[i])]
                 children.append((dropoffs[i], in_cab - {i}, completed | {i}, abandoned,
                                  ne, score + rwd, new_seq))
@@ -551,6 +573,11 @@ class BrainLogic:
         self._point_blocked_at: dict[tuple[float, float], float] = {}
 
         self.last_goal_pt:  Node | None = None  # dedup: avoids republishing same goal
+
+        # Cab ride-keys seen last tick. Diff vs current cab drives plan advance:
+        # pickup done => key appears; dropoff done => key disappears (authoritative
+        # vs /picked_up ArUco scans, which can fire on the wrong/no ride).
+        self._prev_cab_keys: set[RideKey] = set()
 
         # goal_sent_s: PUBLIC (brain.py reads). Guards /picked_up advance against
         # stale scans from previous leg (only advance if scan_t > goal_sent_s).
@@ -654,6 +681,33 @@ class BrainLogic:
                 return live
         return self.plan_labels.get(idx, '')
 
+    def _step_completed_by_taxi(self, kind: str, idx: int,
+                                prev_cab_keys: set, cur_cab_keys: set) -> bool:
+        """Front step done per authoritative taxi_state.
+
+        pickup  => ride now in cab; dropoff => ride left cab (was carried, now gone).
+        """
+        key = self.plan_keys.get(idx)
+        if key is None:
+            return False
+        if kind == 'pickup':
+            return key in cur_cab_keys
+        if kind == 'dropoff':
+            return key in prev_cab_keys and key not in cur_cab_keys
+        return False
+
+    def _plan_front_stale(self, cur_cab_keys: set, game_keys: set) -> bool:
+        """Cached front step contradicts live taxi/game state (forces a replan)."""
+        kind, idx, _ = self.plan_seq[0]
+        key = self.plan_keys.get(idx)
+        if key is None:
+            return False
+        if kind == 'dropoff':                       # think carrying, but not
+            return key not in cur_cab_keys
+        if kind == 'pickup':                        # already grabbed, or vanished
+            return key in cur_cab_keys or key not in game_keys
+        return False
+
     # -----------------------------------------------------------------------
     # Main step -- called every tick by brain.py
     # -----------------------------------------------------------------------
@@ -662,14 +716,20 @@ class BrainLogic:
         """Decide what to do this tick; returns one Action for brain.py to execute.
 
         Steps: 1=bookkeeping, 2=initialpose reset, 3=prerequisites, 4=/ready one-shot,
-        5=DRIVING/DETECT branch, 6=plan inputs, 7=replan, 8=skip abandons, 9=dedup/preempt,
-        10=send goal.
+        5=DRIVING/DETECT branch (advance on taxi_state transition), 6=plan inputs,
+        6b=stale-plan reconcile, 7=replan, 8=skip abandons, 9=dedup/preempt, 10=send goal.
         """
         cfg = self.cfg
 
         # Step 1 -- bookkeeping (unconditional; IDs must be assigned even on early return).
         self.ensure_ride_ids(w.game_rides, w.cab_rides)
         self._refresh_live_labels(w)
+
+        # Cab transition snapshot: capture once per tick so every branch sees a
+        # consistent prev/cur and _prev_cab_keys advances even on early return.
+        cur_cab_keys  = {r.key for r in w.cab_rides}
+        prev_cab_keys = self._prev_cab_keys
+        self._prev_cab_keys = cur_cab_keys
 
         # Step 2 -- initialpose reset (does NOT reset ride IDs).
         if ev.new_initialpose:
@@ -721,15 +781,14 @@ class BrainLogic:
 
         # Step 5 -- DRIVING branch (always returns; IDLE branch sees fresh game/taxi state).
         if self.fsm == 'DRIVING':
-            if (ev.last_pickup_t_s is not None
-                    and ev.last_pickup_t_s > self.goal_sent_s):
-                if self.plan_seq:
-                    completed = self.plan_seq.popleft()
-                    if logger:
-                        logger.info(
-                            f'/picked_up advance: completed {completed[0]} {completed[1]}; '
-                            f'{len(self.plan_seq)} steps remaining')
-                # bump goal_sent_s to now so repeated scans of the same marker don't pop again
+            if (self.plan_seq and self._step_completed_by_taxi(
+                    self.plan_seq[0][0], self.plan_seq[0][1],
+                    prev_cab_keys, cur_cab_keys)):
+                completed = self.plan_seq.popleft()
+                if logger:
+                    logger.info(
+                        f'taxi advance: completed {completed[0]} {completed[1]}; '
+                        f'{len(self.plan_seq)} steps remaining')
                 self.goal_sent_s = w.now_s
                 self.last_goal_pt = None
                 self._detect_recovery = None
@@ -751,16 +810,17 @@ class BrainLogic:
             return Action.noop()
 
         # Step 5b -- DETECT branch. See docs/brain-detect-recovery.md for state machine.
-        # /picked_up check is FIRST -- late scan always wins over any recovery action.
+        # taxi_state completion check is FIRST -- a registered pickup/dropoff always
+        # wins over any in-progress recovery action.
         if self.fsm == 'DETECT':
-            if (ev.last_pickup_t_s is not None
-                    and ev.last_pickup_t_s > self.goal_sent_s):
-                if self.plan_seq:
-                    completed = self.plan_seq.popleft()
-                    if logger:
-                        logger.info(
-                            f'/picked_up (DETECT): completed {completed[0]} {completed[1]}; '
-                            f'{len(self.plan_seq)} steps remaining')
+            if (self.plan_seq and self._step_completed_by_taxi(
+                    self.plan_seq[0][0], self.plan_seq[0][1],
+                    prev_cab_keys, cur_cab_keys)):
+                completed = self.plan_seq.popleft()
+                if logger:
+                    logger.info(
+                        f'taxi advance (DETECT): completed {completed[0]} {completed[1]}; '
+                        f'{len(self.plan_seq)} steps remaining')
                 self.goal_sent_s = w.now_s
                 self.last_goal_pt = None
                 self._detect_recovery = None
@@ -808,6 +868,13 @@ class BrainLogic:
         if inputs is None:
             return Action.noop(log='no rides')
         robot_snap, pending, carried, key = inputs
+
+        # Step 6b -- reconcile cached plan vs live state (defense in depth). A front step
+        # that contradicts taxi/game (e.g. dropoff for a ride no longer in cab) forces a
+        # replan via the gate below even when the world fingerprint is otherwise unchanged.
+        if self.plan_seq and self._plan_front_stale(cur_cab_keys,
+                                                    {r.key for r in w.game_rides}):
+            self.plan_key = None
 
         # Step 7 -- replan if inputs changed; snapshot score before for preempt gate.
         cached_score = self.plan_score
