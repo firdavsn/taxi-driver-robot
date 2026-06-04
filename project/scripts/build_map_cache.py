@@ -11,6 +11,7 @@ Outputs (given --out foo.prm.npz):
     foo.prm.npz       -- PRM roadmap (perimeter-only occupancy)
     foo.interior.npz  -- interior box mask + map metadata
     foo.interior.png  -- RGB overlay for human review (north-up)
+    foo.graph.png     -- sampled PRM nodes + free edges over map (north-up)
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from dataclasses import replace
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import label
+from scipy.ndimage import distance_transform_edt, label
 
 from project.config import PLANNER_CONFIG
 from project.lowlevel import prm_cache
@@ -97,6 +98,29 @@ def classify_interior(walls_only: np.ndarray, max_cells: int) -> np.ndarray:
     return interior
 
 
+def medial_axis(free: np.ndarray) -> np.ndarray:
+    """EDT-ridge medial axis of free space (no skimage dep).
+
+    A free cell sits on the axis when an adjacent free cell's nearest-obstacle
+    feature jumps to a different boundary arc -- i.e. the cell is ~equidistant
+    from >=2 boundary points (the medial-axis definition). This is the ridge
+    the MedialAxisSampler biases toward.
+
+    Args:    free -- bool navigable mask (True=free), row0=bottom.
+    Returns: bool mask, same shape; True = on medial axis.
+    """
+    _, inds = distance_transform_edt(free, return_indices=True)
+    fy, fx = inds.astype(np.int32)
+    axis = np.zeros(free.shape, dtype=bool)
+    for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):        # 4 unique adjacencies
+        sfy = np.roll(fy, (-dy, -dx), axis=(0, 1))
+        sfx = np.roll(fx, (-dy, -dx), axis=(0, 1))
+        gap = np.hypot((fy - sfy).astype(np.float64), (fx - sfx).astype(np.float64))
+        both = free & np.roll(free, (-dy, -dx), axis=(0, 1))
+        axis |= both & (gap > 2.0)                          # >sqrt2 px => features on opposite walls
+    return axis
+
+
 def _derive_stem(out: str) -> str:
     """Stem path from .prm.npz output path."""
     if out.endswith('.prm.npz'):
@@ -126,8 +150,9 @@ def main(argv: list[str] | None = None) -> int:
     stem = _derive_stem(out_path)
     interior_npz = stem + '.interior.npz'
     interior_png = stem + '.interior.png'
+    graph_png = stem + '.graph.png'
 
-    outputs = [out_path, interior_npz, interior_png]
+    outputs = [out_path, interior_npz, interior_png, graph_png]
     existing = [p for p in outputs if os.path.exists(p)]
     if existing and not args.force:
         print(f"error: refusing to overwrite {existing} (use --force)", file=sys.stderr)
@@ -236,13 +261,49 @@ def main(argv: list[str] | None = None) -> int:
     rgb[perimeter] = (160, 160, 160)                        # trusted perimeter = gray
     rgb[interior_mask] = (220, 40, 40)                      # interior boxes = red
     # Masks are row0=bottom; flip so PNG is north-up.
-    rgb = np.flipud(rgb)
-    Image.fromarray(rgb).save(interior_png)
+    Image.fromarray(np.flipud(rgb)).save(interior_png)
+
+    # ---- Write .graph.png (sampled nodes + free edges over map) ------------
+    plog.info(f"writing {graph_png} ...")
+    import matplotlib
+    matplotlib.use('Agg')                                   # headless under `ros2 run`
+    import matplotlib.pyplot as plt
+    from matplotlib.collections import LineCollection
+    extent = (world.ox, world.ox + W * world.res,           # world meters; origin='lower' => north-up
+              world.oy, world.oy + H * world.res)
+    fig_w = min(30.0, max(8.0, W / 50.0))                   # ~2x prior size, clamped sane
+    fig_h = fig_w * H / W
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=150)
+    ax.imshow(rgb, origin='lower', extent=extent, interpolation='nearest', zorder=0)
+    title = f"PRM nodes N={n_samples}  free edges={n_free}"
+    if cfg.sampler_kind == 'medial_axis':                   # overlay the actual axis the sampler targets
+        axis_mask = medial_axis(world.free_mask)
+        rgba = np.zeros((H, W, 4), dtype=np.uint8)
+        rgba[axis_mask] = (20, 160, 40, 255)                # medial axis = green
+        ax.imshow(rgba, origin='lower', extent=extent, interpolation='nearest', zorder=1)
+        title += f"  medial-axis cells={int(axis_mask.sum())}"
+    if len(edges_ij):                                       # free edges as thin blue segments
+        segs = np.stack([np.column_stack((xs[edges_ij[:, 0]], ys[edges_ij[:, 0]])),
+                         np.column_stack((xs[edges_ij[:, 1]], ys[edges_ij[:, 1]]))], axis=1)
+        ax.add_collection(LineCollection(segs, colors=(0.10, 0.45, 0.90),
+                                         linewidths=0.4, alpha=0.6, zorder=2))
+    ax.scatter(xs, ys, s=3.0, c='#0a2e6e', marker='o', linewidths=0, zorder=3)   # sampled nodes
+    ax.set_xlim(extent[0], extent[1])
+    ax.set_ylim(extent[2], extent[3])
+    ax.set_aspect('equal')
+    ax.set_title(title, fontsize=8)
+    ax.set_xlabel('x [m]', fontsize=7)
+    ax.set_ylabel('y [m]', fontsize=7)
+    ax.tick_params(labelsize=6)
+    fig.tight_layout()
+    fig.savefig(graph_png)
+    plt.close(fig)
 
     plog.info(f"sha256(pgm)={map_sha}")
     plog.info(f"wrote {out_path}")
     plog.info(f"wrote {interior_npz}")
     plog.info(f"wrote {interior_png}")
+    plog.info(f"wrote {graph_png}")
     return 0
 
 

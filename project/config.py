@@ -23,8 +23,11 @@ class PlannerConfig:
     connect_step:        float = 0.05        # local-planner substep [m]
     # EDT cost bias: cost *= 1 + alpha*exp(-(dmin-clr)/scale); pushes paths off walls. alpha=0 disables.
     clearance_m:               float = 0.15 + 0.05   # corridor hw + 0.05; must match world clearance [m]
-    clearance_bias_alpha:      float = 0.5
+    clearance_bias_alpha:      float = 0.4
     clearance_bias_scale:      float = 0.1            # [m]
+    # Replan escalation: each blocked replan scales alpha up (capped); reset on new goal.
+    clearance_bias_replan_mult: float = 1.5          # alpha *= this per blocked replan
+    clearance_bias_alpha_max:   float = 1.0          # ceiling on escalated alpha
     # Stuck recovery: prepend escape waypt at nearest cell w/ EDT >= escape_safety_dist_m.
     escape_when_stuck:         bool  = True
     escape_safety_dist_m:      float = 0.2            # EDT thresh [m]
@@ -33,11 +36,12 @@ class PlannerConfig:
     # (else greedy LOS cuts A*'s EDT bias); free-only fallback if none.
     shortcut_margin_m:   float = 0.05        # [m]
     resample_spacing_m:  float = 0            # uniform arc-length resample [m]; 0=off
-    sampler_kind:        str   = 'uniform'   # 'uniform' | 'medial_axis'
+    sampler_kind:        str   = 'medial_axis'   # 'uniform' | 'medial_axis'
     sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
-    sampler_bias_exponent: float = 2.0       # medial_axis: weight exponent on EDT
+    sampler_bias_exponent: float = 2.0       # legacy/unused by FPS medial sampler; kept for cache-hash stability
+    sampler_offaxis_frac:  float = 0.15      # medial_axis: frac of budget placed off-axis (room fill)
     seed: int | None = 42
-    prm_max_nodes:       int   = 10_000        # hard cap on total PRM nodes
+    prm_max_nodes:       int   = 2_500        # hard cap on total PRM nodes
 
     # ---- Arrival-corridor edge filter ----
     # Extra _check_segment: sample fwd corridor at dst along approach theta;
@@ -45,15 +49,17 @@ class PlannerConfig:
     check_arrival_corridor: bool  = False
     corridor_halfwidth_m:   float = 0.08        # lateral half-extent [m]
     corridor_stop_dist_m:   float = 0.4         # fwd extent [m]
-    corridor_shape:         str   = 'ellipse'   # 'ellipse' | 'rectangle'
+    corridor_shape:         str   = 'hourglass'   # 'ellipse' | 'rectangle' | 'hourglass'
+    corridor_waist_halfwidth_m: float = 0.125   # hourglass: half-width at node (x=0)
+    corridor_outer_halfwidth_m: float = 0.175   # hourglass: half-width at x=stop_dist
 
     # ---- Alley-dense supplementary sampling ----
     # 2nd pass: disc-convolve occ -> alley mask, draw extra jittered samples there.
     # Adds connectivity in tight gaps where uniform/medial under-samples. Grid worlds only.
-    alley_dense_sampling:   bool  = True
+    alley_dense_sampling:   bool  = False   # FPS medial backbone covers alleys; on => re-clumps. Kept for 'uniform'.
     alley_density_radius_m: float = 0.4     # ~half alley width in this arena; disc-kernel radius [m]
     alley_density_thresh:   float = 0.25    # frac-occupied thresh (0-1)
-    alley_extra_samples:    int   = 50
+    alley_extra_samples:    int   = 200
     alley_jitter_m:         float = 0.1     # gaussian jitter std [m]
 
     # ---- Ride standoff approach ----
@@ -67,10 +73,10 @@ class PlannerConfig:
     # Pre-built roadmap; None = build fresh on 1st plan().
     # Filename rel to pkgdir('project')/cache, or absolute path.
     # Regen: build_map_cache + colcon build. cb_map raises on drift.
-    prm_cache_path: str | None = 'churchsidemaze2v4.prm.npz'   # must match map_file maze
-    interior_mask_path: str = 'churchsidemaze2v4.interior.npz'  # not hashed: determined by map_sha256 + interior_max_component_cells
+    prm_cache_path: str | None = 'churchsidemaze2v6.prm.npz'   # must match map_file maze
+    interior_mask_path: str = 'churchsidemaze2v6.interior.npz'  # not hashed: determined by map_sha256 + interior_max_component_cells
     interior_max_component_cells: int = 200  # max cells/component = movable interior (vs trusted perimeter)
-
+    
     # extend_prm appends these on failed plan (not full resample). Not a cache-hash field.
     retry_extra_samples: int = 50
 
@@ -196,14 +202,17 @@ class TrajoptConsumerConfig:
 class CorridorShape(Enum):
     RECTANGLE = 'rectangle'
     ELLIPSE = 'ellipse'
+    HOURGLASS = 'hourglass'   # two trapezoids, narrow waist on bot, wide ends
 
 
 @dataclass
 class AutoDriveCorridorConfig:
     """Lidar corridor (lidar frame) for autodrive collision detect."""
-    corridor_shape:   CorridorShape = CorridorShape.ELLIPSE
+    corridor_shape:   CorridorShape = CorridorShape.HOURGLASS
     halfwidth_m:      float = 0.15      # bot halfwidth + margin
-    stop_dist_m:      float = 0.45       # stop margin ahead of bot
+    stop_dist_m:      float = 0.45       # stop margin ahead of bot (hourglass: axial extent/trapezoid)
+    waist_halfwidth_m: float = 0.125    # hourglass: half-width at bot (x=0)
+    outer_halfwidth_m: float = 0.175    # hourglass: half-width at |x|=stop_dist
     stuck_debounce_s: float = 1.5       # corridor-suppress dwell -> S_BLOCKED
     # Inflate tower detections to body radius (raw scan only sees ~3.5cm tower).
     use_robot_detections:  bool  = True
@@ -435,6 +444,11 @@ class BrainLogicConfig:
     detect_rot_deg:    float = 15.0  # rotation sweep half-angle [degrees]
     detect_rot_wait_s: float = 3.0   # pause at each rotated heading [s]
     detect_arrival_m:  float = 0.30  # distance to goal that triggers DRIVING→DETECT
+
+    # Blacklist cooldown: a ride sidelined by give-up/goal_unreachable is excluded
+    # for this long, then retried -- transient (costmap glitch, broken-marker pass),
+    # not permanent, so the fixed 16-stop route set never gets poisoned forever.
+    blacklist_cooldown_s: float = 12.0  # route eligible again this long after blacklist [s]
 
     # Ride filtering: other-robot collision avoidance (disabled for now)
     robot_exclusion_radius_m: float = 1.0  # blacklist rides within this distance of other robots [m]

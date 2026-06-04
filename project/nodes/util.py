@@ -2,7 +2,8 @@
 util.py
 
 MarkersCreator: builder for RVIZ visualization_msgs Markers + MarkerArray.
-Shapes: POINTS, SPHERE_LIST, LINE_STRIP, LINE_LIST, CUBE, CYLINDER, ARROW.
+Shapes: POINTS, SPHERE_LIST, LINE_STRIP, LINE_LIST, TRIANGLE_LIST, CUBE,
+CYLINDER, ARROW.
 """
 from __future__ import annotations
 
@@ -171,6 +172,17 @@ class MarkersCreator:
         for s, e in zip(a, b):
             pts.append(s); pts.append(e)
         m.points = pts
+        return self._push(m)
+
+    def add_triangle_list(self, points: PtsLike, *,
+                          ns: str, id: int = 0, frame_id: str = 'map',
+                          stamp: Stamp = None,
+                          color: Color | ColorRGBA = WHITE) -> Marker:
+        """TRIANGLE_LIST (filled). `points` = flat verts, len a multiple of 3."""
+        m = self._base(Marker.TRIANGLE_LIST, ns, id, frame_id, stamp)
+        m.scale = Vector3(x=1.0, y=1.0, z=1.0)
+        m.color = _rgba(color)
+        m.points = _to_points(points)
         return self._push(m)
 
     def add_cube(self, x: float, y: float, *,

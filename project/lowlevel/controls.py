@@ -17,6 +17,7 @@ from shared169.planartransform import PlanarTransform
 
 from project.config import AutoDriveNodeConfig, DetectorNodeConfig, CorridorShape
 from project.lowlevel.planartransform import inParent_batch
+from project.lowlevel.corridor_geom import hourglass_halfwidth
 
 
 # DONE/GAVE_UP terminal until next set_path. GAVE_UP set on empty /path.
@@ -733,6 +734,12 @@ class DriveController:
             within = (xL / stop_dist) ** 2 + (yL / halfwidth) ** 2 < 1
             fwd_hit = valid & within & (xL > 0.0)
             rev_hit = valid & within & (xL < 0.0)
+        elif cfg.corridor_shape == CorridorShape.HOURGLASS:
+            hw = hourglass_halfwidth(
+                xL, cfg.waist_halfwidth_m, cfg.outer_halfwidth_m, stop_dist)
+            within = (np.abs(yL) < hw) & (np.abs(xL) < stop_dist)
+            fwd_hit = valid & within & (xL > 0.0)
+            rev_hit = valid & within & (xL < 0.0)
         else:
             within_width = np.abs(yL) < halfwidth
             fwd_hit = valid & within_width & (xL > 0.0) & (xL < stop_dist)
@@ -778,6 +785,8 @@ class DriveController:
         R = self.detector_cfg.robot_body_radius_m
         halfwidth = cfg.halfwidth_m
         stop_dist = cfg.stop_dist_m
+        hourglass = cfg.corridor_shape == CorridorShape.HOURGLASS
+        max_hw = cfg.outer_halfwidth_m if hourglass else halfwidth
         fwd_clear = rev_clear = True
         for mx, my in self._robot_dets:
             # det -> odom -> bot frame (R(-theta) * (p_odom - bot)).
@@ -785,7 +794,7 @@ class DriveController:
             dx, dy = ox - self.x, oy - self.y
             xd = c * dx + s * dy
             yd = -s * dx + c * dy
-            if abs(yd) >= halfwidth + R:
+            if abs(yd) >= max_hw + R:
                 continue            # disk fully outside corridor width
             if cfg.corridor_shape == CorridorShape.ELLIPSE:
                 if (xd / (stop_dist + R)) ** 2 + (yd / (halfwidth + R)) ** 2 >= 1.0:
@@ -793,6 +802,17 @@ class DriveController:
                 if xd + R > 0.0:
                     fwd_clear = False
                 if xd - R < 0.0:
+                    rev_clear = False
+            elif hourglass:
+                # widest hw the disk can reach (|x|+R, clamped) -> conservative.
+                hw_local = hourglass_halfwidth(
+                    abs(xd) + R, cfg.waist_halfwidth_m, cfg.outer_halfwidth_m,
+                    stop_dist)
+                if abs(yd) - R >= hw_local:
+                    continue
+                if xd + R > 0.0 and xd - R < stop_dist:
+                    fwd_clear = False
+                if xd - R < 0.0 and xd + R > -stop_dist:
                     rev_clear = False
             else:
                 if xd + R > 0.0 and xd - R < stop_dist:

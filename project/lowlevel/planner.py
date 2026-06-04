@@ -15,6 +15,8 @@ import numpy as np
 from scipy.spatial import KDTree
 
 from project.config import PlannerConfig  # re-export; defined in config.py
+from project.lowlevel.corridor_geom import hourglass_halfwidth
+from project.lowlevel.world import medial_axis
 
 
 # ---- World protocol ------------------------------------------------------
@@ -53,6 +55,51 @@ class Node:
 
 # ---- Sampler abstraction -------------------------------------------------
 
+def _sqd(pts: np.ndarray, p: np.ndarray) -> np.ndarray:
+    """Squared Euclidean dist from each row of pts (M,2) to point p (2,)."""
+    dx = pts[:, 0] - p[0]
+    dy = pts[:, 1] - p[1]
+    return dx * dx + dy * dy
+
+
+def _farthest_point_sample(pts: np.ndarray, n: int,
+                           rng: np.random.Generator,
+                           seed_pts: np.ndarray | None = None) -> np.ndarray:
+    """Greedy max-min ('farthest-point') sampling -> indices into pts.
+
+    Each pick is the candidate maximizing min distance to all already-chosen
+    (and to seed_pts), giving blue-noise spacing.
+
+    Args:
+        pts      -- (M,2) candidate coords.
+        n        -- target count (clamped to M).
+        rng      -- picks the first point when seed_pts is None/empty.
+        seed_pts -- (S,2) pre-chosen coords to disperse against, or None.
+    Returns: (k,) int indices into pts, k = min(max(n,0), M).
+    """
+    M = len(pts)
+    k = min(max(int(n), 0), M)
+    if k == 0:
+        return np.empty(0, dtype=np.intp)
+    if seed_pts is not None and len(seed_pts):
+        d2 = np.full(M, np.inf)
+        for s in seed_pts:
+            d2 = np.minimum(d2, _sqd(pts, s))
+        first = int(np.argmax(d2))
+    else:
+        first = int(rng.integers(M))
+        d2 = _sqd(pts, pts[first])
+    chosen = np.empty(k, dtype=np.intp)
+    chosen[0] = first
+    d2[first] = -1.0
+    for i in range(1, k):
+        nxt = int(np.argmax(d2))
+        chosen[i] = nxt
+        d2 = np.minimum(d2, _sqd(pts, pts[nxt]))
+        d2[nxt] = -1.0
+    return chosen
+
+
 class Sampler(Protocol):
     """Free-space sample source for PRM topology build."""
     def sample_n(self, n: int) -> list[Node]: ...
@@ -83,57 +130,70 @@ class UniformSampler:
 
 
 class MedialAxisSampler:
-    """Sample bias ~ (EDT - clearance)^exponent + gaussian jitter."""
-    # Requires grid world w/ .dist, .res, .ox, .oy, .clearance_m.
+    """MAPRM backbone: farthest-point sampling on the medial axis + room fill."""
+    # Needs grid world w/ .res, .ox, .oy, .clearance_m and .free_mask (or .dist).
+
+    _AXIS_POOL_CAP = 8000           # subsample huge pools to bound O(N*pool)
+    _FREE_POOL_CAP = 12000
 
     def __init__(self, world: Any, rng: np.random.Generator,
-                 noise_m: float = 0.10, bias_exponent: float = 2.0,
-                 max_tries_per_sample: int = 20) -> None:
+                 noise_m: float = 0.10, offaxis_frac: float = 0.15) -> None:
         self.world = world
         self.rng = rng
         self.noise_m = float(noise_m)
-        self.budget_mult = int(max_tries_per_sample)
-        H, W = world.dist.shape
-        self._H, self._W = int(H), int(W)
+        self.offaxis_frac = float(offaxis_frac)
         self._res = float(world.res)
         self._ox = float(world.ox)
         self._oy = float(world.oy)
-        # Weighted distribution over cells: ~(EDT - clearance)^exponent.
-        # Zero outside free region; renorm to a probability mass.
-        margin = np.maximum(world.dist - world.clearance_m,
-                            np.float32(0.0))
-        weights = (margin.astype(np.float64) ** float(bias_exponent)).ravel()
-        total = weights.sum()
-        self._probs: np.ndarray | None = (
-            weights / total) if total > 0.0 else None
+        free = getattr(world, 'free_mask', None)
+        if free is None:                        # duck-typed worlds w/o free_mask
+            free = world.dist >= world.clearance_m
+        self._axis_pts = self._cell_centers(medial_axis(free), self._AXIS_POOL_CAP)
+        self._free_pts = self._cell_centers(free, self._FREE_POOL_CAP)
+
+    def _cell_centers(self, mask: np.ndarray, cap: int) -> np.ndarray:
+        """(K,2) world-coord centers of True cells, random-subsampled to cap."""
+        vs, us = np.where(mask)
+        if vs.size == 0:
+            return np.empty((0, 2), dtype=np.float64)
+        if vs.size > cap:
+            sel = self.rng.choice(vs.size, size=cap, replace=False)
+            vs, us = vs[sel], us[sel]
+        xs = (us + 0.5) * self._res + self._ox
+        ys = (vs + 0.5) * self._res + self._oy
+        return np.column_stack((xs, ys))
 
     def sample_n(self, n: int) -> list[Node]:
-        if self._probs is None or n <= 0:
+        if n <= 0:
             return []
-        rng = self.rng
-        budget = max(n * self.budget_mult, n + 1)
-        # Pick `budget` base cells in one weighted draw; add gaussian jitter;
-        # keep the first n free landings.
-        flat = rng.choice(self._probs.size, size=budget, p=self._probs)
-        vs = (flat // self._W).astype(np.float64)
-        us = (flat %  self._W).astype(np.float64)
-        xs = (us + 0.5) * self._res + self._ox + rng.normal(
-            scale=self.noise_m, size=budget)
-        ys = (vs + 0.5) * self._res + self._oy + rng.normal(
-            scale=self.noise_m, size=budget)
+        n_fill = int(round(self.offaxis_frac * n))
+        n_axis = n - n_fill
+        if len(self._axis_pts) == 0:            # degenerate map -> all to free FPS
+            n_axis, n_fill = 0, n
+        axis_sel = self._axis_pts[_farthest_point_sample(self._axis_pts, n_axis, self.rng)]
+        seed = axis_sel if len(axis_sel) else None
+        fill_sel = self._free_pts[_farthest_point_sample(
+            self._free_pts, n_fill, self.rng, seed_pts=seed)]
+        if not (len(axis_sel) or len(fill_sel)):
+            return []
+        return self._finalize(np.vstack((axis_sel, fill_sel)))
 
+    def _finalize(self, pts: np.ndarray) -> list[Node]:
+        """Add jitter (revert per-point if it leaves free) + random theta."""
+        m = len(pts)
+        rng = self.rng
+        jx = pts[:, 0] + rng.normal(scale=self.noise_m, size=m)
+        jy = pts[:, 1] + rng.normal(scale=self.noise_m, size=m)
         is_free_batch = getattr(self.world, 'is_free_batch', None)
         if is_free_batch is not None:
-            free_mask = is_free_batch(xs, ys)
+            ok = is_free_batch(jx, jy)
         else:
-            free_mask = np.fromiter(
-                (self.world.is_free(float(x), float(y))
-                 for x, y in zip(xs, ys)),
-                dtype=bool, count=budget)
-        keep = np.where(free_mask)[0][:n]
-        thetas = rng.uniform(-pi, pi, size=keep.size)
-        return [Node(float(xs[i]), float(ys[i]), float(thetas[k]))
-                for k, i in enumerate(keep)]
+            ok = np.fromiter((self.world.is_free(float(x), float(y))
+                              for x, y in zip(jx, jy)), dtype=bool, count=m)
+        xs = np.where(ok, jx, pts[:, 0])        # base cell centers are free by construction
+        ys = np.where(ok, jy, pts[:, 1])
+        thetas = rng.uniform(-pi, pi, size=m)
+        return [Node(float(xs[i]), float(ys[i]), float(thetas[i])) for i in range(m)]
 
 
 def _make_sampler(cfg: PlannerConfig, world: World,
@@ -146,7 +206,7 @@ def _make_sampler(cfg: PlannerConfig, world: World,
     if kind == 'medial_axis':
         return MedialAxisSampler(world, np_rng,
                                  noise_m=cfg.sampler_noise_m,
-                                 bias_exponent=cfg.sampler_bias_exponent)
+                                 offaxis_frac=cfg.sampler_offaxis_frac)
     raise ValueError(f"unknown sampler_kind {kind!r}; "
                      f"pick from ('uniform', 'medial_axis')")
 
@@ -346,17 +406,27 @@ class Planner:
             return True
         hw = cfg.corridor_halfwidth_m
         sd = cfg.corridor_stop_dist_m
-        if hw <= 0.0 or sd <= 0.0:
+        hourglass = cfg.corridor_shape == 'hourglass'
+        hw_grid = cfg.corridor_outer_halfwidth_m if hourglass else hw
+        if hw_grid <= 0.0 or sd <= 0.0:
             return True
         n_fwd = max(2, int(ceil(sd / cfg.connect_step)))
-        n_lat = max(2, int(ceil(2.0 * hw / cfg.connect_step)))
+        n_lat = max(2, int(ceil(2.0 * hw_grid / cfg.connect_step)))
         xs_r = np.linspace(0.0, sd, n_fwd)
-        ys_r = np.linspace(-hw, hw, n_lat)
+        ys_r = np.linspace(-hw_grid, hw_grid, n_lat)
         xg, yg = np.meshgrid(xs_r, ys_r)
         xg = xg.ravel()
         yg = yg.ravel()
         if cfg.corridor_shape == 'ellipse':
             inside = (xg / sd) ** 2 + (yg / hw) ** 2 < 1.0
+            xg = xg[inside]
+            yg = yg[inside]
+        elif hourglass:
+            # fwd-only arrival corridor: just the forward trapezoid.
+            hw_local = hourglass_halfwidth(
+                xg, cfg.corridor_waist_halfwidth_m,
+                cfg.corridor_outer_halfwidth_m, sd)
+            inside = np.abs(yg) < hw_local
             xg = xg[inside]
             yg = yg[inside]
         cos_t = np.cos(theta)
