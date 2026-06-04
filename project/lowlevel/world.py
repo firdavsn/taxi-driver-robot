@@ -289,7 +289,8 @@ class OccupancyGridWorld:
         if lo is not None or hi is not None:
             np.clip(self._logodds, lo, hi, out=self._logodds)
 
-    def update_tiers(self, swept_free: np.ndarray) -> np.ndarray:
+    def update_tiers(self, swept_free: np.ndarray,
+                     allow_promote: bool = True) -> np.ndarray:
         """Promote-freeze / demote-decay FSM on the semi-permanent tier.
 
         Promote: a non-robot cell held >l_promote for n_promote scans joins
@@ -298,17 +299,25 @@ class OccupancyGridWorld:
         cells freeze the promote dwell (held, not incremented/reset). Does NOT
         _refresh / bump version -- the commit timer propagates.
 
-        Args:    swept_free -- (H, W) bool; cell was ray-swept free this scan.
+        allow_promote=False (loc-gate / promote toggle): skip promotion + zero the
+        promote dwell, so promotion needs n_promote consecutive scans after re-enable.
+        Demote stays active -> clear-only mode.
+
+        Args:    swept_free    -- (H, W) bool; cell was ray-swept free this scan.
+                 allow_promote -- gate dyn -> semiperm promotion.
         Returns: (H, W) bool mask of cells demoted this scan.
         """
         # ---- Promote (freeze under robot cover) ----
-        promote_lvl = (~self._semiperm) & (self._logodds > self._l_promote)
-        hot = promote_lvl & (~self._robot_mask)
-        self._promote_dwell[hot] += 1
-        self._promote_dwell[~promote_lvl] = 0          # reset only on a genuine band excursion
-        newly = hot & (self._promote_dwell >= self._n_promote)
-        self._semiperm |= newly
-        self._promote_dwell[newly] = 0
+        if allow_promote:
+            promote_lvl = (~self._semiperm) & (self._logodds > self._l_promote)
+            hot = promote_lvl & (~self._robot_mask)
+            self._promote_dwell[hot] += 1
+            self._promote_dwell[~promote_lvl] = 0      # reset only on a genuine band excursion
+            newly = hot & (self._promote_dwell >= self._n_promote)
+            self._semiperm |= newly
+            self._promote_dwell[newly] = 0
+        else:
+            self._promote_dwell[:] = 0
         # ---- Demote (swept-gated decay) ----
         cold = self._semiperm & swept_free & (self._logodds < self._l_demote)
         cool = self._semiperm & ~cold

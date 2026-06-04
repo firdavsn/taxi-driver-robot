@@ -34,7 +34,7 @@ from geometry_msgs.msg            import (PoseArray, PoseStamped,
                                           PoseWithCovarianceStamped, Quaternion)
 from nav_msgs.msg                 import OccupancyGrid, Odometry, Path
 from sensor_msgs.msg              import LaserScan
-from std_msgs.msg                 import (Bool, Float64MultiArray,
+from std_msgs.msg                 import (Bool, Float32, Float64MultiArray,
                                           Int32MultiArray, MultiArrayDimension,
                                           String)
 from visualization_msgs.msg       import MarkerArray
@@ -154,6 +154,10 @@ class PlannerNode(RclpyNode):
         self._last_pub_graph_epoch:            int = -1
         self._last_pub_graph_epoch_data:       int = -1
 
+        # Loc-quality gate: latest /loc_error + edge-trigger for one-shot logging.
+        self._loc_error:      float | None = None
+        self._loc_gate_active: bool        = False
+
 
         latched_qos = QoSProfile(
             durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
@@ -202,6 +206,8 @@ class PlannerNode(RclpyNode):
             callback_group=self._cg_plan)
         self.create_subscription(LaserScan, 'scan', self.cb_scan, 1,
                                  callback_group=self._cg_plan)
+        self.create_subscription(Float32, 'loc_error', self.cb_loc_error, 10,
+                                 callback_group=self._cg_io)
         self.create_subscription(Odometry, 'odom', self.cb_odom, 10,
                                  callback_group=self._cg_io)
         self.create_subscription(
@@ -572,6 +578,10 @@ class PlannerNode(RclpyNode):
             return
         self._accumulate_scan(msg)
 
+    def cb_loc_error(self, msg: Float32) -> None:
+        """Latch latest mean scan-wall residual [m] for the loc-quality gate."""
+        self._loc_error = float(msg.data)
+
     def cb_commit_belief(self) -> None:
         """commit_hz timer: propagate promote/demote to _dyn_mask remove-only.
 
@@ -717,6 +727,23 @@ class PlannerNode(RclpyNode):
             wall_dist >= PLANNER_CONFIG.obstacle.wall_margin_m)
 
         obs = PLANNER_CONFIG.obstacle
+        # Loc-quality gate: when pose is unreliable, suppress additive evidence
+        # (hits + promote) but keep decay/demote -> clear-only. Missing /loc_error
+        # (None) is treated as bad-loc (fail-safe). Edge-log on state change.
+        loc_ok = (not obs.loc_gate_enabled) or (
+            self._loc_error is not None
+            and self._loc_error <= obs.loc_gate_max_err_m)
+        gate_engaged = not loc_ok
+        if gate_engaged != self._loc_gate_active:         # edge-trigger: log once
+            self._loc_gate_active = gate_engaged
+            if gate_engaged:
+                e = self._loc_error if self._loc_error is not None else float('nan')
+                self.logger.warn(
+                    f"[loc-gate] ACTIVE (loc_error={e:.3f} > "
+                    f"{obs.loc_gate_max_err_m:.3f}): clear-only")
+            else:
+                self.logger.info(
+                    f"[loc-gate] cleared (loc_error={self._loc_error:.3f})")
         # Ambient decay: fade ALL cells each scan; occluded phantoms can't get
         # a ray so this is the only mechanism that clears them.
         self.world.decay_logodds(obs.logodds_time_decay,
@@ -757,9 +784,13 @@ class PlannerNode(RclpyNode):
                 & (hv_k >= 0) & (hv_k < self.world.H))
         not_robot = np.ones(hx.shape, dtype=bool)
         not_robot[in_b] = ~self.world._robot_mask[hv_k[in_b], hu_k[in_b]]
-        n_hit = self.world.accumulate_scan_logodds(
-            hx[not_robot], hy[not_robot], obs.logodds_hit,
-            lo=obs.logodds_min, hi=obs.logodds_max)
+        # Loc-gate: skip additive hits when pose unreliable (decay above stays).
+        if loc_ok:
+            n_hit = self.world.accumulate_scan_logodds(
+                hx[not_robot], hy[not_robot], obs.logodds_hit,
+                lo=obs.logodds_min, hi=obs.logodds_max)
+        else:
+            n_hit = 0
 
         # Promote/demote FSM AFTER hit+decay accumulation (spec §5.3): a cell hit
         # this scan reflects in promote, and a swept-free cell also reinforced
@@ -772,7 +803,9 @@ class PlannerNode(RclpyNode):
             ib = ((fu >= 0) & (fu < self.world.W)
                   & (fv >= 0) & (fv < self.world.H))
             swept_free[fv[ib], fu[ib]] = True             # [v, u] -> [row, col]
-        self.world.update_tiers(swept_free)
+        self.world.update_tiers(
+            swept_free,
+            allow_promote=(loc_ok and obs.enable_semiperm_promote))
         return n_hit
 
     def _try_plan(self, goal_msg: PoseStamped,

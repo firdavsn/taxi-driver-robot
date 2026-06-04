@@ -73,8 +73,8 @@ class PlannerConfig:
     # Pre-built roadmap; None = build fresh on 1st plan().
     # Filename rel to pkgdir('project')/cache, or absolute path.
     # Regen: build_map_cache + colcon build. cb_map raises on drift.
-    prm_cache_path: str | None = 'churchsidemaze2v7.prm.npz'   # must match map_file maze
-    interior_mask_path: str = 'churchsidemaze2v7.interior.npz'  # not hashed: determined by map_sha256
+    prm_cache_path: str | None = 'churchsidemaze2v8.prm.npz'   # must match map_file maze
+    interior_mask_path: str = 'churchsidemaze2v8.interior.npz'  # not hashed: determined by map_sha256
     
     # extend_prm appends these on failed plan (not full resample). Not a cache-hash field.
     retry_extra_samples: int = 50
@@ -137,22 +137,26 @@ class ObstacleMapConfig:
     scan_count:         int   = 5       # scans / replan window
     max_failed_replans: int   = 3       # consecutive replan failures before /force_restrategize
     logodds_hit:        float = 0.85    # per-beam increment
-    logodds_decay:      float = 0.10    # per-beam decay (observed-free: beam swept through cell)
+    logodds_decay:      float = 0.20    # per-beam decay (observed-free: beam swept through cell)
     logodds_time_decay: float = 0.03    # ambient decay applied to ALL cells/scan (fades unseen phantoms)
     logodds_threshold:  float = 1.70    # mark-blocked thresh
     logodds_seed:       float = 2.0     # initial log-odds for newly-seeded cells (threshold < seed <= max)
     logodds_min:        float = 0.0     # clamp floor: no "free credit" -> stays responsive
-    logodds_max:        float = 4.0     # clamp ceil: cell clears in ~(max-thresh)/decay free sweeps
+    logodds_max:        float = 6.0     # clamp ceil: cell clears in ~(max-thresh)/decay free sweeps
     wall_margin_m:      float = 0.05    # min EDT dist from static wall (reject loc noise)
     scan_max_range_m:   float = 1.5     # max lidar range
     pub_hz:             float = 1.0     # /obstacle_map pub rate
     # ---- Three-tier promote/demote (semi-permanent obstacles) ---------------
     # Pi-tuned via §7 measurement gate (E1). Strict band ladder enforced below.
-    l_promote:          float = 3.0     # log-odds band: dwell above -> promote to semiperm
+    l_promote:          float = 4.0     # log-odds band: dwell above -> promote to semiperm
     l_demote:           float = 0.8     # log-odds band: swept-free below -> demote off semiperm
-    n_promote:          int   = 40      # consecutive non-robot scans above l_promote -> promote
+    n_promote:          int   = 80      # consecutive non-robot scans above l_promote -> promote
     n_demote:           int   = 4       # consecutive swept-free scans below l_demote -> demote
     commit_hz:          float = 3.0     # commit_semiperm timer rate
+    # ---- Localization-quality gate + promote master toggle ------------------
+    loc_gate_enabled:        bool  = True   # gate hits+promote on /loc_error (clear-only when pose bad)
+    loc_gate_max_err_m:      float = 0.08   # /loc_error above => no hits, no promote (decay/demote stay)
+    enable_semiperm_promote: bool  = True   # False => dyn never promotes to semiperm
     # ---- Robot-detection layer (TTL-gated /robot_detections disks) ----------
     robot_layer_hz:     float = 5.0     # _robot_mask recompute rate (populate + TTL clear)
 
