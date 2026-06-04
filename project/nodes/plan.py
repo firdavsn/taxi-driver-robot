@@ -126,6 +126,8 @@ class PlannerNode(RclpyNode):
 
         self.cfg = PLANNER_CONFIG.planner
         self.algorithm = PLANNER_CONFIG.algorithm
+        # Base to restore on new goal; replans escalate it (more wall clearance).
+        self._clearance_bias_alpha_base = self.cfg.clearance_bias_alpha
 
         self.v_cur = 0.0           # body-frame vels from /odom (delay comp)
         self.w_cur = 0.0
@@ -388,6 +390,7 @@ class PlannerNode(RclpyNode):
         if new_goal:
             self._prm_augments_this_goal = 0       # reset failure-augment budget
             self._failed_replans_this_goal = 0     # reset restrategize counter
+            self.cfg.clearance_bias_alpha = self._clearance_bias_alpha_base
         self.last_goal_msg = msg
 
         # Refresh robot layer; no invalidate -- version bump -> surgical diff.
@@ -573,6 +576,7 @@ class PlannerNode(RclpyNode):
                 self.logger.debug(
                     f"[replan] replanning ({robots} robot cell(s))")
 
+            self._escalate_clearance_bias()
             # No invalidate: roadmap persists; committed version bump -> surgical diff.
             path = self._try_plan(self.last_goal_msg, planner=planner)
 
@@ -602,6 +606,17 @@ class PlannerNode(RclpyNode):
             self.logger.error(f"[replan] unexpected exception: {ex}")
             traceback.print_exc()
             self._responded_blocked_path_id = self._status_path_id  # prevent 50 Hz loop
+
+    def _escalate_clearance_bias(self) -> None:
+        """Blocked replan -> scale wall-avoidance cost bias up, capped."""
+        cfg = self.cfg
+        new = min(cfg.clearance_bias_alpha * cfg.clearance_bias_replan_mult,
+                  cfg.clearance_bias_alpha_max)
+        if new != cfg.clearance_bias_alpha:
+            self.logger.info(
+                f"[replan] clearance_bias_alpha "
+                f"{cfg.clearance_bias_alpha:.3f} -> {new:.3f}")
+        cfg.clearance_bias_alpha = new
 
     def _augment_prm_on_failure(self, planner) -> None:
         """Append fresh PRM samples on plan failure; bounded per goal."""

@@ -597,9 +597,11 @@ class BrainLogic:
         self._last_restrategize: tuple[str, float] | None = None
         self._last_periodic_restrategize_s: float = 0.0
 
-        # Rides blacklisted after DETECT give-up (dwell+left+right all failed).
-        # Persists until /initialpose resets node -- prevents spinning on broken marker.
-        self._blacklisted_rides: set = set()
+        # Rides sidelined after give-up / goal_unreachable. key -> now_s expiry;
+        # excluded only while now_s < expiry (cfg.blacklist_cooldown_s window), then
+        # retried -- transient backoff, not a permanent ban (would poison the fixed
+        # stop-pair set forever). See _is_blacklisted.
+        self._blacklisted_rides: dict[RideKey, float] = {}
 
         # Soft per-tick exclusion radius for enemy-near rides (unlike blacklisting).
         self._robot_proximity_m: float = cfg.robot_exclusion_radius_m
@@ -617,16 +619,17 @@ class BrainLogic:
 
     def _force_restrategize(self, blacklist: bool, now_s: float,
                             logger=None, reason: str = '') -> None:
-        """Blacklist current ride (if blacklist=True) and force replan → IDLE next tick."""
+        """Cooldown current ride (if blacklist=True) and force replan → IDLE next tick."""
         if blacklist and self.plan_seq:
             _, idx, _ = self.plan_seq[0]
             ride_key = self.plan_keys.get(idx)
             if ride_key is not None:
-                self._blacklisted_rides.add(ride_key)
+                cooldown = self.cfg.blacklist_cooldown_s
+                self._blacklisted_rides[ride_key] = now_s + cooldown
                 if logger:
                     logger.info(
                         f'blacklisted ride {self._label_for(idx)} '
-                        f'(key={ride_key})')
+                        f'(key={ride_key}, {cooldown:.0f}s cooldown)')
             self.plan_seq = deque(s for s in self.plan_seq if s[1] != idx)
         self.last_goal_pt = None
         self._detect_recovery = None
@@ -634,6 +637,16 @@ class BrainLogic:
         self.plan_key = None
         self._last_restrategize = (reason, time.monotonic())
         self._set_fsm('IDLE', now_s)
+
+    def _is_blacklisted(self, key: RideKey, now_s: float) -> bool:
+        """True if key still within its blacklist cooldown; prunes expired keys."""
+        exp = self._blacklisted_rides.get(key)
+        if exp is None:
+            return False
+        if now_s >= exp:
+            self._blacklisted_rides.pop(key, None)
+            return False
+        return True
 
     def ensure_ride_ids(self, game_rides: list[Ride],
                         cab_rides:  list[Ride]) -> None:
@@ -982,12 +995,12 @@ class BrainLogic:
         if robot_snap is None:
             return None
 
-        # Carried: passed as in_cab_init. Blacklisted even when carried -- prevents
-        # replanning a step robot can't complete (picked up but dropoff scan failed).
+        # Carried: passed as in_cab_init. Cooldown applies even when carried (dropoff
+        # scan failed) -- backs off for cfg.blacklist_cooldown_s, then retries the dropoff.
         carried_keys: set[RideKey] = set()
         carried = []
         for r in w.cab_rides:
-            if r.key in self._blacklisted_rides:
+            if self._is_blacklisted(r.key, w.now_s):
                 continue
             pu = _snap_ride_pt(r.start_point, w.standoff_map, w.prm_nodes)
             do = _snap_ride_pt(r.end_point,   w.standoff_map, w.prm_nodes)
@@ -999,10 +1012,10 @@ class BrainLogic:
                  float(r.price), float(r.time_left_s)))
             carried_keys.add(r.key)
 
-        # Pending: exclude already-carried (dedup) and blacklisted (detection gave up).
+        # Pending: exclude already-carried (dedup) and in-cooldown (give-up/unreachable).
         pending = []
         for r in w.game_rides:
-            if r.key in carried_keys or r.key in self._blacklisted_rides:
+            if r.key in carried_keys or self._is_blacklisted(r.key, w.now_s):
                 continue
             pu = _snap_ride_pt(r.start_point, w.standoff_map, w.prm_nodes)
             do = _snap_ride_pt(r.end_point,   w.standoff_map, w.prm_nodes)

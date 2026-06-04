@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3      # +sampler_offaxis_frac; FPS medial sampler => rebuild v1..v6
 
 # Param fields snapshot'd into meta + compared exactly on load.
 # Anything affecting roadmap geometry or edge validity belongs here.
@@ -27,6 +27,7 @@ HASH_PARAM_FIELDS = (
     'connect_step',
     'sampler_noise_m',
     'sampler_bias_exponent',
+    'sampler_offaxis_frac',
     'alley_dense_sampling',
     'alley_density_radius_m',
     'alley_density_thresh',
@@ -36,6 +37,8 @@ HASH_PARAM_FIELDS = (
     'corridor_halfwidth_m',
     'corridor_stop_dist_m',
     'corridor_shape',
+    'corridor_waist_halfwidth_m',
+    'corridor_outer_halfwidth_m',
     'seed',
     'interior_max_component_cells',
 )

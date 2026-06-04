@@ -1211,11 +1211,12 @@ def test_blacklisted_ride_not_replanned():
     assert ride.key in logic._blacklisted_rides
     assert logic.fsm == 'IDLE', logic.fsm
 
-    # Replan at a new time bin — plan_key was cleared by give-up, so _plan_inputs
-    # will run. Since the only ride is blacklisted, it must return None → noop.
-    logic.step(make_snapshot(game_rides=[ride], now_s=100.0), make_events())
+    # Replan at a new time bin but still inside the 12s cooldown (give-up at ~4.5s);
+    # plan_key was cleared by give-up so _plan_inputs runs, but the only ride is still
+    # blacklisted → returns None → noop.
+    logic.step(make_snapshot(game_rides=[ride], now_s=10.0), make_events())
     assert logic.fsm == 'IDLE'
-    # The plan should be empty: the only ride is blacklisted.
+    # The plan should be empty: the only ride is still in cooldown.
     assert not logic.plan_seq, list(logic.plan_seq)
 
 
@@ -1239,8 +1240,9 @@ def test_blacklist_does_not_affect_other_rides():
 
     assert logic.fsm == 'IDLE', logic.fsm
 
-    # Replan: the blacklisted ride must not appear; the other ride must be planned.
-    action = logic.step(make_snapshot(game_rides=[ride_a, ride_b], now_s=100.0),
+    # Replan inside the cooldown: the blacklisted ride must not appear; the other
+    # ride must be planned.
+    action = logic.step(make_snapshot(game_rides=[ride_a, ride_b], now_s=10.0),
                         make_events())
     # There must be at least one non-blacklisted ride to plan for.
     assert action.kind == 'send_goal', \
@@ -1251,6 +1253,59 @@ def test_blacklist_does_not_affect_other_rides():
         step_key = logic.plan_keys.get(step[1])
         assert step_key not in logic._blacklisted_rides, \
             f'blacklisted ride key {step_key} must not appear in new plan'
+
+
+def test_blacklist_expires_after_cooldown():
+    """A blacklisted ride is excluded during cooldown, then re-planned once it expires."""
+    cfg = make_detect_cfg(detect_window_s=1.0, detect_rot_wait_s=1.0,
+                          blacklist_cooldown_s=5.0)
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    logic.step(make_snapshot(game_rides=[ride], now_s=0.0), make_events())
+    goal_node = logic.plan_seq[0][2]
+
+    # Full give-up sequence → blacklist at t≈4.5 (expiry ≈ 9.5).
+    for t in [1.0, 2.1, 3.3, 4.5]:
+        logic.step(make_snapshot(pose=goal_node, game_rides=[ride], now_s=t), make_events())
+    assert ride.key in logic._blacklisted_rides
+
+    # Inside cooldown (now_s=8 < 9.5): excluded → empty plan.
+    logic.step(make_snapshot(game_rides=[ride], now_s=8.0), make_events())
+    assert not logic.plan_seq, list(logic.plan_seq)
+
+    # Past expiry (now_s=12 > 9.5): re-planned, and the stale key is pruned.
+    action = logic.step(make_snapshot(game_rides=[ride], now_s=12.0), make_events())
+    assert action.kind == 'send_goal', action.kind
+    assert logic.plan_seq, 'ride must be eligible again after cooldown'
+    assert ride.key not in logic._blacklisted_rides, 'expired key should be pruned'
+
+
+def test_carried_dropoff_blacklist_expires():
+    """A carried passenger whose dropoff give-up blacklists it is retried after cooldown
+    (the carried-ride filter path -- must not strand a held passenger permanently)."""
+    cfg = make_detect_cfg(detect_window_s=1.0, detect_rot_wait_s=1.0,
+                          blacklist_cooldown_s=5.0)
+    logic = make_idle_logic_post_ready(cfg=cfg)
+    ride = make_ride(0.4, 0.4, 0.95, 0.05)
+
+    logic.step(make_snapshot(cab_rides=[ride], now_s=0.0), make_events())
+    assert logic.plan_seq and logic.plan_seq[0][0] == 'dropoff', list(logic.plan_seq)
+    goal_node = logic.plan_seq[0][2]
+
+    # Give-up on the dropoff → cooldown.
+    for t in [1.0, 2.1, 3.3, 4.5]:
+        logic.step(make_snapshot(pose=goal_node, cab_rides=[ride], now_s=t), make_events())
+    assert ride.key in logic._blacklisted_rides
+
+    # Inside cooldown: carried ride excluded → empty plan (the old permanent-skip bug).
+    logic.step(make_snapshot(cab_rides=[ride], now_s=8.0), make_events())
+    assert not logic.plan_seq, list(logic.plan_seq)
+
+    # Past expiry: the dropoff is retried.
+    action = logic.step(make_snapshot(cab_rides=[ride], now_s=12.0), make_events())
+    assert action.kind == 'send_goal', action.kind
+    assert logic.plan_seq and logic.plan_seq[0][0] == 'dropoff', list(logic.plan_seq)
 
 
 def test_pickup_during_approach_still_pops_step():
@@ -1669,6 +1724,8 @@ TESTS = [
     test_no_detect_if_far_from_goal,
     test_blacklisted_ride_not_replanned,
     test_blacklist_does_not_affect_other_rides,
+    test_blacklist_expires_after_cooldown,
+    test_carried_dropoff_blacklist_expires,
     test_pickup_during_approach_still_pops_step,
     test_detect_recovery_state_reset_on_new_goal,
     # standoff snap tests

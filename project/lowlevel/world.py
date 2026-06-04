@@ -429,3 +429,26 @@ class OccupancyGridWorld:
                     err += dv
 
         return cells
+
+
+def medial_axis(free: np.ndarray) -> np.ndarray:
+    """EDT-ridge medial axis of free space (no skimage dep).
+
+    A free cell sits on the axis when an adjacent free cell's nearest-obstacle
+    feature jumps to a different boundary arc -- i.e. the cell is ~equidistant
+    from >=2 boundary points (the medial-axis definition). This is the ridge
+    the MedialAxisSampler tiles.
+
+    Args:    free -- bool navigable mask (True=free), row0=bottom.
+    Returns: bool mask, same shape; True = on medial axis.
+    """
+    _, inds = ndi.distance_transform_edt(free, return_indices=True)
+    fy, fx = inds.astype(np.int32)
+    axis = np.zeros(free.shape, dtype=bool)
+    for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):        # 4 unique adjacencies
+        sfy = np.roll(fy, (-dy, -dx), axis=(0, 1))
+        sfx = np.roll(fx, (-dy, -dx), axis=(0, 1))
+        gap = np.hypot((fy - sfy).astype(np.float64), (fx - sfx).astype(np.float64))
+        both = free & np.roll(free, (-dy, -dx), axis=(0, 1))
+        axis |= both & (gap > 2.0)                          # >sqrt2 px => features on opposite walls
+    return axis

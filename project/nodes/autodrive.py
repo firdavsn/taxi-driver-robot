@@ -318,30 +318,45 @@ class AutoDriveNode(Node):
         mc.publish(self.pub_repulsion_marker)
 
     def _publish_corridor_marker(self, hdr) -> None:
-        """Fwd+rev corridor rects as MarkerArray; green=clear, red=blocked."""
-        stop_dist = AUTODRIVE_CONFIG.corridor.stop_dist_m
-        halfwidth = AUTODRIVE_CONFIG.corridor.halfwidth_m
+        """Fwd+rev corridor as MarkerArray; green=clear, red=blocked."""
+        cfg = AUTODRIVE_CONFIG.corridor
+        stop_dist = cfg.stop_dist_m
+        halfwidth = cfg.halfwidth_m
 
         def _tint(clear: bool, alpha: float) -> tuple:
             return (0.0, 1.0, 0.0, alpha) if clear else (1.0, 0.0, 0.0, alpha)
 
         mc = MarkersCreator(self)
-        if AUTODRIVE_CONFIG.corridor.corridor_shape == CorridorShape.ELLIPSE:
-            clear = self.ctrl.fwd_clear and self.ctrl.rev_clear
-            mc.add_cylinder(
-                0.0, 0.0, ns='autodrive', id=2,
-                frame_id=hdr.frame_id, stamp=hdr.stamp,
-                size=(2.0 * stop_dist, 2.0 * halfwidth, 0.01),
-                color=_tint(clear, TRANSLUCENT))
-        for mid, cx, clear in (
-            (0,  0.5 * stop_dist, self.ctrl.fwd_clear),
-            (1, -0.5 * stop_dist, self.ctrl.rev_clear),
-        ):
-            mc.add_cube(
-                cx, 0.0, ns='autodrive', id=mid,
-                frame_id=hdr.frame_id, stamp=hdr.stamp,
-                size=(stop_dist, 2.0 * halfwidth, 0.01),
-                color=_tint(clear, TRANSLUCENT))
+        if cfg.corridor_shape == CorridorShape.HOURGLASS:
+            # Two filled trapezoids; waist (±w @ x=0) -> outer (±o @ x=±sd).
+            w, o = cfg.waist_halfwidth_m, cfg.outer_halfwidth_m
+            sd = stop_dist
+            for mid, q, clear in (
+                (0, [(0.0, -w), (sd, -o), (sd, o), (0.0, w)], self.ctrl.fwd_clear),
+                (1, [(0.0, -w), (-sd, -o), (-sd, o), (0.0, w)], self.ctrl.rev_clear),
+            ):
+                tris = [q[0], q[1], q[2], q[0], q[2], q[3]]   # quad -> 2 tris
+                mc.add_triangle_list(
+                    tris, ns='autodrive', id=mid,
+                    frame_id=hdr.frame_id, stamp=hdr.stamp,
+                    color=_tint(clear, TRANSLUCENT))
+        else:
+            if cfg.corridor_shape == CorridorShape.ELLIPSE:
+                clear = self.ctrl.fwd_clear and self.ctrl.rev_clear
+                mc.add_cylinder(
+                    0.0, 0.0, ns='autodrive', id=2,
+                    frame_id=hdr.frame_id, stamp=hdr.stamp,
+                    size=(2.0 * stop_dist, 2.0 * halfwidth, 0.01),
+                    color=_tint(clear, TRANSLUCENT))
+            for mid, cx, clear in (
+                (0,  0.5 * stop_dist, self.ctrl.fwd_clear),
+                (1, -0.5 * stop_dist, self.ctrl.rev_clear),
+            ):
+                mc.add_cube(
+                    cx, 0.0, ns='autodrive', id=mid,
+                    frame_id=hdr.frame_id, stamp=hdr.stamp,
+                    size=(stop_dist, 2.0 * halfwidth, 0.01),
+                    color=_tint(clear, TRANSLUCENT))
         mc.publish(self.pubmarker)
 
 
