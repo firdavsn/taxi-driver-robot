@@ -3,7 +3,8 @@ world.py
 
 OccupancyGrid + EDT world. Bot = circle; clearance_m folded into
 free_mask at build (lookup = single fancy-index read).
-Obstacle-map flow: accumulate_scan_logodds -> commit_obstacles -> _refresh.
+Obstacle-map flow: accumulate_scan_logodds -> update_tiers -> commit_belief
+/ commit_semiperm (two-sub-mask: _semiperm_occ | _dyn_occ) -> _refresh.
 """
 import os
 from contextlib import contextmanager
@@ -27,13 +28,18 @@ class OccupancyGridWorld:
     __slots__ = ("free_mask", "dist", "res", "inv_res",
                  "ox", "oy", "H", "W", "clearance_m", "_bounds",
                  "_static_occ", "_dyn_mask", "_robot_mask", "_logodds", "_version",
-                 "_static_dist", "_interior_seed", "_commit_threshold", "_seed_value")
+                 "_static_dist", "_semiperm", "_commit_threshold", "_seed_value",
+                 "_semiperm_occ", "_dyn_occ", "_promote_dwell", "_demote_dwell",
+                 "_logodds_min", "_l_promote", "_l_demote", "_n_promote", "_n_demote")
 
     def __init__(self, free_mask: np.ndarray, dist: np.ndarray,
                  res: float, ox: float, oy: float, clearance_m: float,
                  static_occ: np.ndarray,
                  static_dist: np.ndarray | None = None,
-                 commit_threshold: float = 1.70) -> None:
+                 commit_threshold: float = 1.70,
+                 logodds_min: float = 0.0,
+                 l_promote: float = 3.0, l_demote: float = 0.8,
+                 n_promote: int = 40, n_demote: int = 4) -> None:
         self.free_mask = free_mask
         self.dist = dist
         self.res = float(res)
@@ -52,14 +58,27 @@ class OccupancyGridWorld:
         self._version = 0
         # Perimeter EDT + belief params (B1/B2).
         self._static_dist = static_dist if static_dist is not None else dist.copy()
-        self._interior_seed = np.zeros(static_occ.shape, dtype=bool)
+        self._semiperm = np.zeros(static_occ.shape, dtype=bool)
         self._commit_threshold = float(commit_threshold)
         self._seed_value = 0.0
+        # Three-tier state: committed sub-masks + promote/demote dwell counters.
+        self._semiperm_occ = np.zeros(static_occ.shape, dtype=bool)
+        self._dyn_occ = np.zeros(static_occ.shape, dtype=bool)
+        self._promote_dwell = np.zeros(static_occ.shape, dtype=np.int16)
+        self._demote_dwell = np.zeros(static_occ.shape, dtype=np.int16)
+        self._logodds_min = float(logodds_min)
+        self._l_promote = float(l_promote)
+        self._l_demote = float(l_demote)
+        self._n_promote = int(n_promote)
+        self._n_demote = int(n_demote)
 
     @classmethod
     def build(cls, occupied: np.ndarray, resolution: float,
               origin_xy: tuple[float, float], clearance_m: float,
-              commit_threshold: float = 1.70) -> "OccupancyGridWorld":
+              commit_threshold: float = 1.70,
+              logodds_min: float = 0.0,
+              l_promote: float = 3.0, l_demote: float = 0.8,
+              n_promote: int = 40, n_demote: int = 4) -> "OccupancyGridWorld":
         """Build from raw occ mask via scipy EDT."""
         if occupied.dtype != bool:
             occupied = occupied.astype(bool)
@@ -72,7 +91,10 @@ class OccupancyGridWorld:
                    float(origin_xy[0]), float(origin_xy[1]),
                    float(clearance_m), static_occ=occupied.copy(),
                    static_dist=static_dist,
-                   commit_threshold=commit_threshold)
+                   commit_threshold=commit_threshold,
+                   logodds_min=logodds_min,
+                   l_promote=l_promote, l_demote=l_demote,
+                   n_promote=n_promote, n_demote=n_demote)
 
     @staticmethod
     def load_occupancy_from_yaml(
@@ -252,30 +274,51 @@ class OccupancyGridWorld:
     def decay_logodds(self, step: float,
                       lo: float | None = None,
                       hi: float | None = None) -> None:
-        """Ambient time-decay: subtract `step` from all log-odds cells EXCEPT _interior_seed.
+        """Ambient time-decay: subtract `step` from all log-odds cells EXCEPT _semiperm.
 
-        Seeded inner-wall cells never ambiently fade (known boxes shouldn't
-        evaporate from inattention); they clear only via observed-free ray decay
-        (accumulate_scan_logodds with negative l_hit). When _interior_seed is
-        all-False (default / un-seeded worlds), ~_interior_seed is all-True ->
-        decays everything, preserving prior behavior. No-op if step==0; clamps
-        to [lo, hi] if given.
+        Semi-permanent cells (seeded or promoted) never ambiently fade (known
+        boxes shouldn't evaporate from inattention); they clear only via
+        observed-free ray decay (accumulate_scan_logodds w/ negative l_hit) +
+        the update_tiers demote gate. When _semiperm is all-False (default /
+        un-seeded worlds), ~_semiperm is all-True -> decays everything,
+        preserving prior behavior. No-op if step==0; clamps to [lo, hi] if given.
         """
         if step == 0.0:
             return
-        self._logodds[~self._interior_seed] -= np.float32(step)
+        self._logodds[~self._semiperm] -= np.float32(step)
         if lo is not None or hi is not None:
             np.clip(self._logodds, lo, hi, out=self._logodds)
 
-    def commit_obstacles(self, threshold: float) -> int:
-        """Threshold log-odds -> dyn_mask; _refresh + version++ iff changed."""
-        new_dyn = self._logodds > float(threshold)
-        if np.array_equal(new_dyn, self._dyn_mask):
-            return int(new_dyn.sum())
-        self._dyn_mask = new_dyn
-        self._refresh()
-        self._version += 1
-        return int(new_dyn.sum())
+    def update_tiers(self, swept_free: np.ndarray) -> None:
+        """Promote-freeze / demote-decay FSM on the semi-permanent tier.
+
+        Promote: a non-robot cell held >l_promote for n_promote scans joins
+        _semiperm. Demote: a semiperm cell observed swept-free <l_demote for
+        n_demote scans leaves _semiperm + floors to logodds_min. Robot-covered
+        cells freeze the promote dwell (held, not incremented/reset). Does NOT
+        _refresh / bump version -- the commit timer propagates.
+
+        Args:    swept_free -- (H, W) bool; cell was ray-swept free this scan.
+        """
+        # ---- Promote (freeze under robot cover) ----
+        promote_lvl = (~self._semiperm) & (self._logodds > self._l_promote)
+        hot = promote_lvl & (~self._robot_mask)
+        self._promote_dwell[hot] += 1
+        self._promote_dwell[~promote_lvl] = 0          # reset only on a genuine band excursion
+        newly = hot & (self._promote_dwell >= self._n_promote)
+        self._semiperm |= newly
+        self._promote_dwell[newly] = 0
+        # ---- Demote (swept-gated decay) ----
+        cold = self._semiperm & swept_free & (self._logodds < self._l_demote)
+        cool = self._semiperm & ~cold
+        self._demote_dwell[cold] += 1
+        self._demote_dwell[cool] = np.maximum(self._demote_dwell[cool] - 1, 0)
+        drop = self._semiperm & (self._demote_dwell >= self._n_demote)
+        self._semiperm &= ~drop
+        self._logodds[drop] = self._logodds_min
+        self._demote_dwell[drop] = 0
+        np.clip(self._promote_dwell, 0, self._n_promote, out=self._promote_dwell)
+        np.clip(self._demote_dwell,  0, self._n_demote,  out=self._demote_dwell)
 
     def seed_interior(self, interior_mask: np.ndarray, seed_value: float,
                       lo: float, hi: float) -> None:
@@ -284,18 +327,52 @@ class OccupancyGridWorld:
         Does NOT call _refresh -- caller commits when ready (avoids a redundant
         EDT rebuild if commit follows immediately).
         """
-        self._interior_seed = interior_mask.astype(bool)
+        self._semiperm = interior_mask.astype(bool)
         self._seed_value = float(np.clip(seed_value, lo, hi))
-        self._logodds[self._interior_seed] = self._seed_value
+        self._logodds[self._semiperm] = self._seed_value
 
     def commit_belief(self) -> int:
-        """Threshold _logodds -> _dyn_mask via _commit_threshold; version++ iff changed."""
-        return self.commit_obstacles(self._commit_threshold)
+        """Compose _dyn_mask from both tiers (>_commit_threshold); version++ iff changed.
+
+        Splits above-threshold cells into disjoint _semiperm_occ / _dyn_occ
+        sub-masks, then ORs them into _dyn_mask. Returns committed cell count.
+        """
+        self._dyn_occ      = (~self._semiperm) & (self._logodds > self._commit_threshold)
+        self._semiperm_occ =   self._semiperm  & (self._logodds > self._commit_threshold)
+        new_dyn = self._semiperm_occ | self._dyn_occ
+        if np.array_equal(new_dyn, self._dyn_mask):
+            return int(new_dyn.sum())
+        self._dyn_mask = new_dyn
+        self._refresh()
+        self._version += 1
+        return int(new_dyn.sum())
+
+    def commit_semiperm(self) -> bool:
+        """Re-compose _dyn_mask remove-only: drop promoted/demoted cells from _dyn_occ.
+
+        NEVER adds dynamic cells (Q2) -- only the commit_belief replan path
+        introduces fresh dynamic evidence. Returns True iff composition changed.
+        """
+        self._semiperm_occ = self._semiperm & (self._logodds > self._commit_threshold)
+        # Remove promoted + demote-floored/faded; never add (Q2).
+        self._dyn_occ &= (~self._semiperm) & (self._logodds > self._commit_threshold)
+        new_dyn = self._semiperm_occ | self._dyn_occ
+        if np.array_equal(new_dyn, self._dyn_mask):
+            return False
+        self._dyn_mask = new_dyn
+        self._refresh()
+        self._version += 1
+        return True
 
     def clear_obstacle_map(self) -> None:
-        """Zero log-odds (re-apply seed), re-derive _dyn_mask; version++ iff changed."""
-        self._logodds[:] = 0.0
-        self._logodds[self._interior_seed] = self._seed_value
+        """Floor non-semiperm log-odds, preserve semiperm (no re-seed); re-derive _dyn_mask.
+
+        Semi-permanent cells (seeded or promoted) keep their current belief +
+        membership; only the dynamic/free tier is wiped to _logodds_min.
+        _demote_dwell is intentionally NOT reset (update_tiers decays it).
+        """
+        self._logodds[~self._semiperm] = self._logodds_min
+        self._promote_dwell[~self._semiperm] = 0
         self.commit_belief()
 
     def reset_dyn_mask(self) -> None:

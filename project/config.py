@@ -147,17 +147,26 @@ class ObstacleMapConfig:
     wall_margin_m:      float = 0.05    # min EDT dist from static wall (reject loc noise)
     scan_max_range_m:   float = 1.5     # max lidar range
     pub_hz:             float = 1.0     # /obstacle_map pub rate
+    # ---- Three-tier promote/demote (semi-permanent obstacles) ---------------
+    # Pi-tuned via §7 measurement gate (E1). Strict band ladder enforced below.
+    l_promote:          float = 3.0     # log-odds band: dwell above -> promote to semiperm
+    l_demote:           float = 0.8     # log-odds band: swept-free below -> demote off semiperm
+    n_promote:          int   = 40      # consecutive non-robot scans above l_promote -> promote
+    n_demote:           int   = 4       # consecutive swept-free scans below l_demote -> demote
+    commit_hz:          float = 3.0     # commit_semiperm timer rate
     # ---- Robot-detection layer (TTL-gated /robot_detections disks) ----------
     robot_layer_hz:     float = 5.0     # _robot_mask recompute rate (populate + TTL clear)
 
     def __post_init__(self) -> None:
-        if not (self.logodds_min < self.logodds_threshold
-                < self.logodds_seed <= self.logodds_max):
+        if not (self.logodds_min < self.l_demote < self.logodds_threshold
+                < self.logodds_seed < self.l_promote < self.logodds_max):
             raise ValueError(
-                f"logodds_seed constraint violated: "
+                f"log-odds band-ladder violated, need: "
                 f"logodds_min({self.logodds_min}) < "
+                f"l_demote({self.l_demote}) < "
                 f"logodds_threshold({self.logodds_threshold}) < "
-                f"logodds_seed({self.logodds_seed}) <= "
+                f"logodds_seed({self.logodds_seed}) < "
+                f"l_promote({self.l_promote}) < "
                 f"logodds_max({self.logodds_max})"
             )
 

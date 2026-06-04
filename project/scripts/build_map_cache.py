@@ -5,7 +5,8 @@ Offline map-cache builder: yaml -> perimeter-only PRM (.prm.npz) +
 interior-box mask (.interior.npz + .interior.png).
 
 Usage:
-    ros2 run project build_map_cache <map.yaml> [--out PATH] [--force] [--seed N]
+    ros2 run project build_map_cache <map.yaml> [--out PATH] [--force]
+        [--allow-ambiguous] [--seed N]
 
 Outputs (given --out foo.prm.npz):
     foo.prm.npz       -- PRM roadmap (perimeter-only occupancy)
@@ -71,31 +72,34 @@ def _resolve_pgm(map_yaml: str) -> str:
     return img
 
 
-def classify_interior(walls_only: np.ndarray, max_cells: int) -> np.ndarray:
-    """Connected-component classifier: returns mask of movable interior walls.
+def classify_interior(walls_only: np.ndarray, max_cells: int
+                      ) -> tuple[np.ndarray, list[int]]:
+    """Connected-component classifier: mask of movable interior walls + ambiguous areas.
 
     8-connected labeling; components with area < max_cells are interior (boxes).
-    Emits a warning for components within ±20% of max_cells (ambiguous boundary).
+    Components within ±20% of max_cells are ambiguous (WARN logged + area collected).
 
     Args:
         walls_only -- walls-only occupancy (p>=oth, no unknown band), row0=bottom.
         max_cells  -- area threshold; components strictly below this = interior.
     Returns:
-        bool mask, same shape as walls_only; True = interior (movable) cell.
+        (mask, ambiguous) -- bool mask (True = interior cell) + ambiguous areas [cells].
     """
     lbl, n = label(walls_only, structure=np.ones((3, 3), dtype=bool))
     interior = np.zeros_like(walls_only, dtype=bool)
+    ambiguous: list[int] = []
     ambig_lo = int(max_cells * 0.80)
     ambig_hi = int(max_cells * 1.20)
     for comp in range(1, n + 1):
         area = int((lbl == comp).sum())
         if ambig_lo <= area <= ambig_hi and area != max_cells:  # area==max_cells is the hard boundary, not ambiguous
+            ambiguous.append(area)
             _log.warning(
                 f"classify_interior: component {comp} area={area} is within "
                 f"±20% of max_cells={max_cells} -- ambiguous; review .interior.png")
         if area < max_cells:
             interior |= (lbl == comp)
-    return interior
+    return interior, ambiguous
 
 
 def medial_axis(free: np.ndarray) -> np.ndarray:
@@ -138,6 +142,8 @@ def main(argv: list[str] | None = None) -> int:
                         help='Output .prm.npz path (default: src/project/cache/<stem>.prm.npz).')
     parser.add_argument('--force', action='store_true',
                         help='Overwrite existing output files.')
+    parser.add_argument('--allow-ambiguous', action='store_true',
+                        help='accept components within ±20%% of the cutoff (else hard-fail)')
     parser.add_argument('--seed', type=int, default=None,
                         help='Override cfg.seed for this build only.')
     args = parser.parse_args(argv)
@@ -187,9 +193,16 @@ def main(argv: list[str] | None = None) -> int:
         map_yaml, walls_only=True)
 
     plog.info("classifying interior components ...")
-    interior_mask = classify_interior(walls_only_occ, cfg.interior_max_component_cells)
+    interior_mask, ambiguous = classify_interior(
+        walls_only_occ, cfg.interior_max_component_cells)
     n_interior = int(interior_mask.sum())
     plog.info(f"interior cells: {n_interior} / {int(walls_only_occ.sum())} walls-only")
+
+    if ambiguous and not args.allow_ambiguous:
+        print(f"error: ambiguous component(s) {ambiguous} within ±20% of cutoff "
+              f"{cfg.interior_max_component_cells}; rerun with --allow-ambiguous",
+              file=sys.stderr)
+        return 2
 
     # Interior must be a subset of full occupancy (no free cell is interior).
     assert not (interior_mask & ~full_occupied).any(), (

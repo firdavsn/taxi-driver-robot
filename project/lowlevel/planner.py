@@ -572,6 +572,10 @@ class Planner:
         self._prm_ensure_cached()
         return self._prm_query(start, goal)
 
+    def ensure_prm_cached(self) -> None:
+        """Public wrapper: lets the node's commit timer avoid a private method."""
+        self._prm_ensure_cached()
+
     def _prm_ensure_cached(self) -> None:
         """Build topology if absent; surgical-diff or wipe on world bump.
 

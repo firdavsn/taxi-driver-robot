@@ -222,6 +222,9 @@ class PlannerNode(RclpyNode):
         self.create_timer(1.0 / float(PLANNER_CONFIG.obstacle.robot_layer_hz),
                           self.cb_update_robot_layer,
                           callback_group=self._cg_plan)
+        self.create_timer(1.0 / float(PLANNER_CONFIG.obstacle.commit_hz),
+                          self.cb_commit_belief,
+                          callback_group=self._cg_plan)
 
         self.tfBuffer = tf2_ros.Buffer()
         self.tflisten = tf2_ros.TransformListener(
@@ -307,10 +310,14 @@ class PlannerNode(RclpyNode):
         interior_mask = self._load_interior_mask(ipath, occupied, info, map_yaml)
         perimeter = occupied & ~interior_mask
 
+        obs = PLANNER_CONFIG.obstacle
         world = OccupancyGridWorld.build(
             occupied=perimeter, resolution=info.resolution,
             origin_xy=self.map_origin, clearance_m=self.cfg.clearance_m,
-            commit_threshold=PLANNER_CONFIG.obstacle.logodds_threshold)
+            commit_threshold=obs.logodds_threshold,
+            l_promote=obs.l_promote, l_demote=obs.l_demote,
+            n_promote=obs.n_promote, n_demote=obs.n_demote,
+            logodds_min=obs.logodds_min)
         # Do not publish a half-loaded cache-backed planner to cg_plan.
         self.planner = None
         planner = Planner(world, self.logger, self.cfg)
@@ -331,7 +338,6 @@ class PlannerNode(RclpyNode):
                     f"PRM cache mismatch -- rebuild required:\n{e}")
                 raise
         # Seed interior boxes -> dyn layer starts blocked; commit -> _dyn_mask.
-        obs = PLANNER_CONFIG.obstacle
         world.seed_interior(interior_mask, obs.logodds_seed,
                             obs.logodds_min, obs.logodds_max)
         world.commit_belief()
@@ -540,6 +546,20 @@ class PlannerNode(RclpyNode):
             return
         self._accumulate_scan(msg)
 
+    def cb_commit_belief(self) -> None:
+        """commit_hz timer: propagate promote/demote to _dyn_mask remove-only.
+
+        Remove-only (commit_semiperm) so fresh dynamic evidence enters only via
+        the _do_replan path (Q2). Reconnects the roadmap on a demote.
+        """
+        world, planner = self.world, self.planner   # cb_map (_cg_io) rebinds these
+        if world is None or planner is None:         # planner published post load-commit
+            return
+        if not PLANNER_CONFIG.obstacle.use_logodds:
+            return
+        if world.commit_semiperm():
+            planner.ensure_prm_cached()              # Q1: immediate dyn-diff
+
     def _do_replan(self) -> None:
         """Commit log-odds, re-seed PRM, replan; bump dedup on every exit."""
         # Snapshot world/planner/stamp; cb_map (cg_io) can rebind mid-call.
@@ -567,9 +587,9 @@ class PlannerNode(RclpyNode):
             else:
                 robots = 0
 
-            # commit_obstacles wholesale-replaces _dyn_mask; stale evidence drops.
+            # commit_belief wholesale-replaces _dyn_mask; stale evidence drops.
             if obs.use_logodds:
-                blocked = world.commit_obstacles(obs.logodds_threshold)
+                blocked = world.commit_belief()
                 self.logger.debug(
                     f"[replan] {blocked} cells committed, {robots} robot cell(s)")
             else:
@@ -683,6 +703,7 @@ class PlannerNode(RclpyNode):
         hu_all = ((xm - self.world.ox) / self.world.res).astype(np.intp)
         hv_all = ((ym - self.world.oy) / self.world.res).astype(np.intp)
         free_arrays: list[np.ndarray] = []
+        free_uv = np.empty((0, 2), np.intp)     # pre-init: empty-scan branch reads it
         for hu_i, hv_i in zip(hu_all, hv_all):
             cells = self.world._bresenham(ou, ov, int(hu_i), int(hv_i))[:-1]
             if cells:
@@ -699,10 +720,32 @@ class PlannerNode(RclpyNode):
             lo=obs.logodds_min, hi=obs.logodds_max)
 
         # +hit only at dyn hits (free, away from static walls) -- walls must not
-        # pollute _dyn_mask.
-        return self.world.accumulate_scan_logodds(
-            xm[keep], ym[keep], obs.logodds_hit,
+        # pollute _dyn_mask. Drop hits under _robot_mask so a TTL-cleared but
+        # still-present robot can't self-promote into a phantom (mandatory guard).
+        # Reuse hu_all/hv_all[keep] (already computed above), not a re-divide.
+        hx, hy = xm[keep], ym[keep]
+        hu_k, hv_k = hu_all[keep], hv_all[keep]
+        in_b = ((hu_k >= 0) & (hu_k < self.world.W)
+                & (hv_k >= 0) & (hv_k < self.world.H))
+        not_robot = np.ones(hx.shape, dtype=bool)
+        not_robot[in_b] = ~self.world._robot_mask[hv_k[in_b], hu_k[in_b]]
+        n_hit = self.world.accumulate_scan_logodds(
+            hx[not_robot], hy[not_robot], obs.logodds_hit,
             lo=obs.logodds_min, hi=obs.logodds_max)
+
+        # Promote/demote FSM AFTER hit+decay accumulation (spec §5.3): a cell hit
+        # this scan reflects in promote, and a swept-free cell also reinforced
+        # this scan won't spuriously increment demote. swept_free from the
+        # ray-free (u,v) cells -- bresenham can step OOB if the hit target is off
+        # the grid, so clip before indexing.
+        swept_free = np.zeros((self.world.H, self.world.W), dtype=bool)
+        if free_uv.size:
+            fu, fv = free_uv[:, 0], free_uv[:, 1]
+            ib = ((fu >= 0) & (fu < self.world.W)
+                  & (fv >= 0) & (fv < self.world.H))
+            swept_free[fv[ib], fu[ib]] = True             # [v, u] -> [row, col]
+        self.world.update_tiers(swept_free)
+        return n_hit
 
     def _try_plan(self, goal_msg: PoseStamped,
                   planner: Planner | None = None) -> list[PNode] | None:
