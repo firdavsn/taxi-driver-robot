@@ -271,21 +271,25 @@ class OccupancyGridWorld:
             self._logodds[v, u] = np.clip(self._logodds[v, u], lo, hi)
         return int(in_b.sum())
 
-    def decay_logodds(self, step: float,
+    def decay_logodds(self, step: float, semiperm_step: float = 0.0,
                       lo: float | None = None,
                       hi: float | None = None) -> None:
-        """Ambient time-decay: subtract `step` from all log-odds cells EXCEPT _semiperm.
+        """Ambient time-decay: subtract `step` from non-semiperm cells, `semiperm_step` from semiperm.
 
-        Semi-permanent cells (seeded or promoted) never ambiently fade (known
-        boxes shouldn't evaporate from inattention); they clear only via
-        observed-free ray decay (accumulate_scan_logodds w/ negative l_hit) +
-        the update_tiers demote gate. When _semiperm is all-False (default /
-        un-seeded worlds), ~_semiperm is all-True -> decays everything,
-        preserving prior behavior. No-op if step==0; clamps to [lo, hi] if given.
+        Two rates so semi-permanent cells fade SLOWLY (semiperm_step << step):
+        real walls re-observed each scan get +logodds_hit, which outpaces the
+        slow rate, so they persist; only persistently-unobserved (occluded /
+        unreachable) semiperm fades below threshold and stops blocking -- this
+        unsticks a robot boxed in by false/stale semiperm. semiperm_step=0.0
+        (default) reproduces the legacy "semiperm never ambiently fades"
+        behavior. No-op if both steps 0; clamps to [lo, hi] if given.
         """
-        if step == 0.0:
+        if step == 0.0 and semiperm_step == 0.0:
             return
-        self._logodds[~self._semiperm] -= np.float32(step)
+        if step:
+            self._logodds[~self._semiperm] -= np.float32(step)
+        if semiperm_step:
+            self._logodds[self._semiperm] -= np.float32(semiperm_step)
         if lo is not None or hi is not None:
             np.clip(self._logodds, lo, hi, out=self._logodds)
 

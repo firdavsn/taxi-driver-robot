@@ -747,6 +747,7 @@ class PlannerNode(RclpyNode):
         # Ambient decay: fade ALL cells each scan; occluded phantoms can't get
         # a ray so this is the only mechanism that clears them.
         self.world.decay_logodds(obs.logodds_time_decay,
+                                 semiperm_step=obs.logodds_time_decay_semiperm,
                                  lo=obs.logodds_min, hi=obs.logodds_max)
 
         ou = int((self.start_pt.x() - self.world.ox) / self.world.res)

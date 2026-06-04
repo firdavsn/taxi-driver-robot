@@ -136,15 +136,16 @@ class ObstacleMapConfig:
     # ---- Log-odds path (used only when use_logodds) -------------------------
     scan_count:         int   = 5       # scans / replan window
     max_failed_replans: int   = 3       # consecutive replan failures before /force_restrategize
-    logodds_hit:        float = 0.85    # per-beam increment
+    logodds_hit:        float = 0.50    # per-beam increment
     logodds_decay:      float = 0.20    # per-beam decay (observed-free: beam swept through cell)
-    logodds_time_decay: float = 0.03    # ambient decay applied to ALL cells/scan (fades unseen phantoms)
+    logodds_time_decay: float = 0.03    # ambient decay applied to non-semiperm cells/scan (fades unseen phantoms)
+    logodds_time_decay_semiperm: float = 0.0005  # slow ambient decay for SEMIPERM cells (unsticks occluded false semiperm)
     logodds_threshold:  float = 1.70    # mark-blocked thresh
     logodds_seed:       float = 3.0     # initial log-odds for newly-seeded cells (threshold < seed <= max)
     logodds_min:        float = 0.0     # clamp floor: no "free credit" -> stays responsive
     logodds_max:        float = 6.0     # clamp ceil: cell clears in ~(max-thresh)/decay free sweeps
     wall_margin_m:      float = 0.05    # min EDT dist from static wall (reject loc noise)
-    scan_max_range_m:   float = 1.5     # max lidar range
+    scan_max_range_m:   float = 5.0     # max lidar range
     pub_hz:             float = 1.0     # /obstacle_map pub rate
     # ---- Three-tier promote/demote (semi-permanent obstacles) ---------------
     # Pi-tuned via §7 measurement gate (E1). Strict band ladder enforced below.
@@ -155,7 +156,7 @@ class ObstacleMapConfig:
     commit_hz:          float = 3.0     # commit_semiperm timer rate
     # ---- Localization-quality gate + promote master toggle ------------------
     loc_gate_enabled:        bool  = True   # gate hits+promote on /loc_error (clear-only when pose bad)
-    loc_gate_max_err_m:      float = 0.08   # /loc_error above => no hits, no promote (decay/demote stay)
+    loc_gate_max_err_m:      float = 0.07   # /loc_error above => no hits, no promote (decay/demote stay)
     enable_semiperm_promote: bool  = True   # False => dyn never promotes to semiperm
     # ---- Robot-detection layer (TTL-gated /robot_detections disks) ----------
     robot_layer_hz:     float = 5.0     # _robot_mask recompute rate (populate + TTL clear)
@@ -417,7 +418,7 @@ class TrajoptNodeConfig:
 @dataclass
 class BrainNodeConfig:
     """Strategy / waypoint-selection node (brain.py)."""
-    play_game:        bool  = True      # master switch; False = brain silent (no goals/markers/target)
+    play_game:        bool  = False      # master switch; False = brain silent (no goals/markers/target)
     tick_hz:          float = 2.0       # decision-loop rate
     goal_dedup_tol_m: float = 0.05      # don't republish goal if within tol
     capacity:         int   = 2         # max simultaneous passengers; DFS enforces load <= capacity
@@ -489,9 +490,9 @@ class DetectorNodeConfig:
 
     # ---- Per-track NMS association (rev 3 tracker) ----
     assoc_dist_m:             float = 0.15    # fresh<->track max match dist (per-scan motion budget; @10Hz=1.5m/s, @5.5Hz=0.83m/s)
-    min_count:                int   = 3       # track needs N matches to publish
-    max_gap_s:                float = 0.8     # max gap btwn matches; also emission staleness cap
-    track_history_window_s:   float = 1.5     # cap per-track history age
+    min_count:                int   = 5       # track needs N matches to publish
+    max_gap_s:                float = 0.3     # max gap btwn matches; also emission staleness cap
+    track_history_window_s:   float = 2.0     # cap per-track history age
     track_drop_timeout_s:     float = 1.0     # drop track after this much silence
     max_tracked_robots:       int   = 3       # cap output PoseArray length
 
