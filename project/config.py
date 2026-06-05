@@ -67,7 +67,7 @@ class PlannerConfig:
     # camera covers more wall face on arrival. False = plain nearest_free snap
     # (use when standoff lands in dyn-occupied region + planner keeps aborting).
     use_ride_standoff: bool  = True
-    ride_standoff_m:   float = 0.1
+    ride_standoff_m:   float = 0.15
 
     # ---- Cache load -----
     # Pre-built roadmap; None = build fresh on 1st plan().
