@@ -18,7 +18,7 @@ import math
 class PlannerConfig:
     """Lazy-PRM knobs. Defaults are project live values."""
     # PRM topology
-    prm_n_samples:       int   = 1_500
+    prm_n_samples:       int   = 1_000
     prm_k_neighbors:     int   = 15
     connect_step:        float = 0.05        # local-planner substep [m]
     # EDT cost bias: cost *= 1 + alpha*exp(-(dmin-clr)/scale); pushes paths off walls. alpha=0 disables.
@@ -40,7 +40,7 @@ class PlannerConfig:
     sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
     sampler_bias_exponent: float = 2.0       # legacy/unused by FPS medial sampler; kept for cache-hash stability
     sampler_offaxis_frac:  float = 0.15      # medial_axis: frac of budget placed off-axis (room fill)
-    seed: int | None = 0
+    seed: int | None = 42
     prm_max_nodes:       int   = 2_500        # hard cap on total PRM nodes
 
     # ---- Arrival-corridor edge filter ----
@@ -56,7 +56,7 @@ class PlannerConfig:
     # ---- Alley-dense supplementary sampling ----
     # 2nd pass: disc-convolve occ -> alley mask, draw extra jittered samples there.
     # Adds connectivity in tight gaps where uniform/medial under-samples. Grid worlds only.
-    alley_dense_sampling:   bool  = True   # FPS medial backbone covers alleys; on => re-clumps. Kept for 'uniform'.
+    alley_dense_sampling:   bool  = False   # FPS medial backbone covers alleys; on => re-clumps. Kept for 'uniform'.
     alley_density_radius_m: float = 0.4     # ~half alley width in this arena; disc-kernel radius [m]
     alley_density_thresh:   float = 0.25    # frac-occupied thresh (0-1)
     alley_extra_samples:    int   = 500
@@ -67,7 +67,7 @@ class PlannerConfig:
     # camera covers more wall face on arrival. False = plain nearest_free snap
     # (use when standoff lands in dyn-occupied region + planner keeps aborting).
     use_ride_standoff: bool  = True
-    ride_standoff_m:   float = 0.2
+    ride_standoff_m:   float = 0.1
 
     # ---- Cache load -----
     # Pre-built roadmap; None = build fresh on 1st plan().
