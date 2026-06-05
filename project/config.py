@@ -239,9 +239,9 @@ class AutoDriveCorridorConfig:
     # Hard-stop zone shape (any hit inside -> fwd/rev_clear=False immediately).
     # slow_start_m is the axial extent; shape controls lateral boundary.
     hard_stop_shape:             CorridorShape = CorridorShape.HOURGLASS
-    hard_stop_halfwidth_m:       float = 0.135   # rectangle/ellipse lateral half-width
-    hard_stop_waist_halfwidth_m: float = 0.14   # hourglass: half-width at x=0
-    hard_stop_outer_halfwidth_m: float = 0.155   # hourglass: half-width at x=slow_start_m
+    hard_stop_halfwidth_m:       float = 0.01   # rectangle/ellipse lateral half-width
+    hard_stop_waist_halfwidth_m: float = 0.01   # hourglass: half-width at x=0
+    hard_stop_outer_halfwidth_m: float = 0.01   # hourglass: half-width at x=slow_start_m
 
 
 @dataclass
@@ -395,7 +395,7 @@ class AutoDriveNodeConfig:
 class LocalizeNodeConfig:
     """Map-based scan-matching localize."""
     map: MapConfig = field(default_factory=MapConfig)
-    outlier_dist_m:        float = 0.1      # outlier rejection [m]
+    outlier_dist_m:        float = 0.125      # outlier rejection [m]
     t_localize_s:          float = 0.5       # LPF time const on map->odom delta
     scan_stride:           int   = 3         # process every Nth scan pt
     weighted_scan:         bool  = True      # weight pts by range in LSQ
