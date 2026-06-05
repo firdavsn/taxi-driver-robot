@@ -420,7 +420,7 @@ class PlannerNodeConfig:
     # clearance_m must exceed AutoDriveCorridorConfig.halfwidth_m.
     planner: PlannerConfig = field(default_factory=PlannerConfig)
     allow_replan: bool = True            # False => obstacle map stays static-only
-    prm_viz_period_s: float = 8.0       # /prm_samples_markers re-broadcast [s] -- negative will prevent publication entirely
+    prm_viz_period_s: float = -1       # /prm_samples_markers re-broadcast [s] -- negative will prevent publication entirely
     prm_data_period_s: float = 7.0       # /prm_graph (brain data) re-broadcast [s]
 
 
