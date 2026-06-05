@@ -127,6 +127,10 @@ class DriveController:
         # Rising-edge gate-fire flag for diag log (collision postmortem).
         self._gate_blocked_prev: bool = False
 
+        # Loc-hold gate: latest /loc_error (None until first msg) + edge-trigger.
+        self._loc_error: float | None = None
+        self._loc_hold_prev: bool = False
+
         # Bumps on set_path/giveup; planner gates BLOCKED-trigger on match.
         self.path_id: int = 0
 
@@ -259,6 +263,19 @@ class DriveController:
         self.x, self.y, self.theta = x, y, theta
         self._odom_from_path = odom_from_path
 
+        # Loc-hold: freeze before any cmd/gate/watchdog so a deliberate hold isn't
+        # mistaken for no-progress; full freeze (wz too) -- no spin while unlocalized.
+        if self._loc_hold_active():
+            self.vx_des = self.wz_des = 0.0
+            if not self._loc_hold_prev:
+                self.log.warn(f"[loc-hold] holding: loc_error={self._loc_error} "
+                              f"> {self.cfg.loc_hold_max_err_m} (or None); vx=wz=0")
+            self._loc_hold_prev = True
+            return (0.0, 0.0)
+        if self._loc_hold_prev:
+            self.log.info("[loc-hold] released; loc good")
+        self._loc_hold_prev = False
+
         vx, wz = self._compute_cmd_vel(now_s)
         self.vx_des = vx
         self.wz_des = wz
@@ -318,6 +335,16 @@ class DriveController:
 
     def set_brain_in_detect(self, v: bool) -> None:
         self._brain_in_detect = v
+
+    def set_loc_error(self, err: float) -> None:
+        self._loc_error = err
+
+    def _loc_hold_active(self) -> bool:
+        """Freeze motion while loc unreliable; None (no msg yet) => hold."""
+        c = self.cfg
+        if not c.loc_hold_enabled:
+            return False
+        return self._loc_error is None or self._loc_error > c.loc_hold_max_err_m
 
     def _apply_repulsion(self, vx: float, wz: float) -> tuple[float, float]:
         """Bias wz via bot-frame Fy: Δwz = sign(vx)*alpha_w*Fy.

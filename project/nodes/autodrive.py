@@ -30,7 +30,7 @@ from rclpy.qos                  import QoSProfile, DurabilityPolicy
 from geometry_msgs.msg          import Twist, PoseStamped, PoseArray
 from nav_msgs.msg               import Odometry, Path
 from sensor_msgs.msg            import LaserScan
-from std_msgs.msg               import Bool, Float64MultiArray, Int32MultiArray, String
+from std_msgs.msg               import Bool, Float32, Float64MultiArray, Int32MultiArray, String
 from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
@@ -97,6 +97,9 @@ class AutoDriveNode(Node):
             callback_group=slowgroup)
         self.create_subscription(
             String, 'brain/fsm_state', self.cb_brain_state, 10,
+            callback_group=slowgroup)
+        self.create_subscription(
+            Float32, 'loc_error', self.cb_loc_error, 10,
             callback_group=slowgroup)
 
         if AUTODRIVE_CONFIG.driving_strategy == 'trajopt':
@@ -218,6 +221,10 @@ class AutoDriveNode(Node):
     def cb_brain_state(self, msg: String) -> None:
         """brain/fsm_state: suppress wall repulsion while brain is in DETECT."""
         self.ctrl.set_brain_in_detect(msg.data == 'DETECT')
+
+    def cb_loc_error(self, msg: Float32) -> None:
+        """/loc_error -> ctrl loc-hold gate."""
+        self.ctrl.set_loc_error(float(msg.data))
 
     def cb_goal(self, msg: PoseStamped) -> None:
         """/goal_pose (disabled): stash goal (conv to odom via TF)."""
