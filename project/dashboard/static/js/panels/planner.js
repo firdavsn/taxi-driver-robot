@@ -14,7 +14,7 @@ export default class PlannerPanel extends PanelBase {
     {name: '/dynamic_obstacles_markers'},
     {name: '/trajopt/qp_infeasible'}, {name: '/trajopt/traj_states'},
     {name: '/trajopt/diag'},
-    {name: '/pose_estimate'},
+    {name: '/pose'},
   ];
   static defaultPlacement = 'hero';
 
@@ -112,7 +112,7 @@ export default class PlannerPanel extends PanelBase {
   }
 
   _inferState() {
-    const now = (this._lastByTopic.get('/pose_estimate')?.last_seen) || 0;
+    const now = (this._lastByTopic.get('/pose')?.last_seen) || 0;
     const qp = this._lastByTopic.get('/trajopt/qp_infeasible')?.last_msg;
     if (qp?.data === true) return 'INFEASIBLE';
     const hasPath = this._lastByTopic.has('/path');
@@ -184,7 +184,7 @@ export default class PlannerPanel extends PanelBase {
     }
 
     // robot
-    const pose = this._lastByTopic.get('/pose_estimate')?.last_msg?.pose?.position;
+    const pose = this._lastByTopic.get('/pose')?.last_msg?.pose?.position;
     if (pose) {
       ctx.fillStyle = '#3fb950';
       const [px, py] = project(pose.x, pose.y);

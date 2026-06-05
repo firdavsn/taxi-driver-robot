@@ -361,7 +361,7 @@ All commands below run from repo root (`/Users/firdavs/Documents/me169`).
           # subs
           self.create_subscription(GameState,  'game_state',  self.cb_game, 10)
           self.create_subscription(TaxiState,  'taxi_state',  self.cb_taxi, 10)
-          self.create_subscription(PoseStamped,'pose_estimate', self.cb_pose, 10)
+          self.create_subscription(PoseStamped,'pose', self.cb_pose, 10)
           self.create_subscription(MarkerArray,'/prm_samples_markers',
                                    self.cb_prm, 10)
           self.create_subscription(PoseWithCovarianceStamped, 'initialpose',

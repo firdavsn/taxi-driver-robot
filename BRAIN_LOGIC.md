@@ -12,7 +12,7 @@ where the current `/picked_up` deadlock lives.
 ROS world
   ├─ /game_state     (GameState)   ─┐
   ├─ /taxi_state     (TaxiState)    │  BrainNode (brain.py)
-  ├─ /pose_estimate  (PoseStamped)  │  thin ROS shell
+  ├─ /pose  (PoseStamped)  │  thin ROS shell
   ├─ /prm_samples_markers           │   • stores latest msgs
   ├─ /initialpose                   │   • builds WorldSnapshot + Events
   └─ /picked_up      (Int64)  ──────┘   • calls BrainLogic.step()
@@ -110,7 +110,7 @@ tick()
 
 Assembles `WorldSnapshot` from cached messages:
 
-- `pose` — latest `(x, y)` from `/pose_estimate`
+- `pose` — latest `(x, y)` from `/pose`
 - `game_rides` — latest `GameState.rides` lifted to `Ride` dataclasses,
   aged by `(now - game_state_rx_s)` so time-left is fresh
 - `cab_rides` — latest `TaxiState.rides` (or `[]` if no taxi state yet)

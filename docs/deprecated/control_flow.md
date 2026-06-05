@@ -26,7 +26,7 @@ The system is split between an **onboard** Raspberry Pi (the robot) and an optio
 |     |                  |     plan     |---/path---+                    |
 |     |                  +-----+--------+           |                    |
 |     |                        ^                    v                    |
-|     |  /pose_estimate        |              +-----------+              |
+|     |  /pose        |              +-----------+              |
 |     |    +-------------------+              | autodrive |--+           |
 |     v    |                                  +-----+-----+  |           |
 |   +----------+                                    ^        |           |
@@ -47,7 +47,7 @@ The system is split between an **onboard** Raspberry Pi (the robot) and an optio
 |                    +--- encoders (GPIO quadrature) / gyro (I2C 0x68)   |
 +------------------------------------------------------------------------+
                                     ^
-                                    | /path, /odom, /pose_estimate, /obstacle_map
+                                    | /path, /odom, /pose, /obstacle_map
                                     v
 +------------------------------------------------------------------------+
 |                          OFFBOARD (Laptop, if OFFLOAD=True)            |
@@ -110,7 +110,7 @@ Body-kinematics bridge. Converts twists ↔ wheel velocities and integrates pose
 Lidar scan-to-map registration. Refines the dead-reckoned `odom → base` chain by emitting `map → odom`.
 
 - **Subscribes:** `/odom` (fast group, 50 Hz), `/scan` (slow group, 1 Hz), `/initialpose` (RViz, debug), `/map` (TRANSIENT_LOCAL).
-- **Publishes:** **`map → odom` TF**, static **`map → grid` TF**, `/pose_estimate` (PoseStamped, map frame), `/visualization_marker_array` (debug overlays).
+- **Publishes:** **`map → odom` TF**, static **`map → grid` TF**, `/pose` (PoseStamped, map frame), `/visualization_marker_array` (debug overlays).
 - **Algorithm:**
   1. On `/map` arrival, precompute a sparse wall-cell set and a nearest-wall lookup grid (EDT) via [lowlevel/world.py](src/project/project/lowlevel/world.py).
   2. On each `/scan`: project points to map frame using the cached odom→lidar TF, stride for efficiency, match against the wall set with the lookup grid, run weighted least-squares (optionally weighted by range), and update `map → odom` via an exponential LPF with time-constant `t_localize_s`.
@@ -120,7 +120,7 @@ Lidar scan-to-map registration. Refines the dead-reckoned `odom → base` chain 
 
 Other-robot detection from lidar. The other bots carry a thin tower (~3.5 cm radius) that produces a distinctive arc in the scan.
 
-- **Subscribes:** `/pose_estimate`, `/scan` (slow group), `/map`.
+- **Subscribes:** `/pose`, `/scan` (slow group), `/map`.
 - **Publishes:** `/robot_detections` (PoseArray, map frame), `/robot_detections_markers` (orange disks for RViz).
 - **Pipeline:**
   1. Project the scan to a 2.5 m bot-centered mask at 5 cm resolution.
@@ -133,7 +133,7 @@ Other-robot detection from lidar. The other bots carry a thin tower (~3.5 cm rad
 
 Lazy-PRM global planner with dynamic obstacle accumulation. Drives replanning when autodrive reports it is blocked.
 
-- **Subscribes:** `/pose_estimate`, `/planner_goal_pose`, `/map`, `/initialpose` (debug), `/autodrive_status` (Int32MultiArray = `[state_code, path_id]`), `/scan` (for obstacle accumulation).
+- **Subscribes:** `/pose`, `/planner_goal_pose`, `/map`, `/initialpose` (debug), `/autodrive_status` (Int32MultiArray = `[state_code, path_id]`), `/scan` (for obstacle accumulation).
 - **Publishes:** `/path` (Path, TRANSIENT_LOCAL), `/obstacle_map` (OccupancyGrid, 1 Hz), `/obstacle_map_markers`, `/prm_samples_markers`.
 - **Replan state machine** (described in §5.2): IDLE → COLLECTING → PLANNING → IDLE.
 - **PRM core** (from [lowlevel/planner.py](src/project/project/lowlevel/planner.py)): 500 samples, 15 neighbors, 0.05 m local-planner step, clearance 0.20 m. Includes **alley-dense supplemental sampling** (200 extra in narrow corridors), **medial-axis bias** (sample on the EDT ridge), and **clearance-biased edge cost** to keep paths centered.
@@ -151,7 +151,7 @@ The autonomous driving controller. Consumes `/path` and emits `/cmd_vel` at the 
 
 MPC trajectory optimizer. Solves an SQP over a 30-step, 0.25 s horizon (7.5 s lookahead) at 10 Hz. Lives offboard when `OFFLOAD=True`.
 
-- **Subscribes:** `/odom`, `/pose_estimate`, `/path` (TRANSIENT_LOCAL), `/obstacle_map` (TRANSIENT_LOCAL).
+- **Subscribes:** `/odom`, `/pose`, `/path` (TRANSIENT_LOCAL), `/obstacle_map` (TRANSIENT_LOCAL).
 - **Publishes:** `/trajopt/traj_states` (Path), `/trajopt/traj_controls` (Float64MultiArray = `[v0,w0,…,v_{N-1},w_{N-1}]`), `/trajopt/qp_infeasible` (Bool), `/trajopt/markers`, `/trajopt/ref_markers`.
 - The math (kinematics + Jacobians + obstacle constraints + OSQP solve) lives in [lowlevel/trajopt_solver.py](src/project/project/lowlevel/trajopt_solver.py). See §5.3.
 
@@ -297,7 +297,7 @@ y_{k+1}     = y_k + v·dt·sinc(w·dt/2)·sin(θ_k + w·dt/2)
 | `/stationary` | Bool | `wheelcontrol` (`plus`) | `odometry`, `localize` |
 | `/cmd_vel` | Twist | `autodrive` | `odometry` |
 | `/odom` | Odometry | `odometry` | `autodrive`, `plan`, `detect`, `trajopt`, `localize` |
-| `/pose_estimate` | PoseStamped | `localize` | `autodrive`, `plan`, `detect`, `trajopt` |
+| `/pose` | PoseStamped | `localize` | `autodrive`, `plan`, `detect`, `trajopt` |
 | `/scan` | LaserScan | (lidar driver) | `autodrive`, `plan`, `localize`, `detect` |
 | `/map` | OccupancyGrid | `map_server` | `plan`, `localize`, `detect`, `trajopt` |
 | `/path` | Path | `plan` | `autodrive`, `trajopt` |
@@ -325,7 +325,7 @@ y_{k+1}     = y_k + v·dt·sinc(w·dt/2)·sin(θ_k + w·dt/2)
 A single user-initiated goal walked through every layer of the stack:
 
 1. **User clicks goal in RViz** → publishes `/planner_goal_pose` (map frame).
-2. **`plan`** receives the goal, clears the dynamic obstacle map (new episode), and runs PRM from `/pose_estimate` to the goal. Publishes `/path`.
+2. **`plan`** receives the goal, clears the dynamic obstacle map (new episode), and runs PRM from `/pose` to the goal. Publishes `/path`.
 3. **`autodrive`** receives `/path`, queues the waypoints, and pops the first one into `self.goal`. Each `/odom` tick (~50 Hz):
    - Computes `(vx, wz)` toward `self.goal` via the configured strategy.
    - Runs the corridor gate against the latest `/scan`; zeros `vx` if blocked.
@@ -337,7 +337,7 @@ A single user-initiated goal walked through every layer of the stack:
    - Re-runs PRM (lazy edges re-validated against the new EDT), publishes a fresh `/path`.
 5. **`odometry`** converts each `/cmd_vel` `(vx, wz)` to `/wheel_command` `[lψ̇, rψ̇]` via inverse kinematics.
 6. **`wheelcontrol`** runs its 200 Hz servo loop: encoder read → velocity feedback → PWM → I2C motor driver. Reports `/wheel_state` at 50 Hz, closing the loop back to `odometry`.
-7. **`localize`** continuously refines `map → odom` from `/scan` ↔ map matching, so all downstream consumers see a drift-corrected `/pose_estimate`.
+7. **`localize`** continuously refines `map → odom` from `/scan` ↔ map matching, so all downstream consumers see a drift-corrected `/pose`.
 8. **`detect`** reports nearby other-robot detections; `plan` inflates them into the obstacle map.
 9. **`trajopt`** (if enabled) runs the SQP/MPC loop at 10 Hz and publishes `/trajopt/traj_states`, `/trajopt/traj_controls`, `/trajopt/qp_infeasible`. **`autodrive`** in `trajopt` strategy tracks the MPC trajectory; on `qp_infeasible=True` or trajectory timeout it falls back to the configured non-MPC strategy.
 10. **Completion:** the final waypoint is reached within `d_close_m = 0.05 m`, ALIGN brings heading error inside `θ_done = 0.05 rad`, the phase becomes DONE, `/autodrive_status = S_DONE`, `/cmd_vel = (0, 0)`. **`plan`** sees the terminal status and drops the goal back to IDLE.

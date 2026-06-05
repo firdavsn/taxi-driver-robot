@@ -4,7 +4,7 @@ plan.py
 PRM planner + replan loop + MPC tracker node. Logic in lowlevel/.
 
 Node:        /planner
-Subscribe:   /pose_estimate, /planner_goal_pose, /map, /autodrive_status,
+Subscribe:   /pose, /planner_goal_pose, /map, /autodrive_status,
              /scan, /odom, /robot_detections, /initialpose
 Publish:     /path, /obstacle_map, /trajopt/*
 """
@@ -199,7 +199,7 @@ class PlannerNode(RclpyNode):
 
         self.create_subscription(OccupancyGrid, 'map', self.cb_map, latched_qos,
                                  callback_group=self._cg_io)
-        self.create_subscription(PoseStamped, 'pose_estimate', self.cb_pose, 10,
+        self.create_subscription(PoseStamped, 'pose', self.cb_pose, 10,
                                  callback_group=self._cg_io)
         self.create_subscription(PoseStamped, 'planner_goal_pose', self.cb_goal, 10,
                                  callback_group=self._cg_plan)

@@ -7,7 +7,7 @@ export default class LocalizePanel extends PanelBase {
   static id = 'localize';
   static displayName = 'localize';
   static topics = [
-    {name: '/pose_estimate'},
+    {name: '/pose'},
     {name: '/visualization_marker_array'},   // shared RViz topic; filter by ns
     {name: '/odom'},
   ];
@@ -15,7 +15,7 @@ export default class LocalizePanel extends PanelBase {
 
   renderSummary() {
     this.body.innerHTML = '';
-    const pose = this._lastByTopic.get('/pose_estimate')?.last_msg?.pose;
+    const pose = this._lastByTopic.get('/pose')?.last_msg?.pose;
     const odom = this._lastByTopic.get('/odom')?.last_msg?.pose?.pose;
 
     const readout = document.createElement('div');
@@ -44,7 +44,7 @@ export default class LocalizePanel extends PanelBase {
     const {ctx, w, h} = createCanvas(this.body, {width: 120, height: 100});
     ctx.fillStyle = '#1a1a1a'; ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = '#3fb950'; ctx.lineWidth = 1;
-    const cov = this._lastByTopic.get('/pose_estimate')?.last_msg?.pose?.covariance;
+    const cov = this._lastByTopic.get('/pose')?.last_msg?.pose?.covariance;
     if (Array.isArray(cov) && cov.length >= 8) {
       const sx = Math.sqrt(Math.max(cov[0], 1e-6)) * 50;
       const sy = Math.sqrt(Math.max(cov[7], 1e-6)) * 50;

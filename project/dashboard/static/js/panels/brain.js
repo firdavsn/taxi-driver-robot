@@ -47,7 +47,7 @@ export default class BrainPanel extends PanelBase {
   // Only subscribe to topics the panel actually renders. /brain/status carries
   // recent_pickups in its JSON, so subscribing to /picked_up here would just
   // trigger redundant full DOM rebuilds. The map canvas was removed, so the
-  // panel no longer needs /pose_estimate either (50 Hz -> wasted re-renders).
+  // panel no longer needs /pose either (50 Hz -> wasted re-renders).
   static topics = [
     {name: '/brain/status'},
     {name: '/game_state'},

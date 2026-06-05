@@ -255,7 +255,7 @@
       <path class="edge" d="M136,224 L180,160" marker-end="url(#ah)"/>
       <path class="edge" d="M136,232 L180,308" marker-end="url(#ah)"/>
       <path class="edge" d="M304,143 L452,140" marker-end="url(#ah)"/>
-      <text class="elab" x="360" y="134">/pose_estimate</text>
+      <text class="elab" x="360" y="134">/pose</text>
       <path class="edge" d="M304,310 L452,150" marker-end="url(#ah)"/>
       <text class="elab" x="330" y="240">/robot_detections</text>
       <!-- scan to autodrive -->
@@ -278,7 +278,7 @@
       <path class="edge dn" d="M540,452 L532,170" marker-end="url(#aho)"/>
       <text class="elab" x="438" y="300" fill="#ffb454">/path · /trajopt/*</text>
       <path class="edge up" d="M360,346 C400,420 430,452 458,476" marker-end="url(#ahb)"/>
-      <text class="elab" x="300" y="430" fill="#5aa9ff">/pose_estimate · /odom</text>
+      <text class="elab" x="300" y="430" fill="#5aa9ff">/pose · /odom</text>
       <text class="elab" x="332" y="446" fill="#5aa9ff">/scan · /robot_detections</text>
       <path class="edge dn" d="M214,470 L230,166" marker-end="url(#aho)"/>
       <text class="elab" x="150" y="320" fill="#ffb454">/map</text>
@@ -336,13 +336,13 @@
       <h4>localize <span class="pill pi">Pi</span></h4>
       <div class="role">Lidar scan-to-map registration (weighted LSQ, LPF). Emits the drift-correcting <code>map→odom</code>.</div>
       <div class="io"><b>sub</b> <span class="pill topic">/odom</span> <span class="pill topic">/scan</span> <span class="pill topic">/map</span> <span class="pill topic">/initialpose</span><br>
-      <b>pub</b> <span class="pill topic">map→odom TF</span> <span class="pill topic">/pose_estimate</span></div>
+      <b>pub</b> <span class="pill topic">map→odom TF</span> <span class="pill topic">/pose</span></div>
     </div>
 
     <div class="card">
       <h4>detect <span class="pill pi">Pi</span></h4>
       <div class="role">Other-robot detection from lidar (Kasa circle fit, RMS-gated, wall-filtered, debounced). Inflates tower→body radius (3.5→15 cm).</div>
-      <div class="io"><b>sub</b> <span class="pill topic">/pose_estimate</span> <span class="pill topic">/scan</span> <span class="pill topic">/map</span><br>
+      <div class="io"><b>sub</b> <span class="pill topic">/pose</span> <span class="pill topic">/scan</span> <span class="pill topic">/map</span><br>
       <b>pub</b> <span class="pill topic">/robot_detections</span></div>
     </div>
 
@@ -357,7 +357,7 @@
     <div class="card" style="border-color:#3a4a3f">
       <h4>plan <span class="pill off">offboard</span> <span class="pill new">+ MPC merged</span></h4>
       <div class="role">Lazy-PRM global planner with dynamic obstacle accumulation, <b>plus the MPC</b> (formerly the <code>trajopt</code> node). The MPC reads the planner's in-memory <code>world</code> + just-computed path directly — no <code>/obstacle_map</code> or <code>/path</code> round-trip — and is gated on the trajopt strategy.</div>
-      <div class="io"><b>sub</b> <span class="pill topic">/pose_estimate</span> <span class="pill topic">/planner_goal_pose</span> <span class="pill topic">/map</span> <span class="pill topic">/autodrive_status</span> <span class="pill topic">/scan</span> <span class="pill topic">/odom</span> <span class="pill topic">/initialpose</span><br>
+      <div class="io"><b>sub</b> <span class="pill topic">/pose</span> <span class="pill topic">/planner_goal_pose</span> <span class="pill topic">/map</span> <span class="pill topic">/autodrive_status</span> <span class="pill topic">/scan</span> <span class="pill topic">/odom</span> <span class="pill topic">/initialpose</span><br>
       <b>pub</b> <span class="pill topic">/path</span> <span class="pill topic">/obstacle_map</span> <span class="pill topic">/trajopt/traj_states</span> <span class="pill topic">/trajopt/traj_controls</span> <span class="pill topic">/trajopt/qp_infeasible</span> <span class="pill topic">/trajopt/markers</span> <span class="pill topic">/trajopt/ref_markers</span></div>
     </div>
 
@@ -391,7 +391,7 @@
     <tr><td><code>/stationary</code></td><td>Bool</td><td>wheelcontrol (plus)</td><td>odometry, localize</td></tr>
     <tr><td><code>/cmd_vel</code></td><td>Twist</td><td>autodrive</td><td>odometry</td></tr>
     <tr><td><code>/odom</code></td><td>Odometry</td><td>odometry</td><td>autodrive, localize, plan, detect</td></tr>
-    <tr><td><code>/pose_estimate</code></td><td>PoseStamped</td><td>localize</td><td>autodrive, plan, detect</td></tr>
+    <tr><td><code>/pose</code></td><td>PoseStamped</td><td>localize</td><td>autodrive, plan, detect</td></tr>
     <tr><td><code>/scan</code></td><td>LaserScan</td><td>(lidar driver)</td><td>autodrive, localize, detect, plan</td></tr>
     <tr><td><code>/map</code></td><td>OccupancyGrid</td><td>map_server</td><td>localize, detect, plan</td></tr>
     <tr><td><code>/path</code></td><td>Path</td><td>plan</td><td>autodrive</td></tr>
@@ -415,7 +415,7 @@
   <h2><span class="n">§5</span>End-to-end pipeline</h2>
   <ol>
     <li><b>User clicks a goal</b> in RViz → <code>/planner_goal_pose</code> (map frame).</li>
-    <li><b>plan</b> clears the dynamic obstacle map (new episode) and runs PRM from <code>/pose_estimate</code> to the goal → publishes <code>/path</code>, and seeds its MPC with the same waypoints.</li>
+    <li><b>plan</b> clears the dynamic obstacle map (new episode) and runs PRM from <code>/pose</code> to the goal → publishes <code>/path</code>, and seeds its MPC with the same waypoints.</li>
     <li><b>autodrive</b> queues <code>/path</code>, pops the first waypoint, and each <code>/odom</code> tick (~50 Hz) computes <code>(vx, wz)</code> via the active strategy, runs the corridor gate against the latest <code>/scan</code>, and publishes <code>/cmd_vel</code> + <code>/autodrive_status</code>.</li>
     <li><b>plan replan loop</b> — on a rising-edge <code>S_BLOCKED</code> with matching <code>path_id</code>: collect <code>scan_count</code> scans into log-odds, commit → dynamic mask, inflate detected robots, re-run PRM → fresh <code>/path</code>.</li>
     <li><b>odometry</b> converts each <code>/cmd_vel</code> to <code>/wheel_command</code> via inverse kinematics.</li>

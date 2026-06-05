@@ -4,7 +4,7 @@ detect.py
 Scan -> other-bot lidar-tower centers w/ rolling-window debounce.
 
 Node:        /detect
-Subscribe:   /scanplus, /pose_estimate, /odom, /map (TRANSIENT_LOCAL)
+Subscribe:   /scanplus, /pose, /odom, /map (TRANSIENT_LOCAL)
 Publish:     /robot_detections              PoseArray   (stability-gated)
              /robot_detections_markers      MarkerArray
              /raw_robot_detections          PoseArray   (pre-gate; FPs OK)
@@ -66,7 +66,7 @@ class DetectorNode(RclpyNode):
         self.pub_raw_markers = self.create_publisher(
             MarkerArray, 'raw_robot_detections_markers', 1)
         self.create_subscription(
-            PoseStamped, 'pose_estimate', self.cb_pose, 10)
+            PoseStamped, 'pose', self.cb_pose, 10)
         self.create_subscription(Odometry, 'odom', self.cb_odom, 10)
         self.create_subscription(
             LaserScan, 'scanplus', self.cb_scan, 1, callback_group=slowgroup)

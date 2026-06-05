@@ -7,7 +7,7 @@ High-level strategy node (thin ROS shell over BrainLogic FSM).
 Node:        /brain
 Subscribe:   game_state               game_msgs/GameState
              taxi_state               game_msgs/TaxiState
-             pose_estimate            geometry_msgs/PoseStamped
+             pose            geometry_msgs/PoseStamped
              /prm_samples_markers     visualization_msgs/MarkerArray
              initialpose              geometry_msgs/PoseWithCovarianceStamped
              /picked_up               std_msgs/Int64
@@ -99,7 +99,7 @@ class BrainNode(Node):
         _latched = QoSProfile(durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1)
         self.create_subscription(GameState, 'game_state', self.cb_game, 10)
         self.create_subscription(TaxiState, 'taxi_state', self.cb_taxi, 10)
-        self.create_subscription(PoseStamped, 'pose_estimate', self.cb_pose, 10)
+        self.create_subscription(PoseStamped, 'pose', self.cb_pose, 10)
         self.create_subscription(
             Float64MultiArray, '/prm_graph', self.cb_prm_graph, _latched)
         self.create_subscription(

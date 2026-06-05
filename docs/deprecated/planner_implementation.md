@@ -276,7 +276,7 @@ intermediate waypoints introduced by the lattice / sampling.
 | Direction | Topic | Type | Notes |
 |-----------|-------|------|-------|
 | sub | `map` | `nav_msgs/OccupancyGrid` | TRANSIENT_LOCAL latched |
-| sub | `pose_estimate` | `geometry_msgs/PoseStamped` | start pose |
+| sub | `pose` | `geometry_msgs/PoseStamped` | start pose |
 | sub | `planner_goal_pose` | `geometry_msgs/PoseStamped` | goal pose |
 | sub | `initialpose` | `PoseWithCovarianceStamped` | debug click |
 | sub | `path_blocked` | `std_msgs/Bool` | replan trigger |
@@ -349,7 +349,7 @@ PLANNING  --(plan published)-->  IDLE
 2. **`COLLECTING`.** Each `/scan` callback runs `_accumulate_scan`:
 
     - Project beams into the map frame using the cached `start_pt` (the
-      last `/pose_estimate`).
+      last `/pose`).
     - Drop beams that are infinite, out of `[range_min, range_max]`, or
       beyond `OBSTACLE_SCAN_MAX_RANGE`.
     - Filter hits to cells that are (a) free in the static map and

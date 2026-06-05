@@ -347,7 +347,7 @@ x_init = robot_kinematics(
 
 `self.v_cur` and `self.w_cur` are updated by `cb_odom` from the body-frame twist
 of the nav_msgs/Odometry message. `self.x/y/theta` (map frame) come from
-`cb_pose` via the `/pose_estimate` topic published by the localize node.
+`cb_pose` via the `/pose` topic published by the localize node.
 
 **Config knob:** `TRAJOPT_DELAY_S = 0.05 s` (50 ms accounts for typical ROS network
 latency between robot and laptop).

@@ -40,7 +40,7 @@ STATIC_DIR = Path(__file__).parent / 'static'
 
 ALWAYS_ON_TOPICS = [
     '/wheel_state', '/wheel_command', '/wheel_desired',
-    '/odom', '/cmd_vel', '/pose_estimate', '/stationary',
+    '/odom', '/cmd_vel', '/pose', '/stationary',
     '/autodrive_status', '/path', '/trajopt/qp_infeasible',
     '/brain/status',
 ]

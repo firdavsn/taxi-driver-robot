@@ -8,7 +8,7 @@ Node:         /localize
 Subscribe:    /odom, /scan, /initialpose, /map (TRANSIENT_LOCAL)
 TF Listen:    odom -> base, odom -> <lidar_frame>
 TF Broadcast: map -> odom; map -> grid (static)
-Publish:      /visualization_marker_array, /pose_estimate
+Publish:      /visualization_marker_array, /pose
 """
 import traceback
 
@@ -95,7 +95,7 @@ class LocalizeNode(Node):
         self.pubmarker = self.create_publisher(
             MarkerArray, '/visualization_marker_array', qos_profile)
         self.pubpose = self.create_publisher(
-            PoseStamped, '/pose_estimate', 1)
+            PoseStamped, '/pose', 1)
         self.pub_loc_error = self.create_publisher(Float32, '/loc_error', 1)
         self._loc_ready_published: bool = False
         self.pub_loc_ready = self.create_publisher(
@@ -114,15 +114,15 @@ class LocalizeNode(Node):
     # ---- Callbacks (high-level pipelines) ------------------------------------
 
     def cb_odom(self, msg: Odometry) -> None:
-        """/odom: republish pose in map frame as /pose_estimate."""
-        pose_estimate = PoseStamped()
-        pose_estimate.header.stamp    = msg.header.stamp
-        pose_estimate.header.frame_id = 'map'
-        pose_estimate.pose            = self.map2odom * PlanarTransform.fromPose(msg.pose.pose)
-        pose_estimate.pose = pose_estimate.pose.toPose()
+        """/odom: republish pose in map frame as /pose."""
+        pose = PoseStamped()
+        pose.header.stamp    = msg.header.stamp
+        pose.header.frame_id = 'map'
+        pose.pose            = self.map2odom * PlanarTransform.fromPose(msg.pose.pose)
+        pose.pose = pose.pose.toPose()
         self.v = msg.twist.twist.linear.x
         self.w = msg.twist.twist.angular.z
-        self.pubpose.publish(pose_estimate)
+        self.pubpose.publish(pose)
 
 
     def cb_scan(self, msg: LaserScan) -> None:
