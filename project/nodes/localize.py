@@ -10,7 +10,9 @@ TF Listen:    odom -> base, odom -> <lidar_frame>
 TF Broadcast: map -> odom; map -> grid (static)
 Publish:      /visualization_marker_array, /pose
 """
+import time
 import traceback
+from collections import deque
 
 import numpy as np
 import scipy as sp
@@ -98,6 +100,9 @@ class LocalizeNode(Node):
             PoseStamped, '/pose', 1)
         self.pub_loc_error = self.create_publisher(Float32, '/loc_error', 1)
         self._loc_ready_published: bool = False
+        # cb_scan timing diag (stride=1 latency check).
+        self._cb_dur_window: deque = deque(maxlen=100)
+        self._cb_scan_count: int = 0
         self.pub_loc_ready = self.create_publisher(
             Bool, '/loc_ready',
             QoSProfile(durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1))
@@ -127,6 +132,7 @@ class LocalizeNode(Node):
 
     def cb_scan(self, msg: LaserScan) -> None:
         """/scan: pair pts -> walls, viz, broadcast map->odom."""
+        t0 = time.perf_counter()
         current_time_s = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
         dt = current_time_s - self.lidar_scan_t   # ~0.13s typical
         self.lidar_scan_t = current_time_s
@@ -185,6 +191,14 @@ class LocalizeNode(Node):
         self.map2odom = delta_step * self.map2odom
 
         self._broadcast_map2odom(msg.header.stamp)
+
+        self._cb_dur_window.append((time.perf_counter() - t0) * 1e3)   # ms
+        self._cb_scan_count += 1
+        if self._cb_scan_count % 50 == 0:
+            w = self._cb_dur_window
+            self.get_logger().info(
+                f"[cb_scan timing] mean={sum(w)/len(w):.1f}ms max={max(w):.1f}ms "
+                f"scan_dt={dt*1e3:.0f}ms n_pts={n_total}")
 
     def cb_initialpose(self, msg: PoseWithCovarianceStamped) -> None:
         """/initialpose: reset map2odom = base_in_map * odom2base.inv()."""

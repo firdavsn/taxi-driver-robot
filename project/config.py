@@ -381,6 +381,10 @@ class AutoDriveNodeConfig:
     d_close_waypoint_m: float = 0.15    # = MPC d_accept_m; mismatch -> stale-waypt snap
     # Terminal approach: hand last N m to fallback_strategy
     terminal_approach_dist_m: float = 0.30
+    # Loc-hold: freeze (vx=wz=0) until /loc_error good. None (no msg yet) also holds
+    # -> stops latched-path drive on startup before localization converges.
+    loc_hold_enabled:    bool  = True
+    loc_hold_max_err_m:  float = 0.25   # /loc_error above this (or None) => hold
     # Subsystems
     corridor:         AutoDriveCorridorConfig = field(default_factory=AutoDriveCorridorConfig)
     trajopt_consumer: TrajoptConsumerConfig   = field(default_factory=TrajoptConsumerConfig)
