@@ -57,6 +57,7 @@ setup(
             'vel_vs_pwm    = project.scripts.vel_vs_pwm:main',
             'plotwheeldata = project.scripts.plotwheeldata:main',
             'build_map_cache = project.scripts.build_map_cache:main',
+            'cache_taxi_locations = project.scripts.cache_taxi_locations:main',
         ],
     },
 )

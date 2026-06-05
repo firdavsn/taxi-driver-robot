@@ -8,6 +8,7 @@ Subscribe:   /pose_estimate, /planner_goal_pose, /map, /autodrive_status,
              /scan, /odom, /robot_detections, /initialpose
 Publish:     /path, /obstacle_map, /trajopt/*
 """
+import csv
 import os
 import statistics
 import time
@@ -147,6 +148,10 @@ class PlannerNode(RclpyNode):
         # raw_pt -> standoff_pt; pub'd as /ride_standoff_map for brain.py snap.
         # Cleared on cb_map; see cb_game_state for re-insert logic.
         self._standoff_map: dict[tuple[float, float], tuple[float, float]] = {}
+
+        # Aruco taxi (x, y) coords loaded once from cache/taxi_locations.csv;
+        # seeded into cb_game_state's live_set so they're treated as present.
+        self._taxi_locations: set[tuple[float, float]] = self._load_taxi_locations()
 
         # Publish-on-change gates (TRANSIENT_LOCAL latches handle late subs).
         self._last_pub_world_version_obstacle: int = -1
@@ -523,6 +528,29 @@ class PlannerNode(RclpyNode):
         world.set_robot_detections(
             self._robot_dets_map(), DETECTOR_CONFIG.robot_body_radius_m)
 
+    def _load_taxi_locations(self) -> set[tuple[float, float]]:
+        """Load (x, y) from cache/taxi_locations.csv; warn + empty on failure.
+
+        Row format: x,y,z (header tolerated). z unused.
+        """
+        path = os.path.join(
+            get_package_share_directory('project'), 'cache', 'taxi_locations.csv')
+        locs: set[tuple[float, float]] = set()
+        try:
+            with open(path, newline='') as f:
+                for row in csv.reader(f):
+                    if len(row) < 2:
+                        continue
+                    try:
+                        locs.add((float(row[0]), float(row[1])))
+                    except ValueError:
+                        continue   # header / non-numeric row
+        except OSError as e:
+            self.logger.warn(f"[taxi_locations] load failed ({path}): {e}")
+            return set()
+        self.logger.info(f"[taxi_locations] loaded {len(locs)} coord(s) from cache")
+        return locs
+
     def cb_game_state(self, msg: GameState) -> None:
         """Pin ride pickup/dropoff standoff nodes into the PRM."""
         # _standoff_map cleared only on cb_map (new Planner), NOT on
@@ -534,6 +562,7 @@ class PlannerNode(RclpyNode):
         live_nodes = self.planner.prm_nodes()
         live_set: set[tuple[float, float]] = (
             {(n.x, n.y) for n in live_nodes} if live_nodes else set())
+        live_set |= self._taxi_locations
 
         new_entries = False
         for ride in msg.rides:
