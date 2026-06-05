@@ -9,7 +9,7 @@ from __future__ import annotations
 import bisect
 import threading
 from collections import deque
-from math import atan2, hypot
+from math import atan2, exp, hypot, isfinite
 
 import numpy as np
 
@@ -435,8 +435,18 @@ class DriveController:
                 k_rep=rep.k_rep, R_inf=rep.R_inf_m, d_min=rep.d_min_m)
         else:
             F = (0.0, 0.0)
+        # Time-based EMA on the cached force: damps scan-rate hit-set-flip
+        # swings + the ZOH staircase the 50 Hz consumer would otherwise twitch on.
+        tau = rep.f_rep_tau_s
         with self._F_rep_lock:
-            self._F_rep = F
+            dt = (now_s - self._F_rep_t) if self._F_rep_t is not None else None
+            if (self._F_rep_t is None or tau <= 0.0
+                    or dt is None or not isfinite(dt) or dt <= 0.0):
+                self._F_rep = F
+            else:
+                a = 1.0 - exp(-dt / tau)
+                px, py = self._F_rep
+                self._F_rep = (px + a * (F[0] - px), py + a * (F[1] - py))
             self._F_rep_t = now_s
 
     # ---- Status query --------------------------------------------------
