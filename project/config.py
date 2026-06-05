@@ -158,7 +158,7 @@ class ObstacleMapConfig:
     # ---- Localization-quality gate + promote master toggle ------------------
     loc_gate_enabled:        bool  = True   # gate hits+promote on /loc_error (clear-only when pose bad)
     loc_gate_max_err_m:      float = 0.07   # /loc_error above => no hits, no promote (decay/demote stay)
-    enable_semiperm_promote: bool  = False   # False => dyn never promotes to semiperm
+    enable_semiperm_promote: bool  = True   # False => dyn never promotes to semiperm
     # ---- Robot-detection layer (TTL-gated /robot_detections disks) ----------
     robot_layer_hz:     float = 5.0     # _robot_mask recompute rate (populate + TTL clear)
 
@@ -445,7 +445,7 @@ class BrainLogicConfig:
     # max-score solver (rev 3 additions)
     effective_speed_mps:  float = 0.25
     gamma_per_s:          float = 0.98
-    pickup_bonus_frac:    float = 0.3
+    pickup_bonus_frac:    float = 0.2
     replan_period_s:      float = 10.0
     preempt_min_gain:     float = 1.0
 
@@ -496,8 +496,8 @@ class DetectorNodeConfig:
     # ---- Per-track NMS association (rev 3 tracker) ----
     assoc_dist_m:             float = 0.15    # fresh<->track max match dist (per-scan motion budget; @10Hz=1.5m/s, @5.5Hz=0.83m/s)
     min_count:                int   = 3       # track needs N matches to publish
-    max_gap_s:                float = 0.5     # max gap btwn matches; also emission staleness cap
-    track_history_window_s:   float = 2.0     # cap per-track history age
+    max_gap_s:                float = 0.8     # max gap btwn matches; also emission staleness cap
+    track_history_window_s:   float = 1.5     # cap per-track history age
     track_drop_timeout_s:     float = 1.0     # drop track after this much silence
     max_tracked_robots:       int   = 3       # cap output PoseArray length
 
