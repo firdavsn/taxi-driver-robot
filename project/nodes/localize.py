@@ -178,7 +178,7 @@ class LocalizeNode(Node):
 
         t_localize = LOCALIZE_CONFIG.t_localize_s
         if LOCALIZE_CONFIG.dampen_when_spinning:
-            t_localize = LOCALIZE_CONFIG.t_localize_s * (1 + abs(self.w))
+            t_localize = LOCALIZE_CONFIG.t_localize_s * (1 + LOCALIZE_CONFIG.dampen_spin_scale * abs(self.w))
         update_fraction = min(1.0, dt / t_localize)   # cap @ 1.0 -- no overshoot
 
         delta_step = full_delta_transform.scale(update_fraction)

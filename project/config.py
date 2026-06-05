@@ -388,7 +388,8 @@ class LocalizeNodeConfig:
     t_localize_s:          float = 1.0       # LPF time const on map->odom delta
     scan_stride:           int   = 1         # process every Nth scan pt
     weighted_scan:         bool  = True      # weight pts by range in LSQ
-    dampen_when_spinning:  bool  = True      # scale t_localize *= (1+|w|)
+    dampen_when_spinning:  bool  = True      # scale t_localize *= (1 + dampen_spin_scale*|w|)
+    dampen_spin_scale:     float = 1.0       # 0.0=no damping, 1.0=original, <1 softens
     loc_err_ready_m:       float = 0.06      # mean scan-wall residual [m] to publish /loc_ready
     # Inlier-fraction guard: a wrong pose can fit a few beams tightly -> low inlier
     # residual despite bad global pose. Below this frac, report loc as unreliable.
