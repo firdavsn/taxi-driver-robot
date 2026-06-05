@@ -18,16 +18,16 @@ import math
 class PlannerConfig:
     """Lazy-PRM knobs. Defaults are project live values."""
     # PRM topology
-    prm_n_samples:       int   = 1000
+    prm_n_samples:       int   = 1_500
     prm_k_neighbors:     int   = 15
     connect_step:        float = 0.05        # local-planner substep [m]
     # EDT cost bias: cost *= 1 + alpha*exp(-(dmin-clr)/scale); pushes paths off walls. alpha=0 disables.
-    clearance_m:               float = 0.15 + 0.02   # corridor hw + 0.05; must match world clearance [m]
+    clearance_m:               float = 0.15 + 0.01   # corridor hw + 0.05; must match world clearance [m]
     clearance_bias_alpha:      float = 0.4
     clearance_bias_scale:      float = 0.1            # [m]
     # Replan escalation: each blocked replan scales alpha up (capped); reset on new goal.
     clearance_bias_replan_mult: float = 1.5          # alpha *= this per blocked replan
-    clearance_bias_alpha_max:   float = 1.0          # ceiling on escalated alpha
+    clearance_bias_alpha_max:   float = 0.9          # ceiling on escalated alpha
     # Stuck recovery: prepend escape waypt at nearest cell w/ EDT >= escape_safety_dist_m.
     escape_when_stuck:         bool  = True
     escape_safety_dist_m:      float = 0.2            # EDT thresh [m]
@@ -56,10 +56,10 @@ class PlannerConfig:
     # ---- Alley-dense supplementary sampling ----
     # 2nd pass: disc-convolve occ -> alley mask, draw extra jittered samples there.
     # Adds connectivity in tight gaps where uniform/medial under-samples. Grid worlds only.
-    alley_dense_sampling:   bool  = False   # FPS medial backbone covers alleys; on => re-clumps. Kept for 'uniform'.
+    alley_dense_sampling:   bool  = True   # FPS medial backbone covers alleys; on => re-clumps. Kept for 'uniform'.
     alley_density_radius_m: float = 0.4     # ~half alley width in this arena; disc-kernel radius [m]
     alley_density_thresh:   float = 0.25    # frac-occupied thresh (0-1)
-    alley_extra_samples:    int   = 200
+    alley_extra_samples:    int   = 500
     alley_jitter_m:         float = 0.1     # gaussian jitter std [m]
 
     # ---- Ride standoff approach ----
@@ -138,8 +138,8 @@ class ObstacleMapConfig:
     max_failed_replans: int   = 3       # consecutive replan failures before /force_restrategize
     logodds_hit:        float = 0.60    # per-beam increment
     logodds_decay:      float = 0.20    # per-beam decay (observed-free: beam swept through cell)
-    logodds_time_decay: float = 0.03    # ambient decay applied to non-semiperm cells/scan (fades unseen phantoms)
-    logodds_time_decay_semiperm: float = 0.0005  # slow ambient decay for SEMIPERM cells (unsticks occluded false semiperm)
+    logodds_time_decay: float = 0.01    # ambient decay applied to non-semiperm cells/scan (fades unseen phantoms)
+    logodds_time_decay_semiperm: float = 0.005  # slow ambient decay for SEMIPERM cells (unsticks occluded false semiperm)
     logodds_threshold:  float = 1.7    # mark-blocked thresh
     logodds_seed:       float = 3.0     # initial log-odds for newly-seeded cells (threshold < seed <= max)
     logodds_min:        float = 0.0     # clamp floor: no "free credit" -> stays responsive
@@ -158,7 +158,7 @@ class ObstacleMapConfig:
     # ---- Localization-quality gate + promote master toggle ------------------
     loc_gate_enabled:        bool  = True   # gate hits+promote on /loc_error (clear-only when pose bad)
     loc_gate_max_err_m:      float = 0.07   # /loc_error above => no hits, no promote (decay/demote stay)
-    enable_semiperm_promote: bool  = True   # False => dyn never promotes to semiperm
+    enable_semiperm_promote: bool  = False   # False => dyn never promotes to semiperm
     # ---- Robot-detection layer (TTL-gated /robot_detections disks) ----------
     robot_layer_hz:     float = 5.0     # _robot_mask recompute rate (populate + TTL clear)
 
@@ -408,7 +408,7 @@ class PlannerNodeConfig:
     # clearance_m must exceed AutoDriveCorridorConfig.halfwidth_m.
     planner: PlannerConfig = field(default_factory=PlannerConfig)
     allow_replan: bool = True            # False => obstacle map stays static-only
-    prm_viz_period_s: float = -1.0       # /prm_samples_markers re-broadcast [s] -- negative will prevent publication entirely
+    prm_viz_period_s: float = 8.0       # /prm_samples_markers re-broadcast [s] -- negative will prevent publication entirely
     prm_data_period_s: float = 7.0       # /prm_graph (brain data) re-broadcast [s]
 
 
@@ -417,7 +417,7 @@ class TrajoptNodeConfig:
     """Offboard traj opt node (MPC). Laptop-side."""
     map:     MapConfig     = field(default_factory=MapConfig)
     trajopt: TrajoptConfig = field(default_factory=TrajoptConfig)
-    clearance_m: float = 0.15 + 0.02    # = planner clearance
+    clearance_m: float = 0.15 + 0.01    # = planner clearance
 
 
 @dataclass
