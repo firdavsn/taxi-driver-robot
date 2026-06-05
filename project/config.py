@@ -139,7 +139,7 @@ class ObstacleMapConfig:
     logodds_hit:        float = 0.60    # per-beam increment
     logodds_decay:      float = 0.20    # per-beam decay (observed-free: beam swept through cell)
     logodds_time_decay: float = 0.03    # ambient decay applied to non-semiperm cells/scan (fades unseen phantoms)
-    logodds_time_decay_semiperm: float = 0.0001  # slow ambient decay for SEMIPERM cells (unsticks occluded false semiperm)
+    logodds_time_decay_semiperm: float = 0.0005  # slow ambient decay for SEMIPERM cells (unsticks occluded false semiperm)
     logodds_threshold:  float = 1.7    # mark-blocked thresh
     logodds_seed:       float = 3.0     # initial log-odds for newly-seeded cells (threshold < seed <= max)
     logodds_min:        float = 0.0     # clamp floor: no "free credit" -> stays responsive
@@ -154,7 +154,7 @@ class ObstacleMapConfig:
     n_promote:          int   = 50      # consecutive non-robot scans above l_promote -> promote
     n_demote:           int   = 8       # consecutive swept-free scans below l_demote -> demote
     commit_hz:          float = 2.0     # commit_semiperm timer rate
-    seed_reboost_period_s: float = 10.0  # re-stamp seeded inner walls to logodds_seed; <=0 disables. MUST exceed demote time (~(seed-l_demote)/logodds_decay + n_demote scans)
+    seed_reboost_period_s: float = 5.0  # re-stamp seeded inner walls to logodds_seed; <=0 disables. MUST exceed demote time (~(seed-l_demote)/logodds_decay + n_demote scans)
     # ---- Localization-quality gate + promote master toggle ------------------
     loc_gate_enabled:        bool  = True   # gate hits+promote on /loc_error (clear-only when pose bad)
     loc_gate_max_err_m:      float = 0.07   # /loc_error above => no hits, no promote (decay/demote stay)
@@ -442,7 +442,7 @@ class BrainLogicConfig:
     effective_speed_mps:  float = 0.25
     gamma_per_s:          float = 0.98
     pickup_bonus_frac:    float = 0.3
-    replan_period_s:      float = 5.0
+    replan_period_s:      float = 10.0
     preempt_min_gain:     float = 1.0
 
     # Late-dropoff grace: in-cab ride survives this long past its deadline (mirror
