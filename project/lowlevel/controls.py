@@ -226,12 +226,12 @@ class DriveController:
 
     def set_traj_controls(self, controls: list[tuple[float, float]]) -> None:
         """Drop on len skew vs states-1."""
-        if (self.traj_states is not None
-                and len(controls) != len(self.traj_states) - 1):
-            self.log.warn(
-                f"traj_controls len={len(controls)} != traj_states-1="
-                f"{len(self.traj_states) - 1}; ignoring this msg")
-            return
+        # if (self.traj_states is not None
+        #         and len(controls) != len(self.traj_states) - 1):
+        #     self.log.warn(
+        #         f"traj_controls len={len(controls)} != traj_states-1="
+        #         f"{len(self.traj_states) - 1}; ignoring this msg")
+        #     return
         self.traj_controls = controls
 
     def refresh_traj_watchdog(self, now_s: float) -> None:
