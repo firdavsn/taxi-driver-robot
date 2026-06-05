@@ -251,6 +251,7 @@ class RepulsionConfig:
     # even at moderate d. ~0.15 keeps mid-band deflection ~ O(1 rad/s).
     alpha_w:                   float = 0.17      # Fy -> wz scale (dimensionless)
     vx_eps_m_s:                float = 0.02      # |vx| below -> no yaw bias [m/s]
+    f_rep_tau_s:               float = 0.20      # EMA time-const on _F_rep [s]; <=0 off
     include_robot_detections:  bool  = False
     skip_in_trajopt:           bool  = False
     # ---- Stuck detection ----
