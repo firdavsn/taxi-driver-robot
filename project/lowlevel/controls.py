@@ -17,7 +17,7 @@ from shared169.planartransform import PlanarTransform
 
 from project.config import AutoDriveNodeConfig, DetectorNodeConfig, CorridorShape
 from project.lowlevel.planartransform import inParent_batch
-from project.lowlevel.corridor_geom import hourglass_halfwidth
+from project.lowlevel.corridor_geom import hourglass_halfwidth, hard_stop_hit
 
 
 # DONE/GAVE_UP terminal until next set_path. GAVE_UP set on empty /path.
@@ -755,14 +755,19 @@ class DriveController:
             fwd_hit = valid & within_width & (xL > 0.0) & (xL < stop_dist)
             rev_hit = valid & within_width & (xL < 0.0) & (xL > -stop_dist)
 
+        # Hard-stop zone: shape-aware, independent of proximity_slowdown.
+        slow = cfg.slow_start_m
+        hs_fwd, hs_rev = hard_stop_hit(
+            xL, yL, valid, cfg.hard_stop_shape.value, slow,
+            cfg.hard_stop_halfwidth_m, cfg.hard_stop_waist_halfwidth_m,
+            cfg.hard_stop_outer_halfwidth_m)
+        fwd_clear = not bool(hs_fwd.any())
+        rev_clear = not bool(hs_rev.any())
+
         if cfg.proximity_slowdown:
-            slow = cfg.slow_start_m
             span = stop_dist - slow      # ramp width [m]; 0 if slow==stop_dist
             fwd_dist = np.where(fwd_hit, np.hypot(xL, yL), np.inf)
             rev_dist = np.where(rev_hit, np.hypot(xL, yL), np.inf)
-            # Hard stop: any hit closer than slow_start_m.
-            fwd_clear = not bool((fwd_dist < slow).any())
-            rev_clear = not bool((rev_dist < slow).any())
             if span > 0.0:
                 min_fwd = float(fwd_dist.min()) if fwd_hit.any() else np.inf
                 min_rev = float(rev_dist.min()) if rev_hit.any() else np.inf
@@ -773,8 +778,6 @@ class DriveController:
                 fwd_scale = 1.0 if fwd_clear else 0.0
                 rev_scale = 1.0 if rev_clear else 0.0
         else:
-            fwd_clear = not bool(fwd_hit.any())
-            rev_clear = not bool(rev_hit.any())
             fwd_scale = rev_scale = 1.0
 
         return fwd_clear, rev_clear, fwd_scale, rev_scale

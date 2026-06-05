@@ -9,7 +9,7 @@ Node:         /autodrive
 Subscribe:    /odom, /scan, /path, /raw_robot_detections,
               /goal_pose (disabled by default),
               /trajopt/{traj_states, traj_controls, qp_infeasible}
-Publish:      /cmd_vel, /autodrive/{corridor_marker, goal_marker},
+Publish:      /cmd_vel, /autodrive/{corridor_marker, hardstop_marker, goal_marker},
               /autodrive_status
 TF Listen:    <any> -> odom (path/goal/detection frame conv)
 """
@@ -75,6 +75,7 @@ class AutoDriveNode(Node):
 
         self.pubcmd    = self.create_publisher(Twist,       'cmd_vel', 10)
         self.pubmarker = self.create_publisher(MarkerArray, 'autodrive/corridor_marker', 1)
+        self.pub_hardstop_marker = self.create_publisher(MarkerArray, 'autodrive/hardstop_marker', 1)
         self.pub_goal_marker = self.create_publisher(Marker, 'autodrive/goal_marker', 1)
         self.pub_repulsion_marker = self.create_publisher(
             MarkerArray, 'autodrive/repulsion_marker', 1)
@@ -208,6 +209,7 @@ class AutoDriveNode(Node):
 
         self.ctrl.update_corridor(xL, yL, valid, self._now_s(), self._tf_od)
         self._publish_corridor_marker(msg.header)
+        self._publish_hardstop_marker(msg.header)
 
     def cb_robot_detections(self, msg: PoseArray) -> None:
         """/raw_robot_detections: cache dets + frame in ctrl."""
@@ -358,6 +360,45 @@ class AutoDriveNode(Node):
                     size=(stop_dist, 2.0 * halfwidth, 0.01),
                     color=_tint(clear, TRANSLUCENT))
         mc.publish(self.pubmarker)
+
+    def _publish_hardstop_marker(self, hdr) -> None:
+        """Hard-stop corridor outline as MarkerArray; white=clear, red=blocked."""
+        cfg = AUTODRIVE_CONFIG.corridor
+        slow = cfg.slow_start_m
+
+        def _outline_color(clear: bool) -> tuple:
+            return (1.0, 1.0, 1.0, 1.0) if clear else (1.0, 0.0, 0.0, 1.0)
+
+        mc = MarkersCreator(self)
+        if cfg.hard_stop_shape == CorridorShape.HOURGLASS:
+            w, o = cfg.hard_stop_waist_halfwidth_m, cfg.hard_stop_outer_halfwidth_m
+            for mid, pts, clear in (
+                (0, [(0.0, -w), (slow, -o), (slow, o), (0.0, w), (0.0, -w)],   self.ctrl.fwd_clear),
+                (1, [(0.0, -w), (-slow, -o), (-slow, o), (0.0, w), (0.0, -w)], self.ctrl.rev_clear),
+            ):
+                mc.add_line_strip(pts, ns='autodrive_hardstop', id=mid,
+                                  frame_id=hdr.frame_id, stamp=hdr.stamp,
+                                  color=_outline_color(clear), width=0.02)
+        elif cfg.hard_stop_shape == CorridorShape.ELLIPSE:
+            hw = cfg.hard_stop_halfwidth_m
+            n = 32
+            clear = self.ctrl.fwd_clear and self.ctrl.rev_clear
+            pts = [(slow * cos(a), hw * sin(a)) for a in
+                   [2 * pi * i / n for i in range(n + 1)]]
+            mc.add_line_strip(pts, ns='autodrive_hardstop', id=0,
+                              frame_id=hdr.frame_id, stamp=hdr.stamp,
+                              color=_outline_color(clear), width=0.02)
+        else:  # RECTANGLE
+            hw = cfg.hard_stop_halfwidth_m
+            for mid, sx, clear in (
+                (0,  slow, self.ctrl.fwd_clear),
+                (1, -slow, self.ctrl.rev_clear),
+            ):
+                pts = [(0.0, -hw), (sx, -hw), (sx, hw), (0.0, hw), (0.0, -hw)]
+                mc.add_line_strip(pts, ns='autodrive_hardstop', id=mid,
+                                  frame_id=hdr.frame_id, stamp=hdr.stamp,
+                                  color=_outline_color(clear), width=0.02)
+        mc.publish(self.pub_hardstop_marker)
 
 
 def main(args: list[str] | None = None) -> None:
