@@ -194,7 +194,6 @@ class DetectorNode(RclpyNode):
         if self.world is not None:
             wall_dist = self.world.dist_at_batch(xs, ys)
             keep_away_from_walls = wall_dist >= self.cfg.wall_filter_dist_m
-            self.get_logger().info(f"[detect] _filter_near_walls_and_near_bot: self.world is not None")
         else:
             keep_away_from_walls = np.ones(len(dets), dtype=bool)
 
