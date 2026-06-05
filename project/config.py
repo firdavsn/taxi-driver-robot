@@ -51,7 +51,7 @@ class PlannerConfig:
     corridor_stop_dist_m:   float = 0.4         # fwd extent [m]
     corridor_shape:         str   = 'hourglass'   # 'ellipse' | 'rectangle' | 'hourglass'
     corridor_waist_halfwidth_m: float = 0.135   # hourglass: half-width at node (x=0)
-    corridor_outer_halfwidth_m: float = 0.165   # hourglass: half-width at x=stop_dist
+    corridor_outer_halfwidth_m: float = 0.15   # hourglass: half-width at x=stop_dist
 
     # ---- Alley-dense supplementary sampling ----
     # 2nd pass: disc-convolve occ -> alley mask, draw extra jittered samples there.
