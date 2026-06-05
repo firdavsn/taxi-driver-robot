@@ -417,7 +417,7 @@ class TrajoptNodeConfig:
     """Offboard traj opt node (MPC). Laptop-side."""
     map:     MapConfig     = field(default_factory=MapConfig)
     trajopt: TrajoptConfig = field(default_factory=TrajoptConfig)
-    clearance_m: float = 0.15 + 0.02    # = planner clearance
+    clearance_m: float = 0.15 + 0.1    # = planner clearance
 
 
 @dataclass
