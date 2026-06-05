@@ -235,7 +235,7 @@ class AutoDriveCorridorConfig:
     # Slow zone [slow_start_m .. stop_dist_m]: vx scales linearly 1.0 -> 0.0.
     # Stop zone [0 .. slow_start_m]: hard stop. slow_start_m=0 disables slow zone.
     proximity_slowdown: bool  = True
-    slow_start_m:       float = 0.18   # Euclidean hard-stop threshold [m]
+    slow_start_m:       float = 0.14   # Euclidean hard-stop threshold [m]
 
 
 @dataclass
