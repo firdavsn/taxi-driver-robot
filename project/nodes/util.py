@@ -2,10 +2,8 @@
 util.py
 
 MarkersCreator: builder for RVIZ visualization_msgs Markers + MarkerArray.
-
-Shapes: POINTS, SPHERE_LIST, LINE_STRIP, LINE_LIST, CUBE, CYLINDER, ARROW.
-Each `add_*` method appends a Marker to an internal list; call `build()`
-for a MarkerArray, `publish(pub)` to send + clear in one step.
+Shapes: POINTS, SPHERE_LIST, LINE_STRIP, LINE_LIST, TRIANGLE_LIST, CUBE,
+CYLINDER, ARROW.
 """
 from __future__ import annotations
 
@@ -83,19 +81,7 @@ def _rgba(c: Color | ColorRGBA) -> ColorRGBA:
 # ---- MarkersCreator --------------------------------------------------------
 
 class MarkersCreator:
-    """Builder for a batch of RVIZ Markers tied to one publisher.
-
-    Typical use:
-        mc = MarkersCreator(self)
-        mc.add_line_strip(pts, ns='path', color=GREEN, width=0.03)
-        mc.add_points(pts, ns='path', id=1, color=BLUE, size=0.06)
-        mc.publish(self.pubmarker)        # sends MarkerArray + clears buf
-
-    Header fields (ns, id, frame_id, stamp) are explicit kwargs on every
-    `add_*`. Shape-specific kwargs (points, pose, size, color) are typed
-    rather than stuffed into a generic dict so missing args fail at the
-    call site, not inside a dispatcher.
-    """
+    """Builder for a batch of RVIZ Markers tied to one pub."""
 
     def __init__(self, node) -> None:
         self.node = node
@@ -108,16 +94,16 @@ class MarkersCreator:
         self.markers.clear()
 
     def add(self, marker: Marker) -> Marker:
-        """Append a pre-built Marker (e.g. a cached one) to the buffer."""
+        """Append pre-built Marker to buf."""
         self.markers.append(marker)
         return marker
 
     def build(self) -> MarkerArray:
-        """Wrap buffered markers in a MarkerArray (does not clear)."""
+        """Wrap buf in MarkerArray (no clear)."""
         return MarkerArray(markers=list(self.markers))
 
     def publish(self, pub) -> MarkerArray:
-        """Pub buffered markers as MarkerArray, then clear. Returns the arr sent."""
+        """Pub buf as MarkerArray, then clear."""
         arr = self.build()
         pub.publish(arr)
         self.clear()
@@ -125,7 +111,7 @@ class MarkersCreator:
 
     @staticmethod
     def delete_all(frame_id: str = 'map', ns: str = '') -> MarkerArray:
-        """One-shot MarkerArray that clears existing markers in RVIZ."""
+        """One-shot MarkerArray that clears existing RVIZ markers."""
         m = Marker()
         m.header.frame_id = frame_id
         m.ns = ns
@@ -181,11 +167,22 @@ class MarkersCreator:
         m.scale = Vector3(x=width, y=0.0, z=0.0)
         m.color = _rgba(color)
         a, b = _to_points(p1s), _to_points(p2s)
-        # Interleave starts/ends as RVIZ expects.
+        # RVIZ wants interleaved start/end pts.
         pts: list[Point] = []
         for s, e in zip(a, b):
             pts.append(s); pts.append(e)
         m.points = pts
+        return self._push(m)
+
+    def add_triangle_list(self, points: PtsLike, *,
+                          ns: str, id: int = 0, frame_id: str = 'map',
+                          stamp: Stamp = None,
+                          color: Color | ColorRGBA = WHITE) -> Marker:
+        """TRIANGLE_LIST (filled). `points` = flat verts, len a multiple of 3."""
+        m = self._base(Marker.TRIANGLE_LIST, ns, id, frame_id, stamp)
+        m.scale = Vector3(x=1.0, y=1.0, z=1.0)
+        m.color = _rgba(color)
+        m.points = _to_points(points)
         return self._push(m)
 
     def add_cube(self, x: float, y: float, *,
@@ -212,6 +209,20 @@ class MarkersCreator:
         m.pose = _pose(x, y, z, 0.0)
         m.scale = Vector3(x=float(size[0]), y=float(size[1]), z=float(size[2]))
         m.color = _rgba(color)
+        return self._push(m)
+
+    def add_text(self, text: str, x: float, y: float, *,
+                 ns: str, id: int = 0, frame_id: str = 'map',
+                 stamp: Stamp = None,
+                 z: float = 0.0,
+                 color: Color | ColorRGBA = WHITE,
+                 size: float = 0.18) -> Marker:
+        """TEXT_VIEW_FACING at (x,y,z). `size` = text height [m]; only scale.z is honored."""
+        m = self._base(Marker.TEXT_VIEW_FACING, ns, id, frame_id, stamp)
+        m.pose = _pose(x, y, z, 0.0)
+        m.scale = Vector3(x=0.0, y=0.0, z=float(size))
+        m.color = _rgba(color)
+        m.text = text
         return self._push(m)
 
     def add_arrow(self, x: float, y: float, theta: float, *,

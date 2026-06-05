@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
+"""
+plotencoderdata.py
 
+Plot raw encoder CSV (channels A/B + counts) -> PNG.
+"""
 import argparse
 import glob
 import os
@@ -32,7 +36,7 @@ def read_encoder_csv(csv_path):
     LA, LB, RA, RB = [], [], [], []
 
     with open(csv_path) as f:
-        header = f.readline()  # skip header
+        f.readline()  # skip hdr
         for line in f:
             parts = line.strip().split(',')
             if len(parts) < 8:
@@ -52,10 +56,9 @@ def read_encoder_csv(csv_path):
 def plot_encoder(csv_path, start=None, end=None):
     timestamps, LA, LB, RA, RB, lcount, rcount = read_encoder_csv(csv_path)
 
-    # Timestamps are (start_time - time.time()), so negate and zero-base.
+    # ts are (start_time - time.time()) -- negate + zero-base
     t = -(timestamps - timestamps[0])
 
-    # Filter to [start, end] time range.
     mask = np.ones(len(t), dtype=bool)
     if start is not None:
         mask &= t >= start
@@ -67,21 +70,18 @@ def plot_encoder(csv_path, start=None, end=None):
 
     fig, axes = plt.subplots(3, 1, sharex=True, figsize=(10, 8))
 
-    # Subplot 1: encoder counts
     axes[0].plot(t, lcount, label='lcount (left)')
     axes[0].plot(t, rcount, label='rcount (right)')
     axes[0].set_ylabel('Encoder Counts')
     axes[0].legend()
     axes[0].grid(True)
 
-    # Subplot 2: left wheel channels
     axes[1].step(t, LA, where='post', color='red', label='LA')
     axes[1].step(t, LB, where='post', color='blue', label='LB')
     axes[1].set_ylabel('Left Wheel')
     axes[1].legend(loc='upper right')
     axes[1].grid(True)
 
-    # Subplot 3: right wheel channels
     axes[2].step(t, RA, where='post', color='red', label='RA')
     axes[2].step(t, RB, where='post', color='blue', label='RB')
     axes[2].set_ylabel('Right Wheel')

@@ -11,6 +11,7 @@ otherfiles = [
     ('share/' + package_name + '/launch', glob('launch/*.launch.py')),
     ('share/' + package_name + '/urdf',   glob('urdf/*')),
     ('share/' + package_name + '/rviz',   glob('rviz/*')),
+    ('share/' + package_name + '/cache',  glob('cache/*.prm.npz') + glob('cache/*.interior.npz')),
 ]
 
 setup(
@@ -22,8 +23,8 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
     ] + otherfiles,
-    package_data={package_name: ['dashboard/templates/*.html']},
-    install_requires=['setuptools'],
+    package_data={package_name: ['dashboard/static/**/*']},
+    install_requires=['setuptools', 'scipy', 'Pillow'],
     zip_safe=True,
     maintainer='robot',
     maintainer_email='robot@terminator.local',
@@ -32,6 +33,8 @@ setup(
     extras_require={
         'test': [
             'pytest',
+            'pytest-asyncio',
+            'websockets',
         ],
     },
     entry_points={
@@ -45,13 +48,16 @@ setup(
             'gyro         = project.nodes.gyro:main',
             'trajopt      = project.nodes.trajopt:main',
             'detect       = project.nodes.detect:main',
-            
+            'brain        = project.nodes.brain:main',
+
             # other
-            'encoder      = project.nodes.encoder:main',
-            'driver = project.nodes.driver:main',
-            'dashboard = project.dashboard.server:main',
-            'vel_vs_pwm   = project.scripts.vel_vs_pwm:main',
+            'encoder       = project.lowlevel.encoder:main',
+            'driver        = project.lowlevel.driver:main',
+            'dashboard     = project.dashboard.server:main',
+            'vel_vs_pwm    = project.scripts.vel_vs_pwm:main',
             'plotwheeldata = project.scripts.plotwheeldata:main',
+            'build_map_cache = project.scripts.build_map_cache:main',
+            'cache_taxi_locations = project.scripts.cache_taxi_locations:main',
         ],
     },
 )

@@ -2,20 +2,17 @@
 """
 localize.py
 
-Localization node. Owns map->odom TF; updates from lidar scan-match.
+Owns map->odom TF; updates from lidar scan-match.
 
 Node:         /localize
-Subscribe:    /odom         nav_msgs/Odometry
-              /scan         sensor_msgs/LaserScan
-              /initialpose  geometry_msgs/PoseWithCovarianceStamped
-              /map          nav_msgs/OccupancyGrid (Transient Local)
+Subscribe:    /odom, /scan, /initialpose, /map (TRANSIENT_LOCAL)
 TF Listen:    odom -> base, odom -> <lidar_frame>
 TF Broadcast: map -> odom; map -> grid (static)
-Publish:      /visualization_marker_array, /pose_estimate
-
-CB groups: fastgroup = /odom (50 Hz); slowgroup = /scan, /initialpose.
+Publish:      /visualization_marker_array, /pose
 """
+import time
 import traceback
+from collections import deque
 
 import numpy as np
 import scipy as sp
@@ -38,7 +35,7 @@ from geometry_msgs.msg          import (TransformStamped, PoseWithCovarianceStam
                                         Point, Vector3, Pose)
 from nav_msgs.msg               import Odometry, OccupancyGrid
 from sensor_msgs.msg            import LaserScan
-from std_msgs.msg               import ColorRGBA
+from std_msgs.msg               import Bool, ColorRGBA, Float32
 from visualization_msgs.msg     import Marker, MarkerArray
 
 from shared169.planartransform  import PlanarTransform
@@ -48,49 +45,39 @@ from project.nodes.util         import MarkersCreator
 
 
 
-# TF lookup timeout for odom->lidar at scan timestamp.
 TF_LOOKUP_TIMEOUT_S = 0.2
 
 
 class LocalizeNode(Node):
-    """Localize: /odom + /scan -> map->odom TF broadcast."""
+    """/odom + /scan -> map->odom TF broadcast."""
 
     def __init__(self, name: str) -> None:
-        """Init pubs/subs, TF listener & broadcaster, callback groups, and state."""
         super().__init__(name)
 
-        # Map-to-odom transform. TODO: adjust over time (Step 8).
         self.map2odom = PlanarTransform.unity()
 
-        # Wall points (sparse mask, row=v, col=u in grid frame). Set in cb_map.
+        # Wall pts (sparse mask, row=v, col=u in grid frame); set in cb_map.
         self.wallpts: sp.sparse.coo_matrix | None = None
-        self.map_res: float = 0.0   # m/pixel, set in cb_map
+        self.map_res: float = 0.0
 
-        # Nearest-wall lookup (Step 6). Set in _precompute_nearest_walls.
-        self.nearest_walls: np.ndarray | None = None  # (H, W, 2) grid-frame (x,y)
-        self.nearest_dist:  np.ndarray | None = None  # (H, W) distance [m]
+        self.nearest_walls: np.ndarray | None = None  # (H, W, 2) grid (x,y)
+        self.nearest_dist:  np.ndarray | None = None  # (H, W) [m]
 
-        # map -> grid TF (saved in cb_map; needed by cb_scan to compose
-        # grid -> lidar). Cached walls Marker is re-sent every scan so RViz
-        # keeps it visible alongside the live scan-wall pairs.
+        # Cached walls Marker re-sent every scan so RViz keeps it visible.
         self.map2grid: PlanarTransform | None = None
         self._walls_marker: Marker | None = None
 
-        # Initialize linear and angular velocities
         self.v = 0
         self.w = 0
 
-        self.lidar_scan_t = 0 # The time of the previous lidar scan, used to compute dt for the localization update
+        self.lidar_scan_t = 0
 
-        # Callback groups: fast for /odom; slow for /scan & /initialpose.
         fastgroup = MutuallyExclusiveCallbackGroup()
         slowgroup = MutuallyExclusiveCallbackGroup()
 
-        # TF broadcasters for map->odom (non-static) and map->grid (static).
         self.tfbroadcaster       = tf2_ros.TransformBroadcaster(self)
         self.statictfbroadcaster = StaticTransformBroadcaster(self)
 
-        # Subscribers.
         self.subodom = self.create_subscription(
             Odometry, 'odom', self.cb_odom, 10,
             callback_group=fastgroup)
@@ -101,20 +88,25 @@ class LocalizeNode(Node):
             PoseWithCovarianceStamped, 'initialpose', self.cb_initialpose, 10,
             callback_group=slowgroup)
 
-        # Map sub: TRANSIENT_LOCAL so we get the latched message on connect.
+        # TRANSIENT_LOCAL so we get the latched /map on connect.
         qos_profile = QoSProfile(durability=DurabilityPolicy.TRANSIENT_LOCAL,
                                  depth=1)
         self.create_subscription(
             OccupancyGrid, 'map', self.cb_map, qos_profile)
 
-        # Publisher
-        # MarkerArray pub for debug viz (walls + scan-wall pairs).
         self.pubmarker = self.create_publisher(
             MarkerArray, '/visualization_marker_array', qos_profile)
         self.pubpose = self.create_publisher(
-            PoseStamped, '/pose_estimate', 1)
+            PoseStamped, '/pose', 1)
+        self.pub_loc_error = self.create_publisher(Float32, '/loc_error', 1)
+        self._loc_ready_published: bool = False
+        # cb_scan timing diag (stride=1 latency check).
+        self._cb_dur_window: deque = deque(maxlen=100)
+        self._cb_scan_count: int = 0
+        self.pub_loc_ready = self.create_publisher(
+            Bool, '/loc_ready',
+            QoSProfile(durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1))
 
-        # TF listener (own thread) -- used for odom->base & odom->lidar lookups.
         self.tfBuffer = tf2_ros.Buffer()
         self.tflisten = tf2_ros.TransformListener(
             self.tfBuffer, self, spin_thread=True)
@@ -122,78 +114,94 @@ class LocalizeNode(Node):
         self.get_logger().info("Localize running")
 
     def shutdown(self) -> None:
-        """Shut down the node."""
         self.destroy_node()
 
     # ---- Callbacks (high-level pipelines) ------------------------------------
 
     def cb_odom(self, msg: Odometry) -> None:
-        """/odom cb: republish pose in map frame as /pose_estimate."""
-        pose_estimate = PoseStamped()
-        pose_estimate.header.stamp    = msg.header.stamp
-        pose_estimate.header.frame_id = 'map'
-        pose_estimate.pose            = self.map2odom * PlanarTransform.fromPose(msg.pose.pose)
-        pose_estimate.pose = pose_estimate.pose.toPose()
+        """/odom: republish pose in map frame as /pose."""
+        pose = PoseStamped()
+        pose.header.stamp    = msg.header.stamp
+        pose.header.frame_id = 'map'
+        pose.pose            = self.map2odom * PlanarTransform.fromPose(msg.pose.pose)
+        pose.pose = pose.pose.toPose()
         self.v = msg.twist.twist.linear.x
         self.w = msg.twist.twist.angular.z
-        self.pubpose.publish(pose_estimate)
+        self.pubpose.publish(pose)
 
 
     def cb_scan(self, msg: LaserScan) -> None:
-        """/scan cb: match pts to walls, viz, broadcast map->odom."""
+        """/scan: pair pts -> walls, viz, broadcast map->odom."""
+        t0 = time.perf_counter()
         current_time_s = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
-        dt = current_time_s - self.lidar_scan_t # dt ~ 0.13s typically
+        dt = current_time_s - self.lidar_scan_t   # ~0.13s typical
         self.lidar_scan_t = current_time_s
 
         if not self._map_ready():
-            self._broadcast_map2odom(msg.header.stamp)  # keep broadcasting even if not ready
+            self._broadcast_map2odom(msg.header.stamp)
             return
 
-        # (a) grid -> lidar, using TF at the scan timestamp.
         grid2lidar = self._lookup_grid2lidar(
             msg.header.stamp, msg.header.frame_id)
         if grid2lidar is None:
             return
 
-        # (b) Decimate, validate ranges, polar -> grid.
         scan_xy = self._scan_in_grid(msg, grid2lidar)
         if scan_xy is None:
             return
 
-        # (c) Pair w/ nearest wall + outlier split (Localization.pdf 1.4).
         scan_good, wall_good, scan_bad, wall_bad = self._pair_with_walls(scan_xy)
 
-        # (d) Walls + green good pairs + red outliers, single MarkerArray.
+        # Inlier-fraction guard: inlier-only residual is bounded by outlier_dist_m,
+        # so a grossly wrong pose that tightly fits a few beams still reads "good".
+        # Require enough beams to actually match the map before trusting it; else
+        # publish a large sentinel so the planner loc-gate stays closed.
+        n_good = int(scan_good.shape[0])
+        n_total = n_good + int(scan_bad.shape[0])
+        inlier_frac = (n_good / n_total) if n_total > 0 else 0.0
+        loc_good = n_good > 0 and inlier_frac >= LOCALIZE_CONFIG.min_inlier_frac
+        inlier_err = (float(np.mean(np.linalg.norm(scan_good - wall_good, axis=1)))
+                      if n_good > 0 else float('inf'))
+        pub_err = inlier_err if loc_good else LOCALIZE_CONFIG.loc_bad_sentinel_m
+        err_msg = Float32()
+        err_msg.data = float(pub_err)
+        self.pub_loc_error.publish(err_msg)
+        if (loc_good and not self._loc_ready_published
+                and inlier_err <= LOCALIZE_CONFIG.loc_err_ready_m):
+            ready_msg = Bool()
+            ready_msg.data = True
+            self.pub_loc_ready.publish(ready_msg)
+            self._loc_ready_published = True
+            self.get_logger().info(
+                f'loc_ready: mean_err={inlier_err:.4f} m, inlier_frac={inlier_frac:.2f}')
+
         self._publish_scan_viz(scan_good, wall_good, scan_bad, wall_bad, msg.header.stamp)
 
-        # Compute delta shift for map->odom
         delta = self._compute_localization_delta(
             scan_good, wall_good, weighted_scan=LOCALIZE_CONFIG.weighted_scan)
 
-        # Scale the transform by an update fraction = dt/t_localize_s
         full_delta_transform = PlanarTransform.basic(delta[0], delta[1], delta[2])
 
         t_localize = LOCALIZE_CONFIG.t_localize_s
         if LOCALIZE_CONFIG.dampen_when_spinning:
-            # As w increases, dampen the update fraction
-            t_localize = LOCALIZE_CONFIG.t_localize_s * (1 + abs(self.w))
-        update_fraction = min(1.0, dt / t_localize)  # Cap at 1.0 to avoid overshooting
+            t_localize = LOCALIZE_CONFIG.t_localize_s * (1 + LOCALIZE_CONFIG.dampen_spin_scale * abs(self.w))
+        update_fraction = min(1.0, dt / t_localize)   # cap @ 1.0 -- no overshoot
 
         delta_step = full_delta_transform.scale(update_fraction)
-
-        # Update the map2odom by prepending the small step
         self.map2odom = delta_step * self.map2odom
 
-        # Broadcast with the timestamp from the scan message
         self._broadcast_map2odom(msg.header.stamp)
-        # self.get_logger().info(f"dt: {dt}")
+
+        self._cb_dur_window.append((time.perf_counter() - t0) * 1e3)   # ms
+        self._cb_scan_count += 1
+        if self._cb_scan_count % 50 == 0:
+            w = self._cb_dur_window
+            self.get_logger().info(
+                f"[cb_scan timing] mean={sum(w)/len(w):.1f}ms max={max(w):.1f}ms "
+                f"scan_dt={dt*1e3:.0f}ms n_pts={n_total}")
 
     def cb_initialpose(self, msg: PoseWithCovarianceStamped) -> None:
-        """/initialpose cb: reset map2odom so base-in-map matches desired pose.
-
-        base_in_map = map2odom * odom2base => map2odom = base_in_map * odom2base.inv()
-        Incoming pose conv to map first (identity if frame == 'map').
-        """
+        """/initialpose: reset map2odom = base_in_map * odom2base.inv()."""
         frame = msg.header.frame_id
         if not frame:
             self.get_logger().warn("Initial pose has empty frame_id -- dropping")
@@ -218,20 +226,18 @@ class LocalizeNode(Node):
         )
 
     def cb_map(self, mapmsg: OccupancyGrid) -> None:
-        """/map cb: broadcast static map->grid, find walls, precompute LUT, viz."""
-        # Map info + static map->grid TF.
+        """/map: broadcast static map->grid, find walls, precompute LUT, viz."""
         width, height = mapmsg.info.width, mapmsg.info.height
         res           = mapmsg.info.resolution
         map2grid      = PlanarTransform.fromPose(mapmsg.info.origin)
         self.map_res, self.map2grid = res, map2grid
         self._broadcast_map2grid(map2grid, mapmsg.header.stamp)
 
-        # Wall mask -> sparse storage -> Step 6 nearest-wall LUT.
         walls = self._extract_walls_mask(mapmsg)
         self.wallpts = sp.sparse.coo_matrix(walls.astype(np.uint8))
         self._precompute_nearest_walls(walls, res)
 
-        # Wall-point viz (cached so cb_scan can re-publish with each scan).
+        # Cached so cb_scan can re-pub w/ each scan.
         wall_xy = self._wall_xy_from_sparse(self.wallpts, res)
         mc = MarkersCreator(self)
         self._walls_marker = mc.add_points(
@@ -248,18 +254,10 @@ class LocalizeNode(Node):
             f"Found {wall_xy.shape[0]} wall points; "
             f"nearest-wall lookup ready (max dist {self.nearest_dist.max():.2f} m)"
         )
-    # ---- Localizaation helpers -------------------------------------------------------
+    # ---- Localization helpers ------------------------------------------------
 
     def _form_localize_J(self, p: np.ndarray, r: np.ndarray, a: np.ndarray) -> np.ndarray:
-        """
-        Form the Jacobian matrix J for the localization optimization problem.
-
-        Each row of J corresponds to:
-
-        (px - rx, py - ry, rxpy - rypx) / ||p - r||, 
-        where (px, py) are the wall points and (rx, ry) are the scan points.
-        """
-        # return -np.eye(2 * num_pts)
+        """Jacobian rows: ((px-rx)/a, (py-ry)/a, (rx*py-ry*px)/a)."""
         num_pts = r.shape[0]
         J = np.zeros((num_pts, 3))
         J[:, 0] = (p[:, 0] - r[:, 0]) / a
@@ -269,21 +267,16 @@ class LocalizeNode(Node):
 
     def _compute_localization_delta(
         self, scan_good: np.ndarray, wall_good: np.ndarray, weighted_scan: bool = True) -> None:
-        """
-        Compute delta shift for map->odom from good scan-wall pairs; broadcast.
-        
-        """
+        """LSQ delta shift for map->odom from good scan-wall pairs."""
         if scan_good.shape[0] == 0:
-            return np.array([0.0, 0.0, 0.0])  # No good pairs; no shift
-        
+            return np.array([0.0, 0.0, 0.0])
+
         p = wall_good
         r = scan_good
-        
-        # e = a-J*delta
-        # a = vstack of norms of wall_good - scan_good
+        # e = a - J*delta;  a = ||wall_good - scan_good||
         a = np.linalg.norm(p - r, axis=1)
         J = self._form_localize_J(p, r, a)
-        
+
         if weighted_scan:
             D = np.diag(a)
             return np.linalg.pinv(D @ J) @ (D @ a)
@@ -299,7 +292,7 @@ class LocalizeNode(Node):
                 and self._walls_marker is not None)
 
     def _broadcast_map2odom(self, timestamp) -> None:
-        """Send the (current) map->odom TF with the given timestamp."""
+        """Send map->odom TF w/ given stamp."""
         trans = TransformStamped()
         trans.header.stamp    = timestamp
         trans.header.frame_id = 'map'
@@ -308,7 +301,7 @@ class LocalizeNode(Node):
         self.tfbroadcaster.sendTransform(trans)
 
     def _broadcast_map2grid(self, map2grid: PlanarTransform, timestamp) -> None:
-        """Send the static map->grid TF (latched via static broadcaster)."""
+        """Send static map->grid TF (latched)."""
         trans = TransformStamped()
         trans.header.stamp    = timestamp
         trans.header.frame_id = 'map'
@@ -318,11 +311,7 @@ class LocalizeNode(Node):
 
     def _lookup_grid2lidar(self, stamp, lidar_frame: str
                            ) -> PlanarTransform | None:
-        """Compose grid->lidar at the scan stamp; None if TF unavailable.
-
-            grid->lidar = grid->map * map->odom * odom->lidar
-                        = map2grid.inv() * map2odom * odom2lidar
-        """
+        """grid->lidar = map2grid.inv() * map2odom * odom2lidar. None if TF fail."""
         try:
             tf = self.tfBuffer.lookup_transform(
                 'odom', lidar_frame, Time.from_msg(stamp),
@@ -375,44 +364,36 @@ class LocalizeNode(Node):
     def _pair_with_walls(self, scan_xy: np.ndarray
                          ) -> tuple[np.ndarray, np.ndarray,
                                     np.ndarray, np.ndarray]:
-        """Nearest wall per scan pt; split matched vs outliers.
+        """Nearest wall per scan pt; split good vs outliers (dist > thresh OR OOB).
 
-        Outlier iff wall dist > thresh OR scan pt OOB grid.
         Returns: (scan_good, wall_good, scan_bad, wall_bad) -- each (M, 2).
         """
         wall_xy, dists = self._lookup_nearest_walls(scan_xy)
 
-        # Outliers = scan pts whose nearest wall is too far away, or out of the grid
-        # 1. Check distance threshold
         in_threshold = dists <= LOCALIZE_CONFIG.outlier_dist_m
 
-        # 2. Check grid boundaries
         max_x = self.nearest_dist.shape[1] * self.map_res
         max_y = self.nearest_dist.shape[0] * self.map_res
-
         in_bounds = (scan_xy[:, 0] >= 0.0) & (scan_xy[:, 0] <= max_x) & \
                     (scan_xy[:, 1] >= 0.0) & (scan_xy[:, 1] <= max_y)
 
-        # 3. Combine
         good = in_threshold & in_bounds
         bad  = ~good
-        
         return scan_xy[good], wall_xy[good], scan_xy[bad], wall_xy[bad]
 
     # ---- Map helpers ---------------------------------------------------------
 
     def _extract_walls_mask(self, mapmsg: OccupancyGrid) -> np.ndarray:
-        """Wall mask: occupied cells adjacent to free space (4-connectivity)."""
+        """Wall mask: occupied cells adj to free (4-conn, vectorized via shifts)."""
         H, W = mapmsg.info.height, mapmsg.info.width
         grid = np.asarray(mapmsg.data, dtype=np.int8).reshape(H, W)
         occupied = grid > LOCALIZE_CONFIG.map.wall_threshold_pct
         free     = grid == 0
-        # Vectorized 4-neighbor "has free neighbor" check via shifts.
         free_nbr = np.zeros_like(free)
-        free_nbr[1:,  :] |= free[:-1, :]   # neighbor above (smaller v)
-        free_nbr[:-1, :] |= free[1:,  :]   # neighbor below
-        free_nbr[:,  1:] |= free[:, :-1]   # neighbor left
-        free_nbr[:, :-1] |= free[:,  1:]   # neighbor right
+        free_nbr[1:,  :] |= free[:-1, :]
+        free_nbr[:-1, :] |= free[1:,  :]
+        free_nbr[:,  1:] |= free[:, :-1]
+        free_nbr[:, :-1] |= free[:,  1:]
         return occupied & free_nbr
 
     def _wall_xy_from_sparse(self, sparse_walls: sp.sparse.coo_matrix,
@@ -423,11 +404,7 @@ class LocalizeNode(Node):
         return np.column_stack(((u + 0.5) * res, (v + 0.5) * res))
 
     def _precompute_nearest_walls(self, walls: np.ndarray, res: float) -> None:
-        """Per-cell nearest-wall LUT (sets self.nearest_walls + .nearest_dist).
-
-        Uses scipy EDT (sampling=res); dist already in m. Wall cells -> dist=0,
-        idx self-pointing.
-        """
+        """Per-cell nearest-wall LUT via scipy EDT (sampling=res, dist in m)."""
         if not walls.any():
             self.nearest_walls = None
             self.nearest_dist  = None
@@ -436,13 +413,13 @@ class LocalizeNode(Node):
         dist_m, idx = sp.ndimage.distance_transform_edt(
             ~walls, return_indices=True, sampling=res)
 
-        # idx shape (2, H, W): [0]=row(v) of nearest wall, [1]=col(u).
+        # idx shape (2, H, W): [0]=row(v), [1]=col(u).
         v_nrst, u_nrst = idx[0], idx[1]
         xs = (u_nrst + 0.5) * res
         ys = (v_nrst + 0.5) * res
 
-        self.nearest_walls = np.stack((xs, ys), axis=-1)  # (H, W, 2)
-        self.nearest_dist  = dist_m                        # (H, W) [m]
+        self.nearest_walls = np.stack((xs, ys), axis=-1)
+        self.nearest_dist  = dist_m
 
     # ---- Marker / publish helpers --------------------------------------------
 
@@ -466,7 +443,6 @@ class LocalizeNode(Node):
 
 
 def main(args: list[str] | None = None) -> None:
-    """Init ROS, spin LocalizeNode on a MultiThreadedExecutor, clean up."""
     rclpy.init(args=args)
     node = LocalizeNode('localize')
 

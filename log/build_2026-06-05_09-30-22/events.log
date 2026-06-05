@@ -1,0 +1,72 @@
+[0.000000] (-) TimerEvent: {}
+[0.001776] (project) JobQueued: {'identifier': 'project', 'dependencies': OrderedDict()}
+[0.003174] (project) JobStarted: {'identifier': 'project'}
+[0.099088] (-) TimerEvent: {}
+[0.199908] (-) TimerEvent: {}
+[0.300421] (-) TimerEvent: {}
+[0.401167] (-) TimerEvent: {}
+[0.501518] (-) TimerEvent: {}
+[0.601780] (-) TimerEvent: {}
+[0.702050] (-) TimerEvent: {}
+[0.802510] (-) TimerEvent: {}
+[0.903011] (-) TimerEvent: {}
+[1.003474] (-) TimerEvent: {}
+[1.104503] (-) TimerEvent: {}
+[1.205301] (-) TimerEvent: {}
+[1.306191] (-) TimerEvent: {}
+[1.407054] (-) TimerEvent: {}
+[1.507745] (-) TimerEvent: {}
+[1.608566] (-) TimerEvent: {}
+[1.709137] (-) TimerEvent: {}
+[1.809960] (-) TimerEvent: {}
+[1.910471] (-) TimerEvent: {}
+[2.010740] (-) TimerEvent: {}
+[2.111102] (-) TimerEvent: {}
+[2.211457] (-) TimerEvent: {}
+[2.266471] (project) Command: {'cmd': ['/usr/bin/python3', '-W', 'ignore:setup.py install is deprecated', '-W', 'ignore:easy_install command is deprecated', 'setup.py', 'develop', '--editable', '--build-directory', '/home/zach/robotws/src/terminator/build/project/build', '--no-deps', 'symlink_data', '--force'], 'cwd': '/home/zach/robotws/src/terminator/build/project', 'env': {'LESSOPEN': '| /usr/bin/lesspipe %s', 'GZ_SIM_RESOURCE_PATH': '/opt/ros/jazzy/share', 'USER': 'zach', 'GZ_CONFIG_PATH': '/opt/ros/jazzy/opt/gz_sim_vendor/share/gz:/opt/ros/jazzy/opt/sdformat_vendor/share/gz:/opt/ros/jazzy/opt/gz_gui_vendor/share/gz:/opt/ros/jazzy/opt/gz_transport_vendor/share/gz:/opt/ros/jazzy/opt/gz_rendering_vendor/share/gz:/opt/ros/jazzy/opt/gz_plugin_vendor/share/gz:/opt/ros/jazzy/opt/gz_fuel_tools_vendor/share/gz:/opt/ros/jazzy/opt/gz_msgs_vendor/share/gz:/opt/ros/jazzy/opt/gz_common_vendor/share/gz', 'XDG_SESSION_TYPE': 'x11', 'CLUTTER_DISABLE_MIPMAPPED_TEXT': '1', 'SHLVL': '1', 'LD_LIBRARY_PATH': '/home/zach/robotws/install/game_msgs/lib:/opt/ros/jazzy/opt/gz_sim_vendor/lib:/opt/ros/jazzy/opt/gz_sensors_vendor/lib:/opt/ros/jazzy/opt/gz_physics_vendor/lib:/opt/ros/jazzy/opt/sdformat_vendor/lib:/opt/ros/jazzy/opt/rviz_ogre_vendor/lib:/opt/ros/jazzy/lib/x86_64-linux-gnu:/opt/ros/jazzy/opt/gz_gui_vendor/lib:/opt/ros/jazzy/opt/gz_transport_vendor/lib:/opt/ros/jazzy/opt/gz_rendering_vendor/lib:/opt/ros/jazzy/opt/gz_plugin_vendor/lib:/opt/ros/jazzy/opt/gz_fuel_tools_vendor/lib:/opt/ros/jazzy/opt/gz_msgs_vendor/lib:/opt/ros/jazzy/opt/gz_common_vendor/lib:/opt/ros/jazzy/opt/gz_math_vendor/lib:/opt/ros/jazzy/opt/gz_utils_vendor/lib:/opt/ros/jazzy/opt/gz_tools_vendor/lib:/opt/ros/jazzy/opt/gz_ogre_next_vendor/lib:/opt/ros/jazzy/opt/gz_dartsim_vendor/lib:/opt/ros/jazzy/opt/gz_cmake_vendor/lib:/opt/ros/jazzy/lib', 'HOME': '/home/zach', 'OLDPWD': '/home/zach/robotws/src', 'DESKTOP_SESSION': 'ubuntu', 'ROS_PYTHON_VERSION': '3', 'GNOME_SHELL_SESSION_MODE': 'ubuntu', 'GTK_MODULES': 'gail:atk-bridge', 'SYSTEMD_EXEC_PID': '2616', 'GSM_SKIP_SSH_AGENT_WORKAROUND': 'true', 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1000/bus', 'COLORTERM': 'truecolor', '_colcon_cd_root': '/opt/ros/jazzy/', 'DEBUGINFOD_URLS': 'https://debuginfod.ubuntu.com', 'COLCON_PREFIX_PATH': '/home/zach/robotws/install:/home/zach/robotws/src/install:/home/zach/install', 'ROS_DISTRO': 'jazzy', 'LOGNAME': 'zach', '_': '/usr/bin/colcon', 'ROS_VERSION': '2', 'MEMORY_PRESSURE_WATCH': '/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/session.slice/org.gnome.Shell@x11.service/memory.pressure', 'XDG_SESSION_CLASS': 'user', 'USERNAME': 'zach', 'TERM': 'xterm-256color', 'GNOME_DESKTOP_SESSION_ID': 'this-is-deprecated', 'WINDOWPATH': '2', 'PATH': '/home/zach/flutter/bin:/opt/ros/jazzy/opt/gz_msgs_vendor/bin:/opt/ros/jazzy/opt/gz_tools_vendor/bin:/opt/ros/jazzy/opt/gz_ogre_next_vendor/bin:/opt/ros/jazzy/bin:~/bin:/home/zach/.local/bin:/home/zach/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin:/snap/bin', 'SESSION_MANAGER': 'local/zach-Stealth-14Studio-A13VF:@/tmp/.ICE-unix/2574,unix/zach-Stealth-14Studio-A13VF:/tmp/.ICE-unix/2574', 'XDG_MENU_PREFIX': 'gnome-', 'GNOME_TERMINAL_SCREEN': '/org/gnome/Terminal/screen/1d78e8fe_234e_4a73_9e9d_50e4512471e5', 'XDG_RUNTIME_DIR': '/run/user/1000', 'DISPLAY': ':1', 'LANG': 'en_US.UTF-8', 'XDG_CURRENT_DESKTOP': 'ubuntu:GNOME', 'XMODIFIERS': '@im=ibus', 'XDG_SESSION_DESKTOP': 'ubuntu', 'XAUTHORITY': '/run/user/1000/gdm/Xauthority', 'LS_COLORS': 'rs=0:di=01;34:ln=01;36:mh=00:pi=40;33:so=01;35:do=01;35:bd=40;33;01:cd=40;33;01:or=40;31;01:mi=00:su=37;41:sg=30;43:ca=00:tw=30;42:ow=34;42:st=37;44:ex=01;32:*.tar=01;31:*.tgz=01;31:*.arc=01;31:*.arj=01;31:*.taz=01;31:*.lha=01;31:*.lz4=01;31:*.lzh=01;31:*.lzma=01;31:*.tlz=01;31:*.txz=01;31:*.tzo=01;31:*.t7z=01;31:*.zip=01;31:*.z=01;31:*.dz=01;31:*.gz=01;31:*.lrz=01;31:*.lz=01;31:*.lzo=01;31:*.xz=01;31:*.zst=01;31:*.tzst=01;31:*.bz2=01;31:*.bz=01;31:*.tbz=01;31:*.tbz2=01;31:*.tz=01;31:*.deb=01;31:*.rpm=01;31:*.jar=01;31:*.war=01;31:*.ear=01;31:*.sar=01;31:*.rar=01;31:*.alz=01;31:*.ace=01;31:*.zoo=01;31:*.cpio=01;31:*.7z=01;31:*.rz=01;31:*.cab=01;31:*.wim=01;31:*.swm=01;31:*.dwm=01;31:*.esd=01;31:*.avif=01;35:*.jpg=01;35:*.jpeg=01;35:*.mjpg=01;35:*.mjpeg=01;35:*.gif=01;35:*.bmp=01;35:*.pbm=01;35:*.pgm=01;35:*.ppm=01;35:*.tga=01;35:*.xbm=01;35:*.xpm=01;35:*.tif=01;35:*.tiff=01;35:*.png=01;35:*.svg=01;35:*.svgz=01;35:*.mng=01;35:*.pcx=01;35:*.mov=01;35:*.mpg=01;35:*.mpeg=01;35:*.m2v=01;35:*.mkv=01;35:*.webm=01;35:*.webp=01;35:*.ogm=01;35:*.mp4=01;35:*.m4v=01;35:*.mp4v=01;35:*.vob=01;35:*.qt=01;35:*.nuv=01;35:*.wmv=01;35:*.asf=01;35:*.rm=01;35:*.rmvb=01;35:*.flc=01;35:*.avi=01;35:*.fli=01;35:*.flv=01;35:*.gl=01;35:*.dl=01;35:*.xcf=01;35:*.xwd=01;35:*.yuv=01;35:*.cgm=01;35:*.emf=01;35:*.ogv=01;35:*.ogx=01;35:*.aac=00;36:*.au=00;36:*.flac=00;36:*.m4a=00;36:*.mid=00;36:*.midi=00;36:*.mka=00;36:*.mp3=00;36:*.mpc=00;36:*.ogg=00;36:*.ra=00;36:*.wav=00;36:*.oga=00;36:*.opus=00;36:*.spx=00;36:*.xspf=00;36:*~=00;90:*#=00;90:*.bak=00;90:*.crdownload=00;90:*.dpkg-dist=00;90:*.dpkg-new=00;90:*.dpkg-old=00;90:*.dpkg-tmp=00;90:*.old=00;90:*.orig=00;90:*.part=00;90:*.rej=00;90:*.rpmnew=00;90:*.rpmorig=00;90:*.rpmsave=00;90:*.swp=00;90:*.tmp=00;90:*.ucf-dist=00;90:*.ucf-new=00;90:*.ucf-old=00;90:', 'GNOME_TERMINAL_SERVICE': ':1.106', 'SSH_AUTH_SOCK': '/run/user/1000/keyring/ssh', 'ROS_DOMAIN_ID': '95', 'AMENT_PREFIX_PATH': '/home/zach/robotws/install/shared169:/home/zach/robotws/install/project:/home/zach/robotws/install/game_msgs:/home/zach/robotws/install/bot_description:/home/zach/install/hide_and_seek_tag:/opt/ros/jazzy', 'SHELL': '/bin/bash', 'QT_ACCESSIBILITY': '1', 'GDMSESSION': 'ubuntu', 'LESSCLOSE': '/usr/bin/lesspipe %s %s', 'GPG_AGENT_INFO': '/run/user/1000/gnupg/S.gpg-agent:0:1', 'ROS_AUTOMATIC_DISCOVERY_RANGE': 'SUBNET', 'QT_IM_MODULE': 'ibus', 'PWD': '/home/zach/robotws/src/terminator/build/project', 'XDG_CONFIG_DIRS': '/etc/xdg/xdg-ubuntu:/etc/xdg', 'XDG_DATA_DIRS': '/usr/share/ubuntu:/usr/share/gnome:/usr/local/share/:/usr/share/:/var/lib/snapd/desktop', 'PYTHONPATH': '/home/zach/robotws/src/terminator/build/project/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages:/home/zach/robotws/build/shared169:/home/zach/robotws/install/shared169/lib/python3.12/site-packages:/home/zach/robotws/install/project/lib/python3.12/site-packages:/home/zach/robotws/install/game_msgs/lib/python3.12/site-packages:/home/zach/robotws/build/bot_description:/home/zach/robotws/install/bot_description/lib/python3.12/site-packages:/home/zach/build/hide_and_seek_tag:/home/zach/install/hide_and_seek_tag/lib/python3.12/site-packages:/opt/ros/jazzy/lib/python3.12/site-packages', 'COLCON': '1', 'MEMORY_PRESSURE_WRITE': 'c29tZSAyMDAwMDAgMjAwMDAwMAA=', 'VTE_VERSION': '7600', 'CMAKE_PREFIX_PATH': '/home/zach/robotws/install/game_msgs:/opt/ros/jazzy/opt/gz_sim_vendor:/opt/ros/jazzy/opt/gz_sensors_vendor:/opt/ros/jazzy/opt/gz_physics_vendor:/opt/ros/jazzy/opt/sdformat_vendor:/opt/ros/jazzy/opt/gz_gui_vendor:/opt/ros/jazzy/opt/gz_transport_vendor:/opt/ros/jazzy/opt/gz_rendering_vendor:/opt/ros/jazzy/opt/gz_plugin_vendor:/opt/ros/jazzy/opt/gz_fuel_tools_vendor:/opt/ros/jazzy/opt/gz_msgs_vendor:/opt/ros/jazzy/opt/gz_common_vendor:/opt/ros/jazzy/opt/gz_math_vendor:/opt/ros/jazzy/opt/gz_utils_vendor:/opt/ros/jazzy/opt/gz_tools_vendor:/opt/ros/jazzy/opt/gz_ogre_next_vendor:/opt/ros/jazzy/opt/gz_dartsim_vendor:/opt/ros/jazzy/opt/gz_cmake_vendor'}, 'shell': False}
+[2.311637] (-) TimerEvent: {}
+[2.411886] (-) TimerEvent: {}
+[2.512244] (-) TimerEvent: {}
+[2.612612] (-) TimerEvent: {}
+[2.713119] (-) TimerEvent: {}
+[2.792529] (project) StdoutLine: {'line': b'running develop\n'}
+[2.813328] (-) TimerEvent: {}
+[2.913591] (-) TimerEvent: {}
+[3.013933] (-) TimerEvent: {}
+[3.083075] (project) StdoutLine: {'line': b'running egg_info\n'}
+[3.110762] (project) StdoutLine: {'line': b'writing project.egg-info/PKG-INFO\n'}
+[3.111134] (project) StdoutLine: {'line': b'writing dependency_links to project.egg-info/dependency_links.txt\n'}
+[3.111388] (project) StdoutLine: {'line': b'writing entry points to project.egg-info/entry_points.txt\n'}
+[3.111702] (project) StdoutLine: {'line': b'writing requirements to project.egg-info/requires.txt\n'}
+[3.111942] (project) StdoutLine: {'line': b'writing top-level names to project.egg-info/top_level.txt\n'}
+[3.114016] (-) TimerEvent: {}
+[3.170650] (project) StdoutLine: {'line': b"reading manifest file 'project.egg-info/SOURCES.txt'\n"}
+[3.173412] (project) StdoutLine: {'line': b"writing manifest file 'project.egg-info/SOURCES.txt'\n"}
+[3.203645] (project) StdoutLine: {'line': b'running build_ext\n'}
+[3.203894] (project) StdoutLine: {'line': b'Creating /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project.egg-link (link to .)\n'}
+[3.204568] (project) StdoutLine: {'line': b'Installing autodrive script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.204919] (project) StdoutLine: {'line': b'Installing brain script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.205204] (project) StdoutLine: {'line': b'Installing build_map_cache script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.205558] (project) StdoutLine: {'line': b'Installing dashboard script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.205668] (project) StdoutLine: {'line': b'Installing detect script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.205745] (project) StdoutLine: {'line': b'Installing driver script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.205811] (project) StdoutLine: {'line': b'Installing encoder script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.205918] (project) StdoutLine: {'line': b'Installing gyro script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.205987] (project) StdoutLine: {'line': b'Installing localize script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.206050] (project) StdoutLine: {'line': b'Installing odometry script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.206111] (project) StdoutLine: {'line': b'Installing plan script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.206174] (project) StdoutLine: {'line': b'Installing plotwheeldata script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.206293] (project) StdoutLine: {'line': b'Installing trajopt script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.206385] (project) StdoutLine: {'line': b'Installing vel_vs_pwm script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.206450] (project) StdoutLine: {'line': b'Installing wheelcontrol script to /home/zach/robotws/src/terminator/install/project/lib/project\n'}
+[3.206580] (project) StdoutLine: {'line': b'\n'}
+[3.206692] (project) StdoutLine: {'line': b'Installed /home/zach/robotws/src/terminator/build/project\n'}
+[3.206909] (project) StdoutLine: {'line': b'running symlink_data\n'}
+[3.207083] (project) StdoutLine: {'line': b'creating /home/zach/robotws/src/terminator/install/project/share/ament_index\n'}
+[3.207229] (project) StdoutLine: {'line': b'creating /home/zach/robotws/src/terminator/install/project/share/ament_index/resource_index\n'}
+[3.207293] (project) StderrLine: {'line': b"error: [Errno 2] No such file or directory: '/home/zach/robotws/src/terminator/install/project/share/ament_index/resource_index/packages/project'\n"}
+[3.207381] (project) StdoutLine: {'line': b'creating /home/zach/robotws/src/terminator/install/project/share/ament_index/resource_index/packages\n'}
+[3.214146] (-) TimerEvent: {}
+[3.243094] (project) CommandEnded: {'returncode': 1}
+[3.243561] (project) JobEnded: {'identifier': 'project', 'rc': 1}
+[3.254075] (-) EventReactorShutdown: {}

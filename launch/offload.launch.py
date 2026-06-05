@@ -1,6 +1,10 @@
 """
-Launch all nodes to be offloaded onto an external laptop:
+Launch all nodes offloaded onto an external laptop:
   - rviz2             (viewbot.rviz)
+  - brain             (strategy / waypoint selection)
+  - map_server + lifecycle_manager
+  - plan              (planner + merged MPC -- the planning brain)
+  - dashboard         (FastAPI + WS on :9876 -- live telemetry browser UI)
 
     ros2 launch project offload.launch.py
 """
@@ -30,7 +34,7 @@ def generate_launch_description():
         package    = 'rviz2',
         executable = 'rviz2',
         output     = 'screen',
-        arguments  = ['-d', rvizcfg],
+        arguments  = ['-d', rvizcfg, '--ros-args', '--log-level', 'rviz:=WARN'],
         on_exit    = Shutdown())
 
 
@@ -63,10 +67,28 @@ def generate_launch_description():
     ###############################################################
 
 
-    node_trajopt = Node(
-        name       = 'trajopt',
+    # Merged planning brain (PRM planner + MPC). Was a separate trajopt node
+    # + a plan node on the Pi; now one node, offboarded here.
+    node_plan = Node(
+        name       = 'plan',
         package    = 'project',
-        executable = 'trajopt',
+        executable = 'plan',
+        output     = 'screen',
+        on_exit    = Shutdown())
+
+    # Dashboard: FastAPI + WS on :9876. Lives offboard (laptop) so the browser
+    # UI runs without paying for HTTP I/O on the Pi.
+    node_dashboard = Node(
+        name       = 'dashboard',
+        package    = 'project',
+        executable = 'dashboard',
+        output     = 'screen',
+        on_exit    = Shutdown())
+
+    node_brain = Node(
+        name       = 'brain',
+        package    = 'project',
+        executable = 'brain',
         output     = 'screen',
         on_exit    = Shutdown())
 
@@ -74,5 +96,7 @@ def generate_launch_description():
         node_rviz,
         node_map_server,
         node_lifecycle,
-        node_trajopt,
+        node_brain,
+        node_plan,
+        node_dashboard,
     ])

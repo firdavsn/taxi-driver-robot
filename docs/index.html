@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>terminator · System Architecture</title>
+<style>
+  :root{
+    --bg:#0e1014; --bg2:#12151c; --panel:#161a22; --panel2:#1b2029;
+    --border:#262c38; --border2:#323a4a;
+    --txt:#d7dce5; --muted:#8b94a7; --head:#f2f5fa;
+    --accent:#3ddc97; --accent2:#2bbf82;
+    --pi:#5aa9ff; --off:#ffb454; --hw:#c678dd; --topic:#7f8aa0; --red:#ff6b6b;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:var(--sans);
+    font-size:15px;line-height:1.65;-webkit-font-smoothing:antialiased}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  code{font-family:var(--mono);font-size:.86em;background:var(--panel2);
+    border:1px solid var(--border);border-radius:5px;padding:.08em .38em;color:#cfe9dd}
+  pre{margin:0;overflow-x:auto;background:var(--bg2);border:1px solid var(--border);
+    border-radius:10px;padding:14px 16px;line-height:1.5}
+  pre code{background:none;border:none;padding:0;color:#c6cedd;font-size:13px}
+
+  /* layout */
+  .wrap{display:flex;min-height:100vh}
+  nav.side{position:sticky;top:0;align-self:flex-start;height:100vh;width:248px;
+    flex:0 0 248px;overflow-y:auto;background:linear-gradient(180deg,#10131a,#0d0f14);
+    border-right:1px solid var(--border);padding:22px 14px 40px}
+  nav.side .brand{display:flex;align-items:center;gap:10px;padding:4px 8px 16px}
+  nav.side .brand .dot{width:11px;height:11px;border-radius:50%;
+    background:var(--accent);box-shadow:0 0 12px var(--accent)}
+  nav.side .brand b{color:var(--head);font-size:15px;letter-spacing:.3px}
+  nav.side .brand span{color:var(--muted);font-size:11px}
+  nav.side a{display:block;color:var(--muted);font-size:13.5px;padding:6px 10px;
+    border-radius:7px;border-left:2px solid transparent}
+  nav.side a:hover{color:var(--txt);background:var(--panel);text-decoration:none}
+  nav.side a.active{color:var(--accent);background:rgba(61,220,151,.08);
+    border-left-color:var(--accent)}
+  nav.side .grp{color:#5b6478;font-size:10.5px;text-transform:uppercase;
+    letter-spacing:.12em;margin:16px 10px 4px}
+
+  main{flex:1 1 auto;min-width:0;max-width:980px;margin:0 auto;padding:34px 40px 120px}
+  section{padding-top:28px;margin-top:14px;border-top:1px solid transparent}
+  section:first-of-type{padding-top:6px}
+  h1{font-size:30px;color:var(--head);margin:0 0 4px;letter-spacing:-.2px}
+  h2{font-size:22px;color:var(--head);margin:34px 0 10px;letter-spacing:-.1px;
+    display:flex;align-items:center;gap:10px}
+  h2 .n{font-size:13px;color:var(--accent);font-family:var(--mono);
+    border:1px solid var(--border2);border-radius:6px;padding:1px 7px}
+  h3{font-size:16.5px;color:var(--head);margin:22px 0 6px}
+  p{margin:8px 0}
+  .lead{color:var(--muted);font-size:16px;max-width:70ch}
+  .muted{color:var(--muted)}
+
+  .pill{display:inline-block;font-family:var(--mono);font-size:11px;
+    padding:1px 8px;border-radius:20px;border:1px solid var(--border2);
+    color:var(--muted);background:var(--panel)}
+  .pill.pi{color:var(--pi);border-color:#274a7a}
+  .pill.off{color:var(--off);border-color:#7a5a27}
+  .pill.hw{color:var(--hw);border-color:#5a3a7a}
+  .pill.new{color:var(--accent);border-color:#2a6a4f}
+  .pill.topic{color:#aeb7c9;font-size:10.5px}
+
+  .banner{background:linear-gradient(90deg,rgba(61,220,151,.08),rgba(90,169,255,.05));
+    border:1px solid var(--border);border-left:3px solid var(--accent);
+    border-radius:10px;padding:12px 16px;margin:16px 0;font-size:13.5px;color:#b9c2d2}
+  .note{border-left:3px solid var(--pi);background:rgba(90,169,255,.06)}
+  .warn{border-left:3px solid var(--off);background:rgba(255,180,84,.06)}
+
+  /* cards */
+  .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px;margin:14px 0}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+    padding:14px 16px;transition:transform .12s,border-color .12s}
+  .card:hover{transform:translateY(-2px);border-color:var(--border2)}
+  .card h4{margin:0 0 2px;font-size:15px;color:var(--head);font-family:var(--mono);
+    display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .card .role{color:var(--muted);font-size:12.5px;margin:2px 0 8px}
+  .card .io{font-size:12px;line-height:1.7}
+  .card .io b{color:#aeb7c9;font-weight:600}
+  .kvs{font-size:12.5px;color:var(--muted)}
+
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px}
+  th,td{text-align:left;padding:8px 11px;border-bottom:1px solid var(--border);vertical-align:top}
+  th{color:#9aa4b8;font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em}
+  tr:hover td{background:rgba(255,255,255,.015)}
+  td code{white-space:nowrap}
+
+  .figure{background:var(--bg2);border:1px solid var(--border);border-radius:14px;
+    padding:18px;margin:18px 0;overflow-x:auto}
+  .figure svg{display:block;margin:0 auto;max-width:100%;height:auto}
+  .legend{display:flex;flex-wrap:wrap;gap:14px;justify-content:center;margin-top:12px;
+    font-size:12px;color:var(--muted)}
+  .legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+
+  .math{font-family:var(--mono);font-size:13.5px;background:var(--bg2);
+    border:1px solid var(--border);border-radius:10px;padding:13px 16px;margin:12px 0;
+    color:#cdd6e6;white-space:pre-wrap;line-height:1.7}
+
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  @media(max-width:920px){
+    nav.side{display:none}
+    main{padding:24px 18px 100px}
+    .grid2{grid-template-columns:1fr}
+  }
+  .topbar{display:none}
+  @media(max-width:920px){
+    .topbar{display:flex;position:sticky;top:0;z-index:5;align-items:center;gap:10px;
+      background:var(--bg2);border-bottom:1px solid var(--border);padding:10px 16px}
+    .topbar b{color:var(--head)} .topbar .dot{width:9px;height:9px;border-radius:50%;background:var(--accent)}
+  }
+  /* svg helpers */
+  svg text{font-family:var(--sans);fill:var(--txt)}
+  .nbox{fill:var(--panel);stroke:var(--border2);stroke-width:1.4}
+  .nbox.pi{stroke:var(--pi)} .nbox.off{stroke:var(--off)} .nbox.hw{stroke:var(--hw)}
+  .nbox.acc{fill:#15281f;stroke:var(--accent);stroke-width:2}
+  .nbox.brain{fill:#2a2113;stroke:var(--off);stroke-width:2}
+  .nlabel{font-size:13px;font-weight:600;fill:var(--head)}
+  .nsub{font-size:10.5px;fill:var(--muted);font-family:var(--mono)}
+  .lane{fill:rgba(255,255,255,.014);stroke:var(--border);stroke-width:1.2;stroke-dasharray:5 5}
+  .lanelab{font-size:12px;fill:var(--muted);font-weight:600;letter-spacing:.08em}
+  .edge{stroke:var(--topic);stroke-width:1.5;fill:none}
+  .edge.acc{stroke:var(--accent);stroke-width:2}
+  .edge.up{stroke:var(--pi)} .edge.dn{stroke:var(--off)}
+  .elab{font-size:10px;fill:#9aa4b8;font-family:var(--mono)}
+  .smbox{fill:var(--panel);stroke:var(--border2);stroke-width:1.4}
+  .smbox.term{fill:#15281f;stroke:var(--accent)}
+  .smbox.bad{fill:#2a1717;stroke:var(--red)}
+  .smtxt{font-size:12.5px;font-weight:600;fill:var(--head)}
+  .smsub{font-size:10px;fill:var(--muted);font-family:var(--mono)}
+</style>
+</head>
+<body>
+<div class="topbar"><span class="dot"></span><b>terminator</b><span class="muted">· architecture</span></div>
+<div class="wrap">
+<nav class="side">
+  <div class="brand"><span class="dot"></span><div><b>terminator</b><br><span>ME/CS/EE 169 · autonomy stack</span></div></div>
+  <a href="#overview" class="active">Overview</a>
+  <a href="#architecture">Architecture map</a>
+  <a href="#launch">Launch files</a>
+  <div class="grp">Runtime</div>
+  <a href="#nodes">Nodes</a>
+  <a href="#lowlevel">Lowlevel libs</a>
+  <a href="#topics">Topic graph</a>
+  <a href="#pipeline">End-to-end pipeline</a>
+  <div class="grp">Algorithms</div>
+  <a href="#sm-autodrive">Autodrive controller</a>
+  <a href="#sm-plan">Replan state machine</a>
+  <a href="#mpc">MPC (trajopt)</a>
+  <a href="#planner">PRM planner</a>
+  <a href="#wheelloop">Wheel control loop</a>
+  <div class="grp">Reference</div>
+  <a href="#config">Configuration</a>
+  <a href="#dashboard">Dashboard</a>
+</nav>
+
+<main>
+
+<section id="overview">
+  <h1>System Control Flow</h1>
+  <p class="lead">End-to-end documentation of the ROS&nbsp;2 autonomous driving stack for the differential-drive
+  robot <em>terminator</em> — every node, topic, state machine, and the path from a clicked goal down to PWM at the motor driver.</p>
+
+  <div class="banner">
+    <b>What this reflects.</b> This is the post-refactor (<code>fix/refactor-controls</code>) architecture:
+    autodrive is now a thin ROS adapter over the <code>DriveController</code> library; the reactive
+    <em>UNSTICK</em> escape phase was removed; and the standalone <em>trajopt</em> node was
+    <b>merged into <code>plan</code></b> — the planning brain (PRM&nbsp;+&nbsp;MPC) now runs as one offboard node.
+  </div>
+
+  <p>The system is split across an <span class="pill pi">onboard</span> Raspberry&nbsp;Pi (the robot) and an
+  <span class="pill off">offboard</span> laptop that carries the heavyweight planning + MPC. The split is set by
+  <code>OFFLOAD = True/False</code> in
+  <a href="../launch/drivesystem.launch.py">drivesystem.launch.py</a>. When <code>OFFLOAD=True</code> the Pi runs the
+  control + sensing nodes and the laptop runs <a href="../launch/offload.launch.py">offload.launch.py</a>
+  (rviz, map_server, <b>plan</b>). When <code>False</code>, everything runs on one machine.</p>
+</section>
+
+<section id="architecture">
+  <h2><span class="n">map</span>Architecture map</h2>
+  <p class="muted">Primary data flow. Full pub/sub is in <a href="#topics">Topic graph</a>.</p>
+  <div class="figure">
+    <svg viewBox="0 0 1040 650" role="img" aria-label="System architecture diagram">
+      <defs>
+        <marker id="ah" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7,3 L0,6 Z" fill="#7f8aa0"/></marker>
+        <marker id="ahg" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7,3 L0,6 Z" fill="#3ddc97"/></marker>
+        <marker id="ahb" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7,3 L0,6 Z" fill="#5aa9ff"/></marker>
+        <marker id="aho" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7,3 L0,6 Z" fill="#ffb454"/></marker>
+      </defs>
+
+      <!-- user -->
+      <rect class="nbox" x="440" y="8" width="160" height="34" rx="8"/>
+      <text class="nlabel" x="520" y="30" text-anchor="middle">RViz / Dashboard</text>
+
+      <!-- lanes -->
+      <rect class="lane" x="16" y="60" width="1008" height="338" rx="14"/>
+      <text class="lanelab" x="34" y="84">ONBOARD · RASPBERRY PI</text>
+      <rect class="lane" x="16" y="418" width="1008" height="214" rx="14"/>
+      <text class="lanelab" x="34" y="442">OFFBOARD · LAPTOP &nbsp;(OFFLOAD = True)</text>
+
+      <!-- onboard nodes -->
+      <g>
+        <rect class="nbox hw" x="40" y="206" width="96" height="44" rx="9"/>
+        <text class="nlabel" x="88" y="226" text-anchor="middle">lidar</text>
+        <text class="nsub" x="88" y="241" text-anchor="middle">/scan</text>
+
+        <rect class="nbox pi" x="180" y="120" width="124" height="46" rx="9"/>
+        <text class="nlabel" x="242" y="141" text-anchor="middle">localize</text>
+        <text class="nsub" x="242" y="156" text-anchor="middle">map→odom TF</text>
+
+        <rect class="nbox pi" x="180" y="290" width="124" height="46" rx="9"/>
+        <text class="nlabel" x="242" y="311" text-anchor="middle">detect</text>
+        <text class="nsub" x="242" y="326" text-anchor="middle">/robot_detections</text>
+
+        <rect class="nbox acc" x="452" y="116" width="148" height="54" rx="11"/>
+        <text class="nlabel" x="526" y="139" text-anchor="middle">autodrive</text>
+        <text class="nsub" x="526" y="156" text-anchor="middle">DriveController</text>
+
+        <rect class="nbox pi" x="458" y="300" width="136" height="46" rx="9"/>
+        <text class="nlabel" x="526" y="321" text-anchor="middle">odometry</text>
+        <text class="nsub" x="526" y="336" text-anchor="middle">/odom · TF</text>
+
+        <rect class="nbox hw" x="700" y="298" width="150" height="50" rx="9"/>
+        <text class="nlabel" x="775" y="319" text-anchor="middle">wheelcontrol</text>
+        <text class="nsub" x="775" y="334" text-anchor="middle">200 Hz servo</text>
+
+        <rect class="nbox hw" x="910" y="304" width="96" height="40" rx="9"/>
+        <text class="nlabel" x="958" y="328" text-anchor="middle">motors</text>
+      </g>
+
+      <!-- offboard nodes -->
+      <g>
+        <rect class="nbox off" x="170" y="470" width="120" height="46" rx="9"/>
+        <text class="nlabel" x="230" y="491" text-anchor="middle">map_server</text>
+        <text class="nsub" x="230" y="506" text-anchor="middle">/map</text>
+
+        <rect class="nbox brain" x="452" y="452" width="180" height="74" rx="12"/>
+        <text class="nlabel" x="542" y="480" text-anchor="middle">plan</text>
+        <text class="nsub" x="542" y="497" text-anchor="middle">PRM planner</text>
+        <text class="nsub" x="542" y="511" text-anchor="middle">+ MPC (trajopt)</text>
+
+        <rect class="nbox off" x="770" y="470" width="110" height="46" rx="9"/>
+        <text class="nlabel" x="825" y="497" text-anchor="middle">rviz2</text>
+      </g>
+
+      <!-- onboard edges -->
+      <path class="edge" d="M136,224 L180,160" marker-end="url(#ah)"/>
+      <path class="edge" d="M136,232 L180,308" marker-end="url(#ah)"/>
+      <path class="edge" d="M304,143 L452,140" marker-end="url(#ah)"/>
+      <text class="elab" x="360" y="134">/pose</text>
+      <path class="edge" d="M304,310 L452,150" marker-end="url(#ah)"/>
+      <text class="elab" x="330" y="240">/robot_detections</text>
+      <!-- scan to autodrive -->
+      <path class="edge" d="M120,206 C120,100 360,96 452,124" marker-end="url(#ah)"/>
+      <text class="elab" x="250" y="100">/scan</text>
+      <!-- control loop -->
+      <path class="edge acc" d="M528,170 L527,300" marker-end="url(#ahg)"/>
+      <text class="elab" x="534" y="240">/cmd_vel</text>
+      <path class="edge" d="M594,318 L700,320" marker-end="url(#ah)"/>
+      <text class="elab" x="606" y="312">/wheel_command</text>
+      <path class="edge" d="M850,322 L910,324" marker-end="url(#ah)"/>
+      <text class="elab" x="864" y="316">PWM</text>
+      <path class="edge" d="M700,336 C640,360 600,360 596,344" marker-end="url(#ah)"/>
+      <text class="elab" x="612" y="360">/wheel_state</text>
+      <path class="edge" d="M560,300 C600,250 600,200 600,172" marker-end="url(#ah)"/>
+      <text class="elab" x="606" y="270">/odom</text>
+      <text class="nsub" x="775" y="364" text-anchor="middle">↑ encoders (GPIO) · gyro (I²C 0x68)</text>
+
+      <!-- cross-lane -->
+      <path class="edge dn" d="M540,452 L532,170" marker-end="url(#aho)"/>
+      <text class="elab" x="438" y="300" fill="#ffb454">/path · /trajopt/*</text>
+      <path class="edge up" d="M360,346 C400,420 430,452 458,476" marker-end="url(#ahb)"/>
+      <text class="elab" x="300" y="430" fill="#5aa9ff">/pose · /odom</text>
+      <text class="elab" x="332" y="446" fill="#5aa9ff">/scan · /robot_detections</text>
+      <path class="edge dn" d="M214,470 L230,166" marker-end="url(#aho)"/>
+      <text class="elab" x="150" y="320" fill="#ffb454">/map</text>
+      <!-- user goal -->
+      <path class="edge" d="M520,42 C520,70 545,420 560,452" marker-end="url(#ah)"/>
+      <text class="elab" x="565" y="70">/planner_goal_pose</text>
+    </svg>
+    <div class="legend">
+      <span><i style="background:#3ddc97"></i>autodrive (controller)</span>
+      <span><i style="background:#ffb454"></i>offboard / planning brain</span>
+      <span><i style="background:#5aa9ff"></i>onboard ROS node</span>
+      <span><i style="background:#c678dd"></i>hardware-touching</span>
+    </div>
+  </div>
+</section>
+
+<section id="launch">
+  <h2><span class="n">§1</span>Launch files</h2>
+  <table>
+    <tr><th>Launch file</th><th>Purpose</th><th>Nodes</th></tr>
+    <tr><td><a href="../launch/drivesystem.launch.py">drivesystem.launch.py</a></td>
+      <td>Main stack on the Pi. Branches on <code>OFFLOAD</code>.</td>
+      <td><code>wheelcontrol</code>, <code>odometry</code>, <code>localize</code>, <code>detect</code>, <code>autodrive</code>, <code>robot_state_publisher</code> — plus <code>rviz2</code>, <code>map_server</code>, <code>lifecycle_manager</code>, <code>plan</code> when <code>OFFLOAD=False</code></td></tr>
+    <tr><td><a href="../launch/offload.launch.py">offload.launch.py</a></td>
+      <td>Laptop companion when <code>OFFLOAD=True</code>.</td>
+      <td><code>rviz2</code>, <code>map_server</code>, <code>lifecycle_manager</code>, <span class="pill new">plan</span> <span class="muted">(planner + MPC)</span></td></tr>
+    <tr><td><a href="../launch/goals2_demo.launch.py">goals2_demo.launch.py</a></td><td>Manual velocity testdrive.</td><td><code>wheelcontrol</code>, <code>testdrive</code></td></tr>
+    <tr><td><a href="../launch/goals3_demo.launch.py">goals3_demo.launch.py</a></td><td>Teleop only, gyro-fused odom.</td><td><code>wheelcontrolplus</code>, <code>odometry</code>, <code>robot_state_publisher</code>, <code>rviz2</code></td></tr>
+    <tr><td><a href="../launch/dashboard.launch.py">dashboard.launch.py</a></td><td>Web dashboard for live wheel data.</td><td><code>dashboard</code></td></tr>
+  </table>
+  <div class="banner warn"><b>Placement changed.</b> <code>plan</code> moved off the Pi base list into the offboard set
+  (it now also runs the MPC). The separate <code>trajopt</code> executable no longer exists.</div>
+</section>
+
+<section id="nodes">
+  <h2><span class="n">§2</span>Nodes</h2>
+  <p class="muted">Each is one Python file in <a href="../project/nodes/">project/nodes/</a>.</p>
+  <div class="cards">
+
+    <div class="card">
+      <h4>wheelcontrol <span class="pill hw">HW · Pi</span></h4>
+      <div class="role">Low-level motor servo loop (200 Hz servo / 50 Hz publish). The <code>plus</code> variant adds gyro fusion, stationary detect, and keepalive PWM.</div>
+      <div class="io"><b>sub</b> <span class="pill topic">/wheel_command</span><br>
+      <b>pub</b> <span class="pill topic">/wheel_state</span> <span class="pill topic">/wheel_desired</span> <span class="pill topic">/stationary</span></div>
+    </div>
+
+    <div class="card">
+      <h4>odometry <span class="pill pi">Pi</span></h4>
+      <div class="role">Body-kinematics bridge: twist ↔ wheel velocities; integrates pose (full-arc <code>sinc</code> model). Reuses the incoming <code>/wheel_state</code> stamp for TF interpolation.</div>
+      <div class="io"><b>sub</b> <span class="pill topic">/cmd_vel</span> <span class="pill topic">/wheel_state</span> <span class="pill topic">/stationary</span><br>
+      <b>pub</b> <span class="pill topic">/wheel_command</span> <span class="pill topic">/odom</span> <span class="pill topic">odom→base TF</span></div>
+    </div>
+
+    <div class="card">
+      <h4>localize <span class="pill pi">Pi</span></h4>
+      <div class="role">Lidar scan-to-map registration (weighted LSQ, LPF). Emits the drift-correcting <code>map→odom</code>.</div>
+      <div class="io"><b>sub</b> <span class="pill topic">/odom</span> <span class="pill topic">/scan</span> <span class="pill topic">/map</span> <span class="pill topic">/initialpose</span><br>
+      <b>pub</b> <span class="pill topic">map→odom TF</span> <span class="pill topic">/pose</span></div>
+    </div>
+
+    <div class="card">
+      <h4>detect <span class="pill pi">Pi</span></h4>
+      <div class="role">Other-robot detection from lidar (Kasa circle fit, RMS-gated, wall-filtered, debounced). Inflates tower→body radius (3.5→15 cm).</div>
+      <div class="io"><b>sub</b> <span class="pill topic">/pose</span> <span class="pill topic">/scan</span> <span class="pill topic">/map</span><br>
+      <b>pub</b> <span class="pill topic">/robot_detections</span></div>
+    </div>
+
+    <div class="card">
+      <h4>autodrive <span class="pill pi">Pi</span> <span class="pill new">refactored</span></h4>
+      <div class="role">Thin ROS adapter over <a href="../project/lowlevel/controls.py"><code>DriveController</code></a>. Consumes <code>/path</code>, emits <code>/cmd_vel</code> at the <code>/odom</code> rate. 3 strategies; dir-aware corridor gate; reports blocked status. <span class="muted">(UNSTICK escape removed.)</span></div>
+      <div class="io"><b>sub</b> <span class="pill topic">/odom</span> <span class="pill topic">/scan</span> <span class="pill topic">/path</span> <span class="pill topic">/robot_detections</span> <span class="pill topic">/trajopt/*†</span><br>
+      <b>pub</b> <span class="pill topic">/cmd_vel</span> <span class="pill topic">/autodrive_status</span> <span class="pill topic">corridor/goal markers</span></div>
+      <div class="kvs" style="margin-top:6px">† only when <code>driving_strategy == 'trajopt'</code></div>
+    </div>
+
+    <div class="card" style="border-color:#3a4a3f">
+      <h4>plan <span class="pill off">offboard</span> <span class="pill new">+ MPC merged</span></h4>
+      <div class="role">Lazy-PRM global planner with dynamic obstacle accumulation, <b>plus the MPC</b> (formerly the <code>trajopt</code> node). The MPC reads the planner's in-memory <code>world</code> + just-computed path directly — no <code>/obstacle_map</code> or <code>/path</code> round-trip — and is gated on the trajopt strategy.</div>
+      <div class="io"><b>sub</b> <span class="pill topic">/pose</span> <span class="pill topic">/planner_goal_pose</span> <span class="pill topic">/map</span> <span class="pill topic">/autodrive_status</span> <span class="pill topic">/scan</span> <span class="pill topic">/odom</span> <span class="pill topic">/initialpose</span><br>
+      <b>pub</b> <span class="pill topic">/path</span> <span class="pill topic">/obstacle_map</span> <span class="pill topic">/trajopt/traj_states</span> <span class="pill topic">/trajopt/traj_controls</span> <span class="pill topic">/trajopt/qp_infeasible</span> <span class="pill topic">/trajopt/markers</span> <span class="pill topic">/trajopt/ref_markers</span></div>
+    </div>
+
+  </div>
+</section>
+
+<section id="lowlevel">
+  <h2><span class="n">§3</span>Lowlevel libraries</h2>
+  <p class="muted">Pure libraries (no ROS) in <a href="../project/lowlevel/">project/lowlevel/</a>, consumed by the nodes.</p>
+  <table>
+    <tr><th>Module</th><th>Class / purpose</th><th>Consumed by</th></tr>
+    <tr><td><a href="../project/lowlevel/controls.py">controls.py</a> <span class="pill new">new</span></td><td><code>DriveController</code>: goal/path → (vx, wz) state machine, collision corridor, trajopt consumer, fallback. rclpy-free.</td><td>autodrive</td></tr>
+    <tr><td><a href="../project/lowlevel/mpc.py">mpc.py</a> <span class="pill new">new</span></td><td><code>MpcController</code>: warm-started SQP MPC orchestration over global waypoints. rclpy-free.</td><td>plan</td></tr>
+    <tr><td><a href="../project/lowlevel/trajopt_solver.py">trajopt_solver.py</a></td><td><code>robot_kinematics</code>, <code>kinematics_jacobians</code>, <code>obstacle_constraint</code>, <code>solve_sqp</code> (OSQP).</td><td>mpc</td></tr>
+    <tr><td><a href="../project/lowlevel/planner.py">planner.py</a></td><td><code>Planner</code>: lazy-PRM with clearance / medial-axis bias + postprocessing.</td><td>plan</td></tr>
+    <tr><td><a href="../project/lowlevel/world.py">world.py</a></td><td><code>OccupancyGridWorld</code>: static+dynamic occupancy, EDT, log-odds, robot-detection inflation.</td><td>plan, detect, localize</td></tr>
+    <tr><td><a href="../project/lowlevel/detection_tracker.py">detection_tracker.py</a></td><td>Kasa fit + per-track NMS association.</td><td>detect</td></tr>
+    <tr><td><a href="../project/lowlevel/driver.py">driver.py</a></td><td><code>Driver</code>: I²C 0x5D motor PWM.</td><td>wheelcontrol</td></tr>
+    <tr><td><a href="../project/lowlevel/encoder.py">encoder.py</a></td><td><code>Encoder</code>: pigpio quadrature decoder.</td><td>wheelcontrol</td></tr>
+    <tr><td><a href="../project/lowlevel/gyro.py">gyro.py</a></td><td><code>Gyro</code>: I²C 0x68 IMU, auto-calibration.</td><td>wheelcontrolplus</td></tr>
+  </table>
+</section>
+
+<section id="topics">
+  <h2><span class="n">§4</span>Topic pub/sub graph</h2>
+  <table>
+    <tr><th>Topic</th><th>Type</th><th>Publisher</th><th>Subscriber(s)</th></tr>
+    <tr><td><code>/wheel_command</code></td><td>JointState</td><td>odometry</td><td>wheelcontrol</td></tr>
+    <tr><td><code>/wheel_state</code></td><td>JointState</td><td>wheelcontrol</td><td>odometry, dashboard</td></tr>
+    <tr><td><code>/wheel_desired</code></td><td>JointState</td><td>wheelcontrol</td><td>dashboard</td></tr>
+    <tr><td><code>/stationary</code></td><td>Bool</td><td>wheelcontrol (plus)</td><td>odometry, localize</td></tr>
+    <tr><td><code>/cmd_vel</code></td><td>Twist</td><td>autodrive</td><td>odometry</td></tr>
+    <tr><td><code>/odom</code></td><td>Odometry</td><td>odometry</td><td>autodrive, localize, plan, detect</td></tr>
+    <tr><td><code>/pose</code></td><td>PoseStamped</td><td>localize</td><td>autodrive, plan, detect</td></tr>
+    <tr><td><code>/scan</code></td><td>LaserScan</td><td>(lidar driver)</td><td>autodrive, localize, detect, plan</td></tr>
+    <tr><td><code>/map</code></td><td>OccupancyGrid</td><td>map_server</td><td>localize, detect, plan</td></tr>
+    <tr><td><code>/path</code></td><td>Path</td><td>plan</td><td>autodrive</td></tr>
+    <tr><td><code>/obstacle_map</code></td><td>OccupancyGrid</td><td>plan</td><td>RViz / debug</td></tr>
+    <tr><td><code>/robot_detections</code></td><td>PoseArray</td><td>detect</td><td>autodrive, plan</td></tr>
+    <tr><td><code>/autodrive_status</code></td><td>Int32MultiArray</td><td>autodrive</td><td>plan</td></tr>
+    <tr><td><code>/planner_goal_pose</code></td><td>PoseStamped</td><td>RViz / dashboard</td><td>plan</td></tr>
+    <tr><td><code>/initialpose</code></td><td>PoseWithCovarianceStamped</td><td>RViz</td><td>plan, localize</td></tr>
+    <tr><td><code>/trajopt/traj_states</code></td><td>Path</td><td><b>plan</b></td><td>autodrive</td></tr>
+    <tr><td><code>/trajopt/traj_controls</code></td><td>Float64MultiArray</td><td><b>plan</b></td><td>autodrive</td></tr>
+    <tr><td><code>/trajopt/qp_infeasible</code></td><td>Bool</td><td><b>plan</b></td><td>autodrive</td></tr>
+    <tr><td><code>/trajopt/{markers,ref_markers}</code></td><td>MarkerArray</td><td><b>plan</b></td><td>RViz</td></tr>
+  </table>
+  <p><b>TF tree:</b> <code>map→grid</code> (static, localize) · <code>map→odom</code> (refined, localize) · <code>odom→base</code> (odometry) · <code>base→lidar</code> … (robot_state_publisher).</p>
+  <div class="banner">The <code>/autodrive_status</code> message is <code>[state_code, path_id]</code> where
+  <code>state ∈ {0 IDLE, 1 DRIVING, 2 BLOCKED, 3 DONE, 4 GAVE_UP}</code>. The <code>path_id</code> handshake
+  gates the planner's replan trigger so a stale block can't fire against a fresh path.</div>
+</section>
+
+<section id="pipeline">
+  <h2><span class="n">§5</span>End-to-end pipeline</h2>
+  <ol>
+    <li><b>User clicks a goal</b> in RViz → <code>/planner_goal_pose</code> (map frame).</li>
+    <li><b>plan</b> clears the dynamic obstacle map (new episode) and runs PRM from <code>/pose</code> to the goal → publishes <code>/path</code>, and seeds its MPC with the same waypoints.</li>
+    <li><b>autodrive</b> queues <code>/path</code>, pops the first waypoint, and each <code>/odom</code> tick (~50 Hz) computes <code>(vx, wz)</code> via the active strategy, runs the corridor gate against the latest <code>/scan</code>, and publishes <code>/cmd_vel</code> + <code>/autodrive_status</code>.</li>
+    <li><b>plan replan loop</b> — on a rising-edge <code>S_BLOCKED</code> with matching <code>path_id</code>: collect <code>scan_count</code> scans into log-odds, commit → dynamic mask, inflate detected robots, re-run PRM → fresh <code>/path</code>.</li>
+    <li><b>odometry</b> converts each <code>/cmd_vel</code> to <code>/wheel_command</code> via inverse kinematics.</li>
+    <li><b>wheelcontrol</b> runs its 200 Hz servo loop (encoder → velocity feedback → PWM → I²C) and reports <code>/wheel_state</code>.</li>
+    <li><b>localize</b> continuously refines <code>map→odom</code> so all consumers see a drift-corrected pose.</li>
+    <li><b>detect</b> reports nearby robots; <code>plan</code> inflates them into the obstacle world.</li>
+    <li><b>plan's MPC loop</b> (only if <code>driving_strategy=='trajopt'</code>) solves the SQP at 10 Hz and publishes <code>/trajopt/*</code>; autodrive tracks it, falling back to a non-MPC strategy on <code>qp_infeasible</code> or trajectory timeout.</li>
+    <li><b>Completion</b> — final waypoint within <code>d_close_m</code>, ALIGN to goal heading, phase → DONE, <code>/autodrive_status = S_DONE</code>; plan drops the goal.</li>
+  </ol>
+</section>
+
+<section id="sm-autodrive">
+  <h2><span class="n">§6</span>Autodrive controller</h2>
+  <p>Lives in <a href="../project/lowlevel/controls.py"><code>DriveController</code></a>. A 6-phase state machine
+  (the old 7th phase, UNSTICK, was removed). <code>DONE</code>/<code>GAVE_UP</code> are terminal until the next <code>/path</code>.</p>
+  <div class="figure">
+    <svg viewBox="0 0 880 270" role="img" aria-label="Autodrive state machine">
+      <defs><marker id="sm1" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L7,3 L0,6 Z" fill="#7f8aa0"/></marker></defs>
+      <rect class="smbox" x="20" y="110" width="92" height="44" rx="9"/><text class="smtxt" x="66" y="137" text-anchor="middle">IDLE</text>
+      <rect class="smbox" x="160" y="110" width="100" height="44" rx="9"/><text class="smtxt" x="210" y="131" text-anchor="middle">ROTATE</text><text class="smsub" x="210" y="146" text-anchor="middle">|θ|&gt;θ_close</text>
+      <rect class="smbox" x="320" y="110" width="120" height="44" rx="9"/><text class="smtxt" x="380" y="131" text-anchor="middle">DRIVE</text><text class="smsub" x="380" y="146" text-anchor="middle">vx=sat(d/t·cosθ)</text>
+      <rect class="smbox" x="500" y="110" width="100" height="44" rx="9"/><text class="smtxt" x="550" y="131" text-anchor="middle">ALIGN</text><text class="smsub" x="550" y="146" text-anchor="middle">|θ|&gt;θ_done</text>
+      <rect class="smbox term" x="660" y="110" width="92" height="44" rx="9"/><text class="smtxt" x="706" y="137" text-anchor="middle">DONE</text>
+      <rect class="smbox bad" x="660" y="200" width="120" height="40" rx="9"/><text class="smtxt" x="720" y="225" text-anchor="middle">GAVE_UP</text>
+
+      <path class="edge" d="M112,132 L160,132" marker-end="url(#sm1)"/><text class="elab" x="118" y="124">/path</text>
+      <path class="edge" d="M260,132 L320,132" marker-end="url(#sm1)"/><text class="elab" x="266" y="124">θ≤θ_close</text>
+      <path class="edge" d="M440,132 L500,132" marker-end="url(#sm1)"/><text class="elab" x="446" y="124">final wp</text>
+      <path class="edge" d="M600,132 L660,132" marker-end="url(#sm1)"/><text class="elab" x="606" y="124">θ≤θ_done</text>
+      <!-- intermediate waypoint loop -->
+      <path class="edge" d="M380,154 C380,210 320,210 320,154" marker-end="url(#sm1)"/>
+      <text class="elab" x="250" y="214">intermediate wp → pop, restart DRIVE</text>
+      <!-- giveup -->
+      <path class="edge" d="M120,154 C200,250 520,250 660,222" marker-end="url(#sm1)"/>
+      <text class="elab" x="300" y="262">empty /path → GAVE_UP (latched)</text>
+    </svg>
+  </div>
+  <h3>Strategies <span class="muted">(<code>driving_strategy</code>)</span></h3>
+  <table>
+    <tr><th>Strategy</th><th>Behaviour</th></tr>
+    <tr><td><code>rotate_then_drive</code></td><td>Explicit ROTATE before driving straight.</td></tr>
+    <tr><td><code>always_drive_cos_scale</code> <span class="pill new">default</span></td><td>Skip ROTATE; <code>vx</code> scales by <code>cos(θ_err)</code> so the bot rolls through corners.</td></tr>
+    <tr><td><code>trajopt</code></td><td>Track <code>/trajopt/traj_states</code>. On <code>qp_infeasible</code> or timeout, fall back to <code>fallback_strategy</code> for ≥ <code>fallback_min_dwell_s</code> before retrying.</td></tr>
+  </table>
+  <p><b>Corridor gate</b> — direction-aware lidar collision check (forward rect gates <code>vx&gt;0</code>, reverse gates <code>vx&lt;0</code>; spin always allowed). <b>Proximity slowdown</b> ramps <code>vx</code> linearly from <code>1.0</code> at <code>stop_dist_m</code> down to a hard stop at <code>slow_start_m</code>. <span class="muted">(A latent bug that nullified the proximity ramp was fixed in the refactor — the softer clearance is now active.)</span> When the gate suppresses motion past <code>stuck_debounce_s</code>, autodrive latches <code>S_BLOCKED</code>; the planner owns recovery.</p>
+</section>
+
+<section id="sm-plan">
+  <h2><span class="n">§7</span>Replan state machine</h2>
+  <p>In <a href="../project/nodes/plan.py">plan.py</a>, driven by <code>/autodrive_status</code> (not a bare <code>/path_blocked</code>).</p>
+  <div class="figure">
+    <svg viewBox="0 0 760 210" role="img" aria-label="Replan state machine">
+      <defs><marker id="sm2" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L7,3 L0,6 Z" fill="#7f8aa0"/></marker></defs>
+      <rect class="smbox" x="40" y="80" width="110" height="46" rx="9"/><text class="smtxt" x="95" y="108" text-anchor="middle">IDLE</text>
+      <rect class="smbox" x="300" y="80" width="150" height="46" rx="9"/><text class="smtxt" x="375" y="101" text-anchor="middle">COLLECTING</text><text class="smsub" x="375" y="116" text-anchor="middle">accum scan_count scans</text>
+      <rect class="smbox" x="580" y="80" width="140" height="46" rx="9"/><text class="smtxt" x="650" y="101" text-anchor="middle">PLANNING</text><text class="smsub" x="650" y="116" text-anchor="middle">commit → PRM</text>
+      <path class="edge" d="M150,103 L300,103" marker-end="url(#sm2)"/><text class="elab" x="158" y="95">S_BLOCKED ↑ (matching path_id)</text>
+      <path class="edge" d="M450,103 L580,103" marker-end="url(#sm2)"/><text class="elab" x="458" y="95">N scans</text>
+      <path class="edge" d="M650,126 C650,180 95,180 95,126" marker-end="url(#sm2)"/><text class="elab" x="300" y="196">publish /path (or empty /path → GAVE_UP after max_attempts)</text>
+    </svg>
+  </div>
+  <p><b>Triggers:</b> fresh <code>/planner_goal_pose</code> clears the obstacle map and plans immediately · rising-edge <code>S_BLOCKED</code> on the current <code>path_id</code> enters COLLECTING · <code>S_DONE</code>/<code>S_GAVE_UP</code> drops the goal · ≥ <code>replan_max_attempts</code> failures publishes an empty <code>/path</code> (autodrive halt).</p>
+</section>
+
+<section id="mpc">
+  <h2><span class="n">§8</span>MPC — trajectory optimization</h2>
+  <p>The MPC was the standalone <code>trajopt</code> node; it now runs <b>inside <code>plan</code></b>. The orchestration
+  (warm start, waypoint advance, dummy rollout, SQP setup) lives in <a href="../project/lowlevel/mpc.py"><code>MpcController</code></a>;
+  the QP math lives in <a href="../project/lowlevel/trajopt_solver.py">trajopt_solver.py</a>. A solve timer at
+  <code>solve_hz</code> reads the planner's <code>world</code> + path directly. Gated on the trajopt strategy.</p>
+
+  <div class="grid2">
+    <div>
+      <h3>Per-tick solve (10 Hz)</h3>
+      <div class="math">1. Gate on (waypoints && pose && world).
+2. Delay-comp: forward-predict (x,y,θ)
+   by delay_s using current (v,w).
+3. Warm-start sanity: drop if pose
+   diverged from prior x_nom[0].
+4. Greedy waypoint advance (≤3/tick).
+5. Dummy P-ctrl rollout → x_ref seed.
+6. SQP loop (sqp_iters):
+     a. linearize dynamics → Aₖ,Bₖ,Fₖ
+     b. linearize EDT obstacle → Cₖ,Dₖ
+     c. assemble + OSQP solve
+     d. x_nom←x_opt, u_nom←u_opt
+7. Publish /trajopt/{traj_states,
+   traj_controls, qp_infeasible}.</div>
+    </div>
+    <div>
+      <h3>Discrete unicycle (sinc)</h3>
+      <div class="math">xₖ₊₁ = xₖ + v·dt·sinc(½ω·dt)·cos(θₖ+½ω·dt)
+yₖ₊₁ = yₖ + v·dt·sinc(½ω·dt)·sin(θₖ+½ω·dt)
+θₖ₊₁ = θₖ + ω·dt
+
+sinc(z)=sin(z)/z   (handles ω→0)</div>
+      <h3>QP (per SQP iter)</h3>
+      <div class="math">min  Σ ‖x−x_ref‖²_Q + ‖u‖²_R + slack²
+s.t. xₖ₊₁ = Aₖxₖ + Bₖuₖ + Fₖ    (dynamics)
+     Cₖxₖ + Dₖ ≥ d_safe          (EDT, soft)
+     |v|≤v_max,  |ω|≤ω_max        (box)
+     x₀ = x_init                  (initial)</div>
+    </div>
+  </div>
+
+  <h3>Current parameters <span class="muted">(<a href="../project/config.py"><code>TRAJOPT_CONFIG.trajopt</code></a>)</span></h3>
+  <table>
+    <tr><th>Param</th><th>Value</th><th>Meaning</th></tr>
+    <tr><td><code>horizon_n</code></td><td>30</td><td>horizon steps (7.5 s lookahead)</td></tr>
+    <tr><td><code>dt_s</code></td><td>0.25 s</td><td>step / dynamics discretization</td></tr>
+    <tr><td><code>solve_hz</code></td><td>10 Hz</td><td>MPC re-solve rate</td></tr>
+    <tr><td><code>sqp_iters</code></td><td>4</td><td>SQP linearizations / solve</td></tr>
+    <tr><td><code>q_xy, q_theta</code></td><td>10.0, 2.0</td><td>state cost diagonal</td></tr>
+    <tr><td><code>r_v, r_w</code></td><td>0.05, 0.07</td><td>control cost diagonal</td></tr>
+    <tr><td><code>dsafe_m</code></td><td>0.20 m</td><td>min EDT distance (soft)</td></tr>
+    <tr><td><code>d_accept_m</code></td><td>0.15 m</td><td>waypoint accept radius</td></tr>
+    <tr><td><code>delay_s</code></td><td>0.05 s</td><td>forward-predict before each solve</td></tr>
+  </table>
+  <p class="muted">Velocity envelope (<code>v_max=0.3 m/s</code>, <code>ω_max=2.5 rad/s</code>) is shared with autodrive so the
+  MPC respects the same caps. Autodrive's trajopt consumer (in <code>DriveController</code>) temporally interpolates the
+  time-stamped trajectory and applies the bracketing feed-forward control; closed-loop correction is left to
+  <code>wheelcontrolplus</code> at the motor level.</p>
+</section>
+
+<section id="planner">
+  <h2><span class="n">§9</span>PRM planner</h2>
+  <p>The planner (<a href="../project/lowlevel/planner.py">planner.py</a>) is a pure, multi-algorithm library; <code>plan</code> translates config + frames and owns the replan loop.</p>
+
+  <h3>World model <span class="muted">(<a href="../project/lowlevel/world.py">world.py</a>)</span></h3>
+  <p>An <code>OccupancyGridWorld</code> wraps a 2D grid with two precomputed arrays: <code>dist[H,W]</code> (Euclidean
+  distance transform, meters to nearest obstacle) and <code>free_mask = dist ≥ clearance_m</code>. Inflating obstacles by
+  the body radius collapses collision checking to a single boolean read — the robot is a point against an inflated field.</p>
+
+  <h3>Dynamic obstacle layer</h3>
+  <table>
+    <tr><th>Step</th><th>What it does</th></tr>
+    <tr><td><code>accumulate_scan_logodds</code></td><td>Per scan, increment log-odds at hit cells. Caller pre-filters to free cells ≥ <code>wall_margin_m</code> from any static wall (rejects localization noise on walls).</td></tr>
+    <tr><td><code>commit_obstacles</code></td><td>Threshold log-odds → <code>_dyn_mask</code>; re-run EDT over <code>static | dyn</code>; bump <code>_version</code>.</td></tr>
+    <tr><td><code>clear_obstacle_map</code></td><td>Zero log-odds + mask; refresh + bump iff the dyn layer was non-empty.</td></tr>
+  </table>
+
+  <h3>Lazy-PRM — sticky, world-versioned</h3>
+  <p>The roadmap topology (<code>~prm_n_samples</code> nodes + k-NN edges, a KDTree) is built <b>once per world identity</b>
+  and frozen. Per-query A* validates edges on first touch (<code>_connects_line</code>) and caches
+  <code>'free' | 'blocked'</code> until <code>world.version()</code> bumps — then validities reset (topology stays) and
+  re-derive lazily. A replan after a fresh commit costs only A*-driven edge revalidation along candidate paths, not a
+  graph rebuild.</p>
+  <p><b>Sampling + cost:</b> 500 samples, 15 neighbors, 0.05 m local-planner step, clearance 0.20 m, with
+  <b>alley-dense supplemental sampling</b> (200 extra in tight corridors), optional <b>medial-axis bias</b>, and a
+  <b>clearance-biased edge cost</b> <code>1 + α·exp(−(d−clr)/scale)</code> that keeps paths centered so autodrive's
+  forward corridor doesn't trip on flanking walls. <b>Postprocess:</b> greedy shortcut + uniform 0.40 m resample.</p>
+  <p>Intermediate waypoint headings are rewritten to bearing-to-next so downstream tracking sees smooth tangents; the
+  final waypoint keeps the clicked goal heading.</p>
+</section>
+
+<section id="wheelloop">
+  <h2><span class="n">§10</span>Wheel control loop</h2>
+  <p><a href="../project/nodes/wheelcontrol.py">wheelcontrol.py</a> talks to hardware via
+  <a href="../project/lowlevel/driver.py">driver.py</a> (I²C 0x5D) and
+  <a href="../project/lowlevel/encoder.py">encoder.py</a> (GPIO quadrature). The servo timer fires at <code>servo_rate_hz</code> (200 Hz);
+  each cycle, in order:</p>
+  <table>
+    <tr><th>#</th><th>Step</th><th>What</th></tr>
+    <tr><td>1</td><td><code>update_pos</code></td><td>Encoder ticks → wheel angle <code>pos = count·2π/(counts_per_rev·gear)</code>.</td></tr>
+    <tr><td>2</td><td><code>update_vel</code></td><td>Differentiate, optional LPF: <code>vel += (dt/t_filter)(raw−vel)</code>.</td></tr>
+    <tr><td>3</td><td><code>update_pos_des</code></td><td>Integrate desired vel; clamp <code>pos_des</code> within <code>±error_max</code> of actual.</td></tr>
+    <tr><td>4</td><td><code>update_vel_des</code></td><td>Stale-cmd timeout → zero; velocity clamp <code>V_MAX</code>; accel clamp <code>A_MAX·dt</code>.</td></tr>
+    <tr><td>5</td><td><code>compute_feedback_vel</code></td><td><code>v_fbk = clamp(pos_des−pos, ±error_max)/t_fbk</code>; <code>v_final = vel_des + v_fbk</code>.</td></tr>
+    <tr><td>6</td><td><code>update_pwm_des</code></td><td><code>pwm = v_final·pwm_per_rads (+ sign·pwm_offset deadband)</code>, clamp <code>±pwm_max</code>.</td></tr>
+    <tr><td>7</td><td><code>driver.pwm</code></td><td>Write final L/R PWM over I²C.</td></tr>
+  </table>
+  <p>Publishes <code>/wheel_state</code> + <code>/wheel_desired</code> at <code>publish_rate_hz</code> (50 Hz, every 4th tick).
+  The <code>plus</code> variant adds gyro-fused heading (gated by <code>/stationary</code>), stationary detection, and
+  keepalive PWM to defeat stiction.</p>
+</section>
+
+<section id="config">
+  <h2><span class="n">§11</span>Configuration</h2>
+  <p><a href="../project/config.py">config.py</a> organizes every tunable as dataclasses with module-level instances
+  (import those; don't construct ad-hoc).</p>
+  <table>
+    <tr><th>Area</th><th>Config dataclasses</th></tr>
+    <tr><td>Robot &amp; map</td><td><code>RobotConfig</code>, <code>MapConfig</code></td></tr>
+    <tr><td>Wheel control</td><td><code>WheelControlNodeConfig</code>, <code>MotorCalibConfig</code>, <code>GyroCalibConfig</code>, <code>StationaryDetectConfig</code></td></tr>
+    <tr><td>Odometry</td><td><code>OdometryNodeConfig</code></td></tr>
+    <tr><td>Localize</td><td><code>LocalizeNodeConfig</code></td></tr>
+    <tr><td>Detect</td><td><code>DetectorNodeConfig</code></td></tr>
+    <tr><td>Planning</td><td><code>PlannerNodeConfig</code>, <code>PlannerConfig</code>, <code>ObstacleMapConfig</code></td></tr>
+    <tr><td>Autodrive</td><td><code>AutoDriveNodeConfig</code>, <code>AutoDriveCorridorConfig</code>, <code>CorridorShape</code>, <code>TrajoptConsumerConfig</code> <span class="muted">— <code>AutoDriveUnstickConfig</code> removed</span></td></tr>
+    <tr><td>MPC</td><td><code>TrajoptNodeConfig</code>, <code>TrajoptConfig</code></td></tr>
+  </table>
+</section>
+
+<section id="dashboard">
+  <h2><span class="n">§12</span>Dashboard</h2>
+  <p><a href="../project/dashboard/server.py">server.py</a> is a FastAPI server (port 8080). <code>GET /</code> serves the UI;
+  <code>WS /ws</code> streams deltas of new <code>/wheel_command</code>, <code>/wheel_desired</code>, <code>/wheel_state</code>
+  samples every 0.1 s. A <code>DashboardNode</code> buffers each topic into a 10 000-entry deque and serves per-client
+  cursors — a pure consumer, it publishes nothing.</p>
+  <p class="muted" style="margin-top:40px;border-top:1px solid var(--border);padding-top:16px">
+  Generated from the source under <a href="../">src/project/</a>. The original markdown drafts are archived in
+  <a href="deprecated/">docs/deprecated/</a>.</p>
+</section>
+
+</main>
+</div>
+
+<script>
+  // scroll-spy: highlight the nav link of the section in view
+  const links = [...document.querySelectorAll('nav.side a')];
+  const map = new Map(links.map(a => [a.getAttribute('href').slice(1), a]));
+  const obs = new IntersectionObserver((entries) => {
+    entries.forEach(e => {
+      if (e.isIntersecting) {
+        links.forEach(l => l.classList.remove('active'));
+        const a = map.get(e.target.id);
+        if (a) a.classList.add('active');
+      }
+    });
+  }, { rootMargin: '-45% 0px -50% 0px', threshold: 0 });
+  document.querySelectorAll('main section').forEach(s => obs.observe(s));
+</script>
+</body>
+</html>

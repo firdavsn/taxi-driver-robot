@@ -1,0 +1,21 @@
+plan-5] [INFO] [1780459287.089804754] [plan]: [mpc-jitter] N=100 dt(ms): mean=351.2 std=405.4 min=4.1 max=2748.1 (nominal=100); solve(ms): mean=0.0 max=0.0; skips=100 warm_invalidations=0
+[plan-5] [ERROR] [1780459287.270540892] [plan]: Planner crashed in _try_plan: list index out of range
+[plan-5] Traceback (most recent call last):
+[plan-5]   File "/home/zach/robotws/build/project/project/nodes/plan.py", line 688, in _try_plan
+[plan-5]     return planner.plan(s, g, algorithm=self.algorithm)
+[plan-5]            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[plan-5]   File "/home/zach/robotws/build/project/project/lowlevel/planner.py", line 336, in plan
+[plan-5]     path = self.plan_prm(start, goal)
+[plan-5]            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+[plan-5]   File "/home/zach/robotws/build/project/project/lowlevel/planner.py", line 565, in plan_prm
+[plan-5]     self._prm_ensure_cached()
+[plan-5]   File "/home/zach/robotws/build/project/project/lowlevel/planner.py", line 584, in _prm_ensure_cached
+[plan-5]     self._apply_dyn_diff()
+[plan-5]   File "/home/zach/robotws/build/project/project/lowlevel/planner.py", line 625, in _apply_dyn_diff
+[plan-5]     i, j = self._id_to_edge[eid]
+[plan-5]            ~~~~~~~~~~~~~~~~^^^^^
+[plan-5] IndexError: list index out of range
+[brain-4] [INFO] [1780459289.615387832] [brain]: DRIVING -> pickup @ (1.33,-2.01)
+[brain-4] [INFO] [1780459292.616083016] [brain]: DRIVING -> pickup @ (1.33,-2.01)
+[brain-4] [INFO] [1780459296.116805538] [brain]: DRIVING -> pickup @ (1.33,-2.01)
+[brain-4] [INFO] [1780459299.615717547] [bra
