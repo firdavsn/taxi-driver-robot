@@ -495,7 +495,7 @@ class DetectorNodeConfig:
 
     # ---- Per-track NMS association (rev 3 tracker) ----
     assoc_dist_m:             float = 0.15    # fresh<->track max match dist (per-scan motion budget; @10Hz=1.5m/s, @5.5Hz=0.83m/s)
-    min_count:                int   = 5       # track needs N matches to publish
+    min_count:                int   = 4       # track needs N matches to publish
     max_gap_s:                float = 0.3     # max gap btwn matches; also emission staleness cap
     track_history_window_s:   float = 2.0     # cap per-track history age
     track_drop_timeout_s:     float = 1.0     # drop track after this much silence
