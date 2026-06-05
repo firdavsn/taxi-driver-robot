@@ -146,17 +146,28 @@ class LocalizeNode(Node):
 
         scan_good, wall_good, scan_bad, wall_bad = self._pair_with_walls(scan_xy)
 
-        if scan_good.shape[0] > 0:
-            mean_err = float(np.mean(np.linalg.norm(scan_good - wall_good, axis=1)))
-            err_msg = Float32()
-            err_msg.data = mean_err
-            self.pub_loc_error.publish(err_msg)
-            if not self._loc_ready_published and mean_err <= LOCALIZE_CONFIG.loc_err_ready_m:
-                ready_msg = Bool()
-                ready_msg.data = True
-                self.pub_loc_ready.publish(ready_msg)
-                self._loc_ready_published = True
-                self.get_logger().info(f'loc_ready: mean_err={mean_err:.4f} m')
+        # Inlier-fraction guard: inlier-only residual is bounded by outlier_dist_m,
+        # so a grossly wrong pose that tightly fits a few beams still reads "good".
+        # Require enough beams to actually match the map before trusting it; else
+        # publish a large sentinel so the planner loc-gate stays closed.
+        n_good = int(scan_good.shape[0])
+        n_total = n_good + int(scan_bad.shape[0])
+        inlier_frac = (n_good / n_total) if n_total > 0 else 0.0
+        loc_good = n_good > 0 and inlier_frac >= LOCALIZE_CONFIG.min_inlier_frac
+        inlier_err = (float(np.mean(np.linalg.norm(scan_good - wall_good, axis=1)))
+                      if n_good > 0 else float('inf'))
+        pub_err = inlier_err if loc_good else LOCALIZE_CONFIG.loc_bad_sentinel_m
+        err_msg = Float32()
+        err_msg.data = float(pub_err)
+        self.pub_loc_error.publish(err_msg)
+        if (loc_good and not self._loc_ready_published
+                and inlier_err <= LOCALIZE_CONFIG.loc_err_ready_m):
+            ready_msg = Bool()
+            ready_msg.data = True
+            self.pub_loc_ready.publish(ready_msg)
+            self._loc_ready_published = True
+            self.get_logger().info(
+                f'loc_ready: mean_err={inlier_err:.4f} m, inlier_frac={inlier_frac:.2f}')
 
         self._publish_scan_viz(scan_good, wall_good, scan_bad, wall_bad, msg.header.stamp)
 

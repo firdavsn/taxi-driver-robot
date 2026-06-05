@@ -390,6 +390,10 @@ class LocalizeNodeConfig:
     weighted_scan:         bool  = True      # weight pts by range in LSQ
     dampen_when_spinning:  bool  = True      # scale t_localize *= (1+|w|)
     loc_err_ready_m:       float = 0.06      # mean scan-wall residual [m] to publish /loc_ready
+    # Inlier-fraction guard: a wrong pose can fit a few beams tightly -> low inlier
+    # residual despite bad global pose. Below this frac, report loc as unreliable.
+    min_inlier_frac:       float = 0.5       # n_inliers / n_total min to trust loc
+    loc_bad_sentinel_m:    float = 1.0       # /loc_error published when inliers too sparse (> any gate thresh)
 
 
 
