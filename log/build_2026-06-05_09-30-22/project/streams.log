@@ -1,0 +1,35 @@
+[2.264s] Invoking command in '/home/zach/robotws/src/terminator/build/project': DEBUGINFOD_URLS=https://debuginfod.ubuntu.com PYTHONPATH=/home/zach/robotws/src/terminator/build/project/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/zach/robotws/src/terminator/build/project/build --no-deps symlink_data --force
+[2.789s] running develop
+[3.080s] running egg_info
+[3.108s] writing project.egg-info/PKG-INFO
+[3.108s] writing dependency_links to project.egg-info/dependency_links.txt
+[3.108s] writing entry points to project.egg-info/entry_points.txt
+[3.108s] writing requirements to project.egg-info/requires.txt
+[3.109s] writing top-level names to project.egg-info/top_level.txt
+[3.167s] reading manifest file 'project.egg-info/SOURCES.txt'
+[3.170s] writing manifest file 'project.egg-info/SOURCES.txt'
+[3.200s] running build_ext
+[3.201s] Creating /home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages/project.egg-link (link to .)
+[3.201s] Installing autodrive script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.202s] Installing brain script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.202s] Installing build_map_cache script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.202s] Installing dashboard script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.202s] Installing detect script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.202s] Installing driver script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.202s] Installing encoder script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.203s] Installing gyro script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.203s] Installing localize script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.203s] Installing odometry script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.203s] Installing plan script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.203s] Installing plotwheeldata script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.203s] Installing trajopt script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.203s] Installing vel_vs_pwm script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.203s] Installing wheelcontrol script to /home/zach/robotws/src/terminator/install/project/lib/project
+[3.203s] 
+[3.203s] Installed /home/zach/robotws/src/terminator/build/project
+[3.204s] running symlink_data
+[3.204s] creating /home/zach/robotws/src/terminator/install/project/share/ament_index
+[3.204s] creating /home/zach/robotws/src/terminator/install/project/share/ament_index/resource_index
+[3.204s] error: [Errno 2] No such file or directory: '/home/zach/robotws/src/terminator/install/project/share/ament_index/resource_index/packages/project'
+[3.204s] creating /home/zach/robotws/src/terminator/install/project/share/ament_index/resource_index/packages
+[3.240s] Invoked command in '/home/zach/robotws/src/terminator/build/project' returned '1': DEBUGINFOD_URLS=https://debuginfod.ubuntu.com PYTHONPATH=/home/zach/robotws/src/terminator/build/project/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/zach/robotws/src/terminator/install/project/lib/python3.12/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/zach/robotws/src/terminator/build/project/build --no-deps symlink_data --force
