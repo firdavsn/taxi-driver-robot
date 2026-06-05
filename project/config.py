@@ -240,8 +240,8 @@ class AutoDriveCorridorConfig:
     # slow_start_m is the axial extent; shape controls lateral boundary.
     hard_stop_shape:             CorridorShape = CorridorShape.HOURGLASS
     hard_stop_halfwidth_m:       float = 0.135   # rectangle/ellipse lateral half-width
-    hard_stop_waist_halfwidth_m: float = 0.15   # hourglass: half-width at x=0
-    hard_stop_outer_halfwidth_m: float = 0.17   # hourglass: half-width at x=slow_start_m
+    hard_stop_waist_halfwidth_m: float = 0.14   # hourglass: half-width at x=0
+    hard_stop_outer_halfwidth_m: float = 0.155   # hourglass: half-width at x=slow_start_m
 
 
 @dataclass
