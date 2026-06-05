@@ -23,11 +23,11 @@ class PlannerConfig:
     connect_step:        float = 0.05        # local-planner substep [m]
     # EDT cost bias: cost *= 1 + alpha*exp(-(dmin-clr)/scale); pushes paths off walls. alpha=0 disables.
     clearance_m:               float = 0.15 + 0.01  # corridor hw + 0.05; must match world clearance [m]
-    clearance_bias_alpha:      float = 0.4
+    clearance_bias_alpha:      float = 0.7
     clearance_bias_scale:      float = 0.1            # [m]
     # Replan escalation: each blocked replan scales alpha up (capped); reset on new goal.
     clearance_bias_replan_mult: float = 1.5          # alpha *= this per blocked replan
-    clearance_bias_alpha_max:   float = 0.9          # ceiling on escalated alpha
+    clearance_bias_alpha_max:   float = 2.0          # ceiling on escalated alpha
     # Stuck recovery: prepend escape waypt at nearest cell w/ EDT >= escape_safety_dist_m.
     escape_when_stuck:         bool  = True
     escape_safety_dist_m:      float = 0.2            # EDT thresh [m]
@@ -73,8 +73,8 @@ class PlannerConfig:
     # Pre-built roadmap; None = build fresh on 1st plan().
     # Filename rel to pkgdir('project')/cache, or absolute path.
     # Regen: build_map_cache + colcon build. cb_map raises on drift.
-    prm_cache_path: str | None = 'taxi.medial_axis2.prm.npz'   # must match map_file maze
-    interior_mask_path: str = 'taxi.medial_axis2.interior.npz'  # not hashed: determined by map_sha256
+    prm_cache_path: str | None = 'taxi.medial_axis3.prm.npz'   # must match map_file maze
+    interior_mask_path: str = 'taxi.medial_axis3.interior.npz'  # not hashed: determined by map_sha256
     
     # extend_prm appends these on failed plan (not full resample). Not a cache-hash field.
     retry_extra_samples: int = 50
@@ -495,8 +495,8 @@ class DetectorNodeConfig:
 
     # ---- Per-track NMS association (rev 3 tracker) ----
     assoc_dist_m:             float = 0.15    # fresh<->track max match dist (per-scan motion budget; @10Hz=1.5m/s, @5.5Hz=0.83m/s)
-    min_count:                int   = 4       # track needs N matches to publish
-    max_gap_s:                float = 0.4     # max gap btwn matches; also emission staleness cap
+    min_count:                int   = 3       # track needs N matches to publish
+    max_gap_s:                float = 0.5     # max gap btwn matches; also emission staleness cap
     track_history_window_s:   float = 2.0     # cap per-track history age
     track_drop_timeout_s:     float = 1.0     # drop track after this much silence
     max_tracked_robots:       int   = 3       # cap output PoseArray length
