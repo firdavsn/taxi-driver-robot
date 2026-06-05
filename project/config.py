@@ -73,8 +73,8 @@ class PlannerConfig:
     # Pre-built roadmap; None = build fresh on 1st plan().
     # Filename rel to pkgdir('project')/cache, or absolute path.
     # Regen: build_map_cache + colcon build. cb_map raises on drift.
-    prm_cache_path: str | None = 'taxi.medial_axis3.prm.npz'   # must match map_file maze
-    interior_mask_path: str = 'taxi.medial_axis3.interior.npz'  # not hashed: determined by map_sha256
+    prm_cache_path: str | None = 'taxi.final.prm.npz'   # must match map_file maze
+    interior_mask_path: str = 'taxi.final.interior.npz'  # not hashed: determined by map_sha256
     
     # extend_prm appends these on failed plan (not full resample). Not a cache-hash field.
     retry_extra_samples: int = 50
@@ -239,9 +239,9 @@ class AutoDriveCorridorConfig:
     # Hard-stop zone shape (any hit inside -> fwd/rev_clear=False immediately).
     # slow_start_m is the axial extent; shape controls lateral boundary.
     hard_stop_shape:             CorridorShape = CorridorShape.HOURGLASS
-    hard_stop_halfwidth_m:       float = 0.14   # rectangle/ellipse lateral half-width
-    hard_stop_waist_halfwidth_m: float = 0.10   # hourglass: half-width at x=0
-    hard_stop_outer_halfwidth_m: float = 0.14   # hourglass: half-width at x=slow_start_m
+    hard_stop_halfwidth_m:       float = 0.135   # rectangle/ellipse lateral half-width
+    hard_stop_waist_halfwidth_m: float = 0.135   # hourglass: half-width at x=0
+    hard_stop_outer_halfwidth_m: float = 0.15   # hourglass: half-width at x=slow_start_m
 
 
 @dataclass
