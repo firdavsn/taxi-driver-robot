@@ -349,18 +349,22 @@ class OccupancyGridWorld:
         self._seed_value = float(np.clip(seed_value, lo, hi))
         self._logodds[self._semiperm] = self._seed_value
 
-    def reboost_seed(self) -> None:
+    def reboost_seed(self) -> int:
         """Re-stamp originally-seeded cells (still _semiperm) up to seed_value.
 
         Heals rarely-observed inner walls eroded by slow decay. Demoted cells
         (flag cleared) drop out of _seed_mask & _semiperm -> not re-stamped, so
         direct-observation correction is preserved. No _refresh; commit_semiperm
         timer re-derives _semiperm_occ + propagates.
+
+        Returns: # cells actually raised (were below seed_value).
         """
         if self._seed_mask is None:
-            return
+            return 0
         m = self._seed_mask & self._semiperm
+        n_healed = int((self._logodds[m] < np.float32(self._seed_value)).sum())
         self._logodds[m] = np.maximum(self._logodds[m], np.float32(self._seed_value))
+        return n_healed
 
     def commit_belief(self) -> int:
         """Compose _dyn_mask from both tiers (>_commit_threshold); version++ iff changed.

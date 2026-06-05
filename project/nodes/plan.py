@@ -590,7 +590,11 @@ class PlannerNode(RclpyNode):
         """seed_reboost_period_s timer: heal rarely-seen seeded inner walls back to seed."""
         if self.world is None or not PLANNER_CONFIG.obstacle.use_logodds:
             return
-        self.world.reboost_seed()
+        n_total = int(self.world._seed_mask.sum()) if self.world._seed_mask is not None else 0
+        n_healed = self.world.reboost_seed()
+        self.logger.info(
+            f"[seed-reboost] healed {n_healed}/{n_total} seeded cell(s) back to "
+            f"logodds_seed={PLANNER_CONFIG.obstacle.logodds_seed:.2f}")
 
     def cb_commit_belief(self) -> None:
         """commit_hz timer: propagate promote/demote to _dyn_mask remove-only.

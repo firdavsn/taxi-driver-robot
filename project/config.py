@@ -136,24 +136,24 @@ class ObstacleMapConfig:
     # ---- Log-odds path (used only when use_logodds) -------------------------
     scan_count:         int   = 5       # scans / replan window
     max_failed_replans: int   = 3       # consecutive replan failures before /force_restrategize
-    logodds_hit:        float = 0.50    # per-beam increment
+    logodds_hit:        float = 0.60    # per-beam increment
     logodds_decay:      float = 0.20    # per-beam decay (observed-free: beam swept through cell)
     logodds_time_decay: float = 0.03    # ambient decay applied to non-semiperm cells/scan (fades unseen phantoms)
-    logodds_time_decay_semiperm: float = 0.0005  # slow ambient decay for SEMIPERM cells (unsticks occluded false semiperm)
+    logodds_time_decay_semiperm: float = 0.0001  # slow ambient decay for SEMIPERM cells (unsticks occluded false semiperm)
     logodds_threshold:  float = 1.7    # mark-blocked thresh
-    logodds_seed:       float = 2.0     # initial log-odds for newly-seeded cells (threshold < seed <= max)
+    logodds_seed:       float = 3.0     # initial log-odds for newly-seeded cells (threshold < seed <= max)
     logodds_min:        float = 0.0     # clamp floor: no "free credit" -> stays responsive
     logodds_max:        float = 6.0     # clamp ceil: cell clears in ~(max-thresh)/decay free sweeps
     wall_margin_m:      float = 0.05    # min EDT dist from static wall (reject loc noise)
-    scan_max_range_m:   float = 5.0     # max lidar range
+    scan_max_range_m:   float = 3.0     # max lidar range
     pub_hz:             float = 1.0     # /obstacle_map pub rate
     # ---- Three-tier promote/demote (semi-permanent obstacles) ---------------
     # Pi-tuned via §7 measurement gate (E1). Strict band ladder enforced below.
     l_promote:          float = 4.0     # log-odds band: dwell above -> promote to semiperm
     l_demote:           float = 0.8     # log-odds band: swept-free below -> demote off semiperm
-    n_promote:          int   = 60      # consecutive non-robot scans above l_promote -> promote
-    n_demote:           int   = 4       # consecutive swept-free scans below l_demote -> demote
-    commit_hz:          float = 3.0     # commit_semiperm timer rate
+    n_promote:          int   = 50      # consecutive non-robot scans above l_promote -> promote
+    n_demote:           int   = 8       # consecutive swept-free scans below l_demote -> demote
+    commit_hz:          float = 2.0     # commit_semiperm timer rate
     seed_reboost_period_s: float = 10.0  # re-stamp seeded inner walls to logodds_seed; <=0 disables. MUST exceed demote time (~(seed-l_demote)/logodds_decay + n_demote scans)
     # ---- Localization-quality gate + promote master toggle ------------------
     loc_gate_enabled:        bool  = True   # gate hits+promote on /loc_error (clear-only when pose bad)

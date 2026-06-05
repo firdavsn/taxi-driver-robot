@@ -165,28 +165,34 @@ class DetectorNode(RclpyNode):
 
     def _filter_near_walls_and_near_bot(self, dets: list[tuple[float, float, float]]
                            ) -> list[tuple[float, float, float]]:
-        """Drop dets w/in cfg.wall_filter_dist_m of static walls (FP corners) and
-        w/in cfg.robot_body_radius_m of our pose (FP on self)."""
-        if self.world is None or not dets:
+        """Drop dets w/in cfg.robot_body_radius_m of our pose (FP on self) and --
+        once the map is loaded -- w/in cfg.wall_filter_dist_m of static walls (FP
+        corners). Self-filter needs pose only, so it runs even before /map arrives
+        (else the bot's own returns leak as phantom enemy tracks at startup)."""
+        if not dets:
             return dets
         xs = np.asarray([d[0] for d in dets], dtype=np.float64)
         ys = np.asarray([d[1] for d in dets], dtype=np.float64)
-        
-        # OOB cells -> 0.0 (also filtered by threshold below).
-        dist = self.world.dist_at_batch(xs, ys)
-        keep_away_from_walls = dist >= self.cfg.wall_filter_dist_m
-        
+
+        # FP-on-self: pose guaranteed set (cb_scan early-returns if pose is None).
         dx = xs - self.pose.x()
         dy = ys - self.pose.y()
-        dist = np.hypot(dx, dy)
-        keep_away_from_self = dist >= self.cfg.robot_body_radius_m
-        
+        keep_away_from_self = np.hypot(dx, dy) >= self.cfg.robot_body_radius_m
+
+        # FP-on-walls: only once static EDT is built. OOB cells -> 0.0 => dropped.
+        if self.world is not None:
+            wall_dist = self.world.dist_at_batch(xs, ys)
+            keep_away_from_walls = wall_dist >= self.cfg.wall_filter_dist_m
+            self.get_logger().info(f"[detect] _filter_near_walls_and_near_bot: self.world is not None")
+        else:
+            keep_away_from_walls = np.ones(len(dets), dtype=bool)
+
         keep = keep_away_from_walls & keep_away_from_self
-        
-        dropped = int((~(keep)).sum())
+
+        dropped = int((~keep).sum())
         if dropped:
             self.get_logger().debug(
-                f"wall filter dropped {dropped}/{len(dets)} det(s)")
+                f"detect filter dropped {dropped}/{len(dets)} det(s)")
         return [d for d, k in zip(dets, keep) if k]
 
     def _rasterize(self, xm: np.ndarray, ym: np.ndarray
