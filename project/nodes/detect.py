@@ -120,6 +120,7 @@ class DetectorNode(RclpyNode):
         
         t0 = time.perf_counter()
         xm, ym = self._project(msg)
+        xm, ym = self._filter_points_near_walls(xm, ym)
         mask, origin = self._rasterize(xm, ym)
         raw = self.tracker.detect_in_mask(mask, self.cfg.mask_res_m, origin)
         raw = self._filter_near_walls_and_near_bot(raw)
@@ -162,6 +163,16 @@ class DetectorNode(RclpyNode):
         xm = self.pose.x() + c * xb - s * yb
         ym = self.pose.y() + s * xb + c * yb
         return xm, ym
+
+    def _filter_points_near_walls(self, xm: np.ndarray, ym: np.ndarray
+                                  ) -> tuple[np.ndarray, np.ndarray]:
+        """Static-map subtraction: drop scan points w/in cfg.wall_filter_dist_m of a
+        static wall so wall returns never form clusters (kasa can't fit a phantom
+        tower to a corner). No-op before /map EDT loads. OOB pts -> 0.0 => dropped."""
+        if self.world is None or xm.size == 0:
+            return xm, ym
+        keep = self.world.dist_at_batch(xm, ym) >= self.cfg.wall_filter_dist_m
+        return xm[keep], ym[keep]
 
     def _filter_near_walls_and_near_bot(self, dets: list[tuple[float, float, float]]
                            ) -> list[tuple[float, float, float]]:
