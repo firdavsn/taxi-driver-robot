@@ -22,7 +22,7 @@ class PlannerConfig:
     prm_k_neighbors:     int   = 15
     connect_step:        float = 0.05        # local-planner substep [m]
     # EDT cost bias: cost *= 1 + alpha*exp(-(dmin-clr)/scale); pushes paths off walls. alpha=0 disables.
-    clearance_m:               float = 0.15   # corridor hw + 0.05; must match world clearance [m]
+    clearance_m:               float = 0.15 + 0.02   # corridor hw + 0.05; must match world clearance [m]
     clearance_bias_alpha:      float = 0.4
     clearance_bias_scale:      float = 0.1            # [m]
     # Replan escalation: each blocked replan scales alpha up (capped); reset on new goal.
@@ -417,7 +417,7 @@ class TrajoptNodeConfig:
     """Offboard traj opt node (MPC). Laptop-side."""
     map:     MapConfig     = field(default_factory=MapConfig)
     trajopt: TrajoptConfig = field(default_factory=TrajoptConfig)
-    clearance_m: float = 0.15 + 0.01    # = planner clearance
+    clearance_m: float = 0.15 + 0.02    # = planner clearance
 
 
 @dataclass
@@ -496,7 +496,7 @@ class DetectorNodeConfig:
     # ---- Per-track NMS association (rev 3 tracker) ----
     assoc_dist_m:             float = 0.15    # fresh<->track max match dist (per-scan motion budget; @10Hz=1.5m/s, @5.5Hz=0.83m/s)
     min_count:                int   = 4       # track needs N matches to publish
-    max_gap_s:                float = 0.3     # max gap btwn matches; also emission staleness cap
+    max_gap_s:                float = 0.4     # max gap btwn matches; also emission staleness cap
     track_history_window_s:   float = 2.0     # cap per-track history age
     track_drop_timeout_s:     float = 1.0     # drop track after this much silence
     max_tracked_robots:       int   = 3       # cap output PoseArray length
