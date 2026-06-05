@@ -457,7 +457,7 @@ class BrainLogicConfig:
     # max-score solver (rev 3 additions)
     effective_speed_mps:  float = 0.25
     gamma_per_s:          float = 0.98
-    pickup_bonus_frac:    float = 0.2
+    pickup_bonus_frac:    float = 0.02
     replan_period_s:      float = 10.0
     preempt_min_gain:     float = 1.0
 
