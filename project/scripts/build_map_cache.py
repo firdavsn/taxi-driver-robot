@@ -194,9 +194,9 @@ def main(argv: list[str] | None = None) -> int:
 
     perimeter = full_occupied & ~interior_mask
 
-    plog.info("building world from perimeter-only occupancy ...")
+    plog.info("building world from full occupancy (perimeter + interior) ...")
     world = OccupancyGridWorld.build(
-        occupied=perimeter,
+        occupied=full_occupied,
         resolution=res,
         origin_xy=origin,
         clearance_m=cfg.clearance_m,

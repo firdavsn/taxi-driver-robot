@@ -22,7 +22,7 @@ class PlannerConfig:
     prm_k_neighbors:     int   = 15
     connect_step:        float = 0.05        # local-planner substep [m]
     # EDT cost bias: cost *= 1 + alpha*exp(-(dmin-clr)/scale); pushes paths off walls. alpha=0 disables.
-    clearance_m:               float = 0.15 + 0.02   # corridor hw + 0.05; must match world clearance [m]
+    clearance_m:               float = 0.15 + 0.01  # corridor hw + 0.05; must match world clearance [m]
     clearance_bias_alpha:      float = 0.4
     clearance_bias_scale:      float = 0.1            # [m]
     # Replan escalation: each blocked replan scales alpha up (capped); reset on new goal.
@@ -36,7 +36,7 @@ class PlannerConfig:
     # (else greedy LOS cuts A*'s EDT bias); free-only fallback if none.
     shortcut_margin_m:   float = 0.05        # [m]
     resample_spacing_m:  float = 0            # uniform arc-length resample [m]; 0=off
-    sampler_kind:        str   = 'uniform'   # 'uniform' | 'medial_axis' | 'hybrid' (medial cache build, uniform online extend)
+    sampler_kind:        str   = 'medial_axis'   # 'uniform' | 'medial_axis' | 'hybrid' (medial cache build, uniform online extend)
     sampler_noise_m:     float = 0.10        # medial_axis: jitter std [m]
     sampler_bias_exponent: float = 2.0       # legacy/unused by FPS medial sampler; kept for cache-hash stability
     sampler_offaxis_frac:  float = 0.15      # medial_axis: frac of budget placed off-axis (room fill)
@@ -67,14 +67,14 @@ class PlannerConfig:
     # camera covers more wall face on arrival. False = plain nearest_free snap
     # (use when standoff lands in dyn-occupied region + planner keeps aborting).
     use_ride_standoff: bool  = True
-    ride_standoff_m:   float = 0.05
+    ride_standoff_m:   float = 0.2
 
     # ---- Cache load -----
     # Pre-built roadmap; None = build fresh on 1st plan().
     # Filename rel to pkgdir('project')/cache, or absolute path.
     # Regen: build_map_cache + colcon build. cb_map raises on drift.
-    prm_cache_path: str | None = 'taxi.prm.npz'   # must match map_file maze
-    interior_mask_path: str = 'taxi.interior.npz'  # not hashed: determined by map_sha256
+    prm_cache_path: str | None = 'taxi.medial_axis2.prm.npz'   # must match map_file maze
+    interior_mask_path: str = 'taxi.medial_axis2.interior.npz'  # not hashed: determined by map_sha256
     
     # extend_prm appends these on failed plan (not full resample). Not a cache-hash field.
     retry_extra_samples: int = 50
