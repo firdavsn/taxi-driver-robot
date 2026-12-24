@@ -30,5 +30,10 @@ venv/
 env/
 ENV/
 
-# Claude
-.claude/
+# ROS build output
+install/
+log/
+
+# Local files
+.DS_Store
+.coverage

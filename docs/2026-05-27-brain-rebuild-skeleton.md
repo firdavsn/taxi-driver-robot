@@ -56,7 +56,7 @@ has its own history):
    - `project/config.py` += `BrainLogicConfig`
 2. **User stages submodule pointer bump** (`git add src/project` in
    outer repo) — DOES NOT commit yet.
-3. **Claude stages outer-repo files**:
+3. **Stage outer-repo files**:
    - `misc/brain_smoke/test_brain_logic.py` NEW
    - This plan doc (rev 3)
 4. **User creates ONE outer commit** containing pointer bump + outer
